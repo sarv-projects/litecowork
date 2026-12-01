@@ -8,6 +8,7 @@ fn facts() -> OccurrenceFacts {
         version: 1,
         claim_epoch: 0,
         claim_expires_at: None,
+        claim_until: None,
         now: 1_000,
         has_task: false,
     }
@@ -34,11 +35,15 @@ fn claiming_an_occurrence_increments_the_version_and_the_claim_epoch() {
     let transition = decide_occurrence_transition(
         OccurrenceStatus::Pending,
         OccurrenceStatus::Claimed,
-        &facts(),
+        &OccurrenceFacts {
+            claim_until: Some(2_000),
+            ..facts()
+        },
     )
     .unwrap();
     assert_eq!(transition.version, 2);
     assert_eq!(transition.claim_epoch, 1);
+    assert_eq!(transition.claim_expires_at, Some(2_000));
 }
 
 #[test]
@@ -50,6 +55,7 @@ fn materializing_a_claimed_occurrence_preserves_the_claim_epoch() {
             version: 2,
             claim_epoch: 1,
             claim_expires_at: Some(2_000),
+            claim_until: None,
             now: 1_500,
             has_task: true,
         },
@@ -69,6 +75,7 @@ fn a_terminal_occurrence_never_transitions_again() {
                 version: 3,
                 claim_epoch: 1,
                 claim_expires_at: None,
+                claim_until: None,
                 now: 2_000,
                 has_task: true,
             },
@@ -87,6 +94,7 @@ fn a_live_claim_is_never_released_back_to_pending() {
                 version: 2,
                 claim_epoch: 1,
                 claim_expires_at: Some(5_000),
+                claim_until: None,
                 now: 1_000,
                 has_task: false,
             },
@@ -104,6 +112,7 @@ fn an_expired_claim_is_requeued_with_an_incremented_claim_epoch() {
             version: 2,
             claim_epoch: 1,
             claim_expires_at: Some(500),
+            claim_until: None,
             now: 1_000,
             has_task: false,
         },
@@ -141,6 +150,7 @@ fn only_a_terminal_task_outcome_settles_a_started_occurrence() {
         version: 3,
         claim_epoch: 1,
         claim_expires_at: None,
+        claim_until: None,
         now: 2_000,
         has_task: true,
     };
@@ -173,6 +183,7 @@ fn a_recoverable_task_outcome_never_settles_its_occurrence() {
         version: 3,
         claim_epoch: 1,
         claim_expires_at: None,
+        claim_until: None,
         now: 2_000,
         has_task: true,
     };
@@ -206,6 +217,7 @@ fn an_unrecognized_task_outcome_is_a_contract_violation_not_a_pending_state() {
         version: 3,
         claim_epoch: 1,
         claim_expires_at: None,
+        claim_until: None,
         now: 2_000,
         has_task: true,
     };
@@ -226,6 +238,7 @@ fn a_settlement_decision_never_mutates_the_occurrence_it_defers() {
             version: 3,
             claim_epoch: 2,
             claim_expires_at: None,
+            claim_until: None,
             now: 2_000,
             has_task: true,
         },

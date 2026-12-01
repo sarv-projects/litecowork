@@ -18,7 +18,9 @@ use domain_invocations::{CapabilityInvocationRecord, InvocationStatus};
 use serde::Serialize;
 use serde_json::{Value, json};
 use storage_core::{
-    AdmitCapabilityDispatchCommit, CapabilityDispatchStore, CommittedCapabilityDispatch,
+    AdmitCapabilityDispatchCommit, AdmitEffectFreeInvocationDispatchCommit,
+    CapabilityDispatchStore, CapabilityInvocationEventContext, CommittedCapabilityDispatch,
+    CommittedCapabilityInvocation, CreateEffectFreeCapabilityInvocationCommit,
     EffectEvidenceEventContext,
 };
 
@@ -145,6 +147,819 @@ impl CapabilityDispatchStore for SqliteCapabilityDispatchStore {
             )
         })
     }
+
+    fn create_effect_free_capability_invocation(
+        &self,
+        mut commit: CreateEffectFreeCapabilityInvocationCommit,
+    ) -> Result<CommittedCapabilityInvocation, StoreError> {
+        commit.event.recorded_at = canonicalize_utc_timestamp(&commit.event.recorded_at)?;
+        validate_effect_free_create_commit(&commit)?;
+        let principal = runtime_principal(&commit.runtime_id, &commit.runtime_incarnation_id);
+        let fingerprint = digest(&canonical_json(&json!({
+            "kind": "effect_free_invocation_create",
+            "workspace_id": commit.workspace_id,
+            "invocation_id": commit.invocation_id,
+            "capability_grant_id": commit.capability_grant_id,
+            "scope_kind": commit.scope_kind,
+            "conversation_id": commit.conversation_id,
+            "task_id": commit.task_id,
+            "operation": commit.operation,
+            "request_digest": commit.request_digest,
+            "execution_method": commit.execution_method,
+            "capability_ref": commit.capability_ref,
+            "event": commit.event,
+        }))?);
+
+        let probe = commit.clone();
+        let probe_principal = principal.clone();
+        let probe_request = commit.request_id.clone();
+        let probe_fingerprint = fingerprint.clone();
+        let (prior, authority) = self.run(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            authorize_runtime(
+                &transaction,
+                &probe.workspace_id,
+                &probe.runtime_id,
+                &probe.runtime_incarnation_id,
+            )?;
+            if let Some(prior) = load_effect_free_replay(
+                &transaction,
+                &probe_principal,
+                &probe_request,
+                &probe_fingerprint,
+            )? {
+                transaction.commit().map_err(map_database_error)?;
+                return Ok((Some(prior), None));
+            }
+            let authority = resolve_effect_free_create_authority(&transaction, &probe)?;
+            transaction.commit().map_err(map_database_error)?;
+            Ok((None, Some(authority)))
+        })?;
+        if let Some(prior) = prior {
+            return Ok(prior);
+        }
+        let authority = authority.ok_or_else(|| {
+            StoreError::Integrity("Effect-free Invocation create authority is missing".to_owned())
+        })?;
+        let created_at = commit.event.recorded_at.clone();
+        let record = CapabilityInvocationRecord {
+            invocation_id: commit.invocation_id.clone(),
+            workspace_id: commit.workspace_id.clone(),
+            scope_kind: commit.scope_kind.clone(),
+            conversation_id: commit.conversation_id.clone(),
+            task_id: commit.task_id.clone(),
+            attempt_id: None,
+            agent_session_id: authority.agent_session_id.clone(),
+            capability_grant_id: commit.capability_grant_id.clone(),
+            activation_id: authority.activation_id.clone(),
+            capability_ref: commit.capability_ref.clone(),
+            operation: commit.operation.clone(),
+            request_digest: commit.request_digest.clone(),
+            execution_method: commit.execution_method.clone(),
+            action_batch_id: None,
+            action_batch_ordinal: None,
+            action_batch_operation_count: None,
+            action_batch_digest: None,
+            idempotency_key: None,
+            status: InvocationStatus::Created,
+            provider_task_status: None,
+            provider_task_created_at: None,
+            provider_task_expires_at: None,
+            provider_task_ttl_ms: None,
+            provider_poll_after_ms: None,
+            provider_updated_at: None,
+            partial_result_refs: json!([]),
+            result_refs: json!([]),
+            effect_id: None,
+            failure: None,
+            created_at: created_at.clone(),
+            updated_at: created_at,
+            completed_at: None,
+            version: 1,
+        };
+        record.validate().map_err(|_| {
+            StoreError::Invalid("EFFECT_FREE_INVOCATION_CREATE_INVALID".to_owned())
+        })?;
+        let invocation_state = put_aggregate_state(
+            &self.store,
+            &commit.workspace_id,
+            &record,
+            "application/vnd.litecowork.capability-invocation+json",
+            record.version,
+        )?;
+        self.run(move |connection| {
+            effect_free_create_transaction(
+                connection,
+                commit,
+                principal,
+                fingerprint,
+                authority,
+                record,
+                invocation_state,
+            )
+        })
+    }
+
+    fn admit_effect_free_invocation_dispatch(
+        &self,
+        mut commit: AdmitEffectFreeInvocationDispatchCommit,
+    ) -> Result<CommittedCapabilityInvocation, StoreError> {
+        commit.event.recorded_at = canonicalize_utc_timestamp(&commit.event.recorded_at)?;
+        validate_effect_free_commit(&commit)?;
+        let principal = runtime_principal(&commit.runtime_id, &commit.runtime_incarnation_id);
+        let fingerprint = digest(&canonical_json(&json!({
+            "kind": "effect_free_invocation_dispatch",
+            "workspace_id": commit.workspace_id,
+            "invocation_id": commit.invocation_id,
+            "expected_invocation_version": commit.expected_invocation_version,
+            "event": commit.event,
+        }))?);
+
+        let probe = commit.clone();
+        let probe_principal = principal.clone();
+        let probe_request = commit.request_id.clone();
+        let probe_fingerprint = fingerprint.clone();
+        let (prior, current) = self.run(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            authorize_runtime(
+                &transaction,
+                &probe.workspace_id,
+                &probe.runtime_id,
+                &probe.runtime_incarnation_id,
+            )?;
+            if let Some(prior) = load_effect_free_replay(
+                &transaction,
+                &probe_principal,
+                &probe_request,
+                &probe_fingerprint,
+            )? {
+                transaction.commit().map_err(map_database_error)?;
+                return Ok((Some(prior), None));
+            }
+            let current = verify_effect_free_dispatch(&transaction, &probe)?;
+            transaction.commit().map_err(map_database_error)?;
+            Ok((None, Some(current)))
+        })?;
+        if let Some(prior) = prior {
+            return Ok(prior);
+        }
+        let current = current.ok_or_else(|| {
+            StoreError::Integrity("Effect-free Invocation admission state is missing".to_owned())
+        })?;
+        let mut next = current.clone();
+        next.status = InvocationStatus::Dispatched;
+        next.updated_at = commit.event.recorded_at.clone();
+        next.version = current
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StoreError::Invalid("CapabilityInvocation version overflow".to_owned()))?;
+        next.validate().map_err(|_| {
+            StoreError::Invalid("EFFECT_FREE_INVOCATION_DISPATCH_INVALID".to_owned())
+        })?;
+        let invocation_state = put_aggregate_state(
+            &self.store,
+            &commit.workspace_id,
+            &next,
+            "application/vnd.litecowork.capability-invocation+json",
+            next.version,
+        )?;
+        self.run(move |connection| {
+            effect_free_dispatch_transaction(
+                connection,
+                commit,
+                principal,
+                fingerprint,
+                current,
+                next,
+                invocation_state,
+            )
+        })
+    }
+}
+
+fn validate_effect_free_commit(
+    commit: &AdmitEffectFreeInvocationDispatchCommit,
+) -> Result<(), StoreError> {
+    let texts = [
+        commit.workspace_id.as_str(),
+        commit.runtime_id.as_str(),
+        commit.runtime_incarnation_id.as_str(),
+        commit.request_id.as_str(),
+        commit.invocation_id.as_str(),
+    ];
+    if texts.iter().any(|value| {
+        value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
+    }) || commit.expected_invocation_version == 0
+    {
+        return Err(StoreError::Invalid(
+            "EFFECT_FREE_INVOCATION_DISPATCH_COMMAND_INVALID".to_owned(),
+        ));
+    }
+    validate_invocation_event_context(&commit.event)
+}
+
+#[derive(Clone, Debug)]
+struct EffectFreeCreateAuthority {
+    agent_session_id: String,
+    activation_id: String,
+}
+
+fn validate_effect_free_create_commit(
+    commit: &CreateEffectFreeCapabilityInvocationCommit,
+) -> Result<(), StoreError> {
+    let texts = [
+        commit.workspace_id.as_str(),
+        commit.runtime_id.as_str(),
+        commit.runtime_incarnation_id.as_str(),
+        commit.request_id.as_str(),
+        commit.invocation_id.as_str(),
+        commit.capability_grant_id.as_str(),
+        commit.scope_kind.as_str(),
+        commit.operation.as_str(),
+        commit.request_digest.as_str(),
+        commit.execution_method.as_str(),
+    ];
+    if texts.iter().any(|value| {
+        value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
+    }) || !valid_digest(&commit.request_digest)
+        || !commit.capability_ref.is_object()
+        || commit.capability_ref.is_null()
+    {
+        return Err(StoreError::Invalid(
+            "EFFECT_FREE_INVOCATION_CREATE_COMMAND_INVALID".to_owned(),
+        ));
+    }
+    match commit.scope_kind.as_str() {
+        "CONVERSATION" => {
+            if commit.conversation_id.as_ref().is_none_or(|value| {
+                value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
+            }) || commit.task_id.is_some()
+            {
+                return Err(StoreError::Invalid(
+                    "EFFECT_FREE_INVOCATION_CREATE_SCOPE_INVALID".to_owned(),
+                ));
+            }
+        }
+        "TASK_PLANNING" => {
+            if commit.task_id.as_ref().is_none_or(|value| {
+                value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
+            }) || commit.conversation_id.is_some()
+            {
+                return Err(StoreError::Invalid(
+                    "EFFECT_FREE_INVOCATION_CREATE_SCOPE_INVALID".to_owned(),
+                ));
+            }
+        }
+        "ATTEMPT_EXECUTION" => {
+            return Err(StoreError::Invalid(
+                "EFFECT_FREE_INVOCATION_CREATE_ATTEMPT_SCOPE_REFUSED".to_owned(),
+            ));
+        }
+        _ => {
+            return Err(StoreError::Invalid(
+                "EFFECT_FREE_INVOCATION_CREATE_SCOPE_INVALID".to_owned(),
+            ));
+        }
+    }
+    if commit.execution_method != "STRUCTURED_API" {
+        return Err(StoreError::Invalid(
+            "EFFECT_FREE_INVOCATION_CREATE_EXECUTION_METHOD_INVALID".to_owned(),
+        ));
+    }
+    validate_invocation_event_context(&commit.event)
+}
+
+fn resolve_effect_free_create_authority(
+    transaction: &Transaction<'_>,
+    commit: &CreateEffectFreeCapabilityInvocationCommit,
+) -> Result<EffectFreeCreateAuthority, StoreError> {
+    let capability_ref_json = encode(&commit.capability_ref)?;
+    let row: Option<(String, String)> = match commit.scope_kind.as_str() {
+        "CONVERSATION" => transaction
+            .query_row(
+                "SELECT s.agent_session_id, a.activation_id
+                 FROM agent_sessions s
+                 JOIN live_agent_session_invocation_authority live
+                   ON live.agent_session_id = s.agent_session_id
+                 JOIN capability_grants g
+                   ON g.capability_grant_id = ?1
+                 JOIN capability_activations a
+                   ON a.workspace_id = s.workspace_id
+                 WHERE s.workspace_id = ?2
+                   AND s.scope_kind = 'CONVERSATION'
+                   AND s.conversation_id = ?3
+                   AND s.task_id IS NULL
+                   AND s.attempt_id IS NULL
+                   AND s.status = 'ACTIVE'
+                   AND s.runtime_id = ?4
+                   AND s.runtime_incarnation_id = ?5
+                   AND g.scope_kind = 'CONVERSATION'
+                   AND g.conversation_id = ?3
+                   AND g.task_id IS NULL
+                   AND g.attempt_id IS NULL
+                   AND g.capability_ref_json = ?6
+                   AND g.status = 'ACTIVE'
+                   AND (g.expires_at IS NULL OR julianday(g.expires_at) > julianday('now'))
+                   AND EXISTS (
+                         SELECT 1 FROM json_each(g.allowed_operations_json) op
+                         WHERE op.value = ?7
+                   )
+                   AND a.workspace_id = s.workspace_id
+                   AND a.scope_kind = 'CONVERSATION'
+                   AND a.conversation_id = s.conversation_id
+                   AND a.task_id IS NULL
+                   AND a.attempt_id IS NULL
+                   AND a.capability_ref_json = g.capability_ref_json
+                   AND a.runtime_id = s.runtime_id
+                   AND a.runtime_incarnation_id = s.runtime_incarnation_id
+                   AND a.status = 'ACTIVE'
+                 ORDER BY s.agent_session_id COLLATE BINARY, a.activation_id COLLATE BINARY
+                 LIMIT 1",
+                params![
+                    commit.capability_grant_id,
+                    commit.workspace_id,
+                    commit.conversation_id.as_deref().unwrap_or(""),
+                    commit.runtime_id,
+                    commit.runtime_incarnation_id,
+                    capability_ref_json,
+                    commit.operation,
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_database_error)?,
+        "TASK_PLANNING" => transaction
+            .query_row(
+                "SELECT s.agent_session_id, a.activation_id
+                 FROM agent_sessions s
+                 JOIN live_agent_session_invocation_authority live
+                   ON live.agent_session_id = s.agent_session_id
+                 JOIN capability_grants g
+                   ON g.capability_grant_id = ?1
+                 JOIN capability_activations a
+                   ON a.workspace_id = s.workspace_id
+                 WHERE s.workspace_id = ?2
+                   AND s.scope_kind = 'TASK_PLANNING'
+                   AND s.task_id = ?3
+                   AND s.conversation_id IS NULL
+                   AND s.attempt_id IS NULL
+                   AND s.status = 'ACTIVE'
+                   AND s.runtime_id = ?4
+                   AND s.runtime_incarnation_id = ?5
+                   AND g.scope_kind = 'TASK_PLANNING'
+                   AND g.task_id = ?3
+                   AND g.conversation_id IS NULL
+                   AND g.attempt_id IS NULL
+                   AND g.capability_ref_json = ?6
+                   AND g.status = 'ACTIVE'
+                   AND (g.expires_at IS NULL OR julianday(g.expires_at) > julianday('now'))
+                   AND EXISTS (
+                         SELECT 1 FROM json_each(g.allowed_operations_json) op
+                         WHERE op.value = ?7
+                   )
+                   AND a.workspace_id = s.workspace_id
+                   AND a.scope_kind = 'TASK_PLANNING'
+                   AND a.task_id = s.task_id
+                   AND a.conversation_id IS NULL
+                   AND a.attempt_id IS NULL
+                   AND a.capability_ref_json = g.capability_ref_json
+                   AND a.runtime_id = s.runtime_id
+                   AND a.runtime_incarnation_id = s.runtime_incarnation_id
+                   AND a.status = 'ACTIVE'
+                 ORDER BY s.agent_session_id COLLATE BINARY, a.activation_id COLLATE BINARY
+                 LIMIT 1",
+                params![
+                    commit.capability_grant_id,
+                    commit.workspace_id,
+                    commit.task_id.as_deref().unwrap_or(""),
+                    commit.runtime_id,
+                    commit.runtime_incarnation_id,
+                    capability_ref_json,
+                    commit.operation,
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_database_error)?,
+        _ => {
+            return Err(StoreError::Invalid(
+                "EFFECT_FREE_INVOCATION_CREATE_SCOPE_INVALID".to_owned(),
+            ));
+        }
+    };
+    let Some((agent_session_id, activation_id)) = row else {
+        return Err(StoreError::Invalid(
+            "EFFECT_FREE_INVOCATION_CREATE_AUTHORITY_MISSING".to_owned(),
+        ));
+    };
+    Ok(EffectFreeCreateAuthority {
+        agent_session_id,
+        activation_id,
+    })
+}
+
+fn effect_free_invocation_created_event(
+    context: &CapabilityInvocationEventContext,
+    record: &CapabilityInvocationRecord,
+) -> Result<EventDraft, StoreError> {
+    Ok(EventDraft {
+        event_id: context.event_id.clone(),
+        workspace_id: record.workspace_id.clone(),
+        entity_type: "CapabilityInvocation".to_owned(),
+        entity_id: record.invocation_id.clone(),
+        origin_runtime_id: context.origin_runtime_id.clone(),
+        entity_revision: record.version,
+        hlc_timestamp: context.hlc_timestamp.clone(),
+        correlation_id: context.correlation_id.clone(),
+        causation_id: context.causation_id.clone(),
+        schema_version: 1,
+        event_type: "capability.invocation.created.v1".to_owned(),
+        payload: json!({
+            "invocation_id": record.invocation_id,
+            "scope": invocation_scope_value(record),
+            "agent_session_id": record.agent_session_id,
+            "capability_grant_id": record.capability_grant_id,
+            "activation_id": record.activation_id,
+            "operation": record.operation,
+            "request_digest": record.request_digest,
+            "execution_method": record.execution_method,
+            "aggregate_version": record.version,
+        }),
+        recorded_at: context.recorded_at.clone(),
+    })
+}
+
+fn effect_free_create_transaction(
+    connection: &mut Connection,
+    commit: CreateEffectFreeCapabilityInvocationCommit,
+    principal: String,
+    fingerprint: String,
+    authority: EffectFreeCreateAuthority,
+    record: CapabilityInvocationRecord,
+    invocation_state: AggregateStateRef,
+) -> Result<CommittedCapabilityInvocation, StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    authorize_runtime(
+        &transaction,
+        &commit.workspace_id,
+        &commit.runtime_id,
+        &commit.runtime_incarnation_id,
+    )?;
+    if let Some(prior) =
+        load_effect_free_replay(&transaction, &principal, &commit.request_id, &fingerprint)?
+    {
+        transaction.commit().map_err(map_database_error)?;
+        return Ok(prior);
+    }
+    let resolved = resolve_effect_free_create_authority(&transaction, &commit)?;
+    if resolved.agent_session_id != authority.agent_session_id
+        || resolved.activation_id != authority.activation_id
+    {
+        return Err(StoreError::Conflict {
+            expected: None,
+            actual: None,
+        });
+    }
+    let capability_ref_json = encode(&record.capability_ref)?;
+    let changed = match record.scope_kind.as_str() {
+        "CONVERSATION" => transaction
+            .execute(
+                "INSERT INTO capability_invocations(
+                    invocation_id,workspace_id,scope_kind,conversation_id,agent_session_id,
+                    activation_id,capability_ref_json,operation,request_digest,execution_method,
+                    capability_grant_id,status,partial_result_refs_json,result_refs_json,
+                    created_at,updated_at,version
+                 ) VALUES (?1,?2,'CONVERSATION',?3,?4,?5,?6,?7,?8,?9,?10,'CREATED','[]','[]',?11,?11,1)",
+                params![
+                    record.invocation_id,
+                    record.workspace_id,
+                    record.conversation_id,
+                    record.agent_session_id,
+                    record.activation_id,
+                    capability_ref_json,
+                    record.operation,
+                    record.request_digest,
+                    record.execution_method,
+                    record.capability_grant_id,
+                    record.created_at,
+                ],
+            )
+            .map_err(map_database_error)?,
+        "TASK_PLANNING" => transaction
+            .execute(
+                "INSERT INTO capability_invocations(
+                    invocation_id,workspace_id,scope_kind,task_id,agent_session_id,
+                    activation_id,capability_ref_json,operation,request_digest,execution_method,
+                    capability_grant_id,status,partial_result_refs_json,result_refs_json,
+                    created_at,updated_at,version
+                 ) VALUES (?1,?2,'TASK_PLANNING',?3,?4,?5,?6,?7,?8,?9,?10,'CREATED','[]','[]',?11,?11,1)",
+                params![
+                    record.invocation_id,
+                    record.workspace_id,
+                    record.task_id,
+                    record.agent_session_id,
+                    record.activation_id,
+                    capability_ref_json,
+                    record.operation,
+                    record.request_digest,
+                    record.execution_method,
+                    record.capability_grant_id,
+                    record.created_at,
+                ],
+            )
+            .map_err(map_database_error)?,
+        _ => {
+            return Err(StoreError::Invalid(
+                "EFFECT_FREE_INVOCATION_CREATE_SCOPE_INVALID".to_owned(),
+            ));
+        }
+    };
+    if changed != 1 {
+        return Err(StoreError::Integrity(
+            "Effect-free Invocation create did not insert exactly one row".to_owned(),
+        ));
+    }
+    let draft = effect_free_invocation_created_event(&commit.event, &record)?;
+    let event = insert_domain_event(&transaction, &draft, &invocation_state)?;
+    transaction
+        .execute(
+            "INSERT INTO aggregate_snapshots(workspace_id,entity_type,entity_id,through_revision,projection_schema_version,state_digest,blob_ref_json,created_at)
+             VALUES(?1,'capability_invocation',?2,?3,1,?4,?5,?6)",
+            params![
+                commit.workspace_id,
+                record.invocation_id,
+                to_sql_i64(record.version, "CapabilityInvocation version")?,
+                invocation_state.blob.digest,
+                encode(&invocation_state.blob)?,
+                commit.event.recorded_at,
+            ],
+        )
+        .map_err(map_database_error)?;
+    let principal_json = json!({
+        "principal_id": commit.runtime_id,
+        "kind": "RUNTIME",
+    });
+    let audit_digest = digest(&canonical_json(&json!({
+        "kind": "effect_free_invocation_create",
+        "invocation_id": record.invocation_id,
+        "capability_grant_id": record.capability_grant_id,
+        "operation": record.operation,
+        "request_digest": record.request_digest,
+    }))?);
+    transaction
+        .execute(
+            "INSERT INTO audit_records(audit_record_id,workspace_id,principal_json,action,resource_ref_json,decision,reason_code,correlation_id,occurred_at,payload_digest)
+             VALUES(?1,?2,?3,'EFFECT_FREE_INVOCATION_CREATED',?4,'ALLOW','EFFECT_FREE_READ',?5,?6,?7)",
+            params![
+                format!("{}:audit", commit.event.event_id),
+                commit.workspace_id,
+                encode(&principal_json)?,
+                encode(&json!({
+                    "invocation_id": record.invocation_id,
+                    "effect_id": Value::Null,
+                }))?,
+                commit.event.correlation_id,
+                commit.event.recorded_at,
+                audit_digest,
+            ],
+        )
+        .map_err(map_database_error)?;
+    let result = CommittedCapabilityInvocation {
+        invocation: record,
+        event,
+        replayed: false,
+    };
+    let response = encode(&result)?;
+    transaction
+        .execute(
+            "INSERT INTO request_dedup(principal_id,request_id,request_digest,response_json,response_digest,created_at,expires_at)
+             VALUES(?1,?2,?3,?4,?5,?6,NULL)",
+            params![
+                principal,
+                commit.request_id,
+                fingerprint,
+                response,
+                digest(response.as_bytes()),
+                commit.event.recorded_at,
+            ],
+        )
+        .map_err(map_database_error)?;
+    transaction.commit().map_err(map_database_error)?;
+    Ok(result)
+}
+
+fn verify_effect_free_dispatch(
+    transaction: &Transaction<'_>,
+    commit: &AdmitEffectFreeInvocationDispatchCommit,
+) -> Result<CapabilityInvocationRecord, StoreError> {
+    let invocation = load_invocation(transaction, &commit.workspace_id, &commit.invocation_id)?;
+    if invocation.version != commit.expected_invocation_version {
+        return Err(StoreError::Conflict {
+            expected: Some(commit.expected_invocation_version),
+            actual: Some(invocation.version),
+        });
+    }
+    if invocation.status != InvocationStatus::Created {
+        return Err(StoreError::Invalid(
+            "EFFECT_FREE_INVOCATION_DISPATCH_STATUS_INVALID".to_owned(),
+        ));
+    }
+    if invocation.effect_id.is_some() {
+        return Err(StoreError::Invalid(
+            "EFFECT_FREE_INVOCATION_DISPATCH_EFFECT_BOUND".to_owned(),
+        ));
+    }
+    match invocation.scope_kind.as_str() {
+        "CONVERSATION" | "TASK_PLANNING" => Ok(invocation),
+        "ATTEMPT_EXECUTION" => Err(StoreError::Invalid(
+            "EFFECT_FREE_INVOCATION_DISPATCH_ATTEMPT_SCOPE_REFUSED".to_owned(),
+        )),
+        _ => Err(StoreError::Invalid(
+            "EFFECT_FREE_INVOCATION_DISPATCH_SCOPE_INVALID".to_owned(),
+        )),
+    }
+}
+
+fn load_effect_free_replay(
+    transaction: &Transaction<'_>,
+    principal: &str,
+    request_id: &str,
+    fingerprint: &str,
+) -> Result<Option<CommittedCapabilityInvocation>, StoreError> {
+    let prior: Option<(String, Option<String>)> = transaction
+        .query_row(
+            "SELECT request_digest,response_json FROM request_dedup WHERE principal_id=?1 AND request_id=?2",
+            params![principal, request_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map_database_error)?;
+    match prior {
+        None => Ok(None),
+        Some((digest, response)) if digest == fingerprint => response
+            .map(|value| {
+                let mut committed: CommittedCapabilityInvocation = serde_json::from_str(&value)
+                    .map_err(|_| {
+                        StoreError::Integrity(
+                            "Effect-free Invocation dispatch receipt is corrupt".to_owned(),
+                        )
+                    })?;
+                committed.replayed = true;
+                Ok(committed)
+            })
+            .transpose(),
+        Some(_) => Err(StoreError::IdempotencyConflict),
+    }
+}
+
+fn effect_free_invocation_dispatch_event(
+    context: &CapabilityInvocationEventContext,
+    current: &CapabilityInvocationRecord,
+    next: &CapabilityInvocationRecord,
+) -> Result<EventDraft, StoreError> {
+    Ok(EventDraft {
+        event_id: context.event_id.clone(),
+        workspace_id: next.workspace_id.clone(),
+        entity_type: "CapabilityInvocation".to_owned(),
+        entity_id: next.invocation_id.clone(),
+        origin_runtime_id: context.origin_runtime_id.clone(),
+        entity_revision: next.version,
+        hlc_timestamp: context.hlc_timestamp.clone(),
+        correlation_id: context.correlation_id.clone(),
+        causation_id: context.causation_id.clone(),
+        schema_version: 1,
+        event_type: "capability.invocation.status.changed.v1".to_owned(),
+        payload: json!({
+            "invocation_id": next.invocation_id,
+            "from": current.status.as_str(),
+            "to": next.status.as_str(),
+            "result_refs": next.result_refs,
+            "effect_id": Value::Null,
+            "aggregate_version": next.version,
+        }),
+        recorded_at: context.recorded_at.clone(),
+    })
+}
+
+fn effect_free_dispatch_transaction(
+    connection: &mut Connection,
+    commit: AdmitEffectFreeInvocationDispatchCommit,
+    principal: String,
+    fingerprint: String,
+    current: CapabilityInvocationRecord,
+    next: CapabilityInvocationRecord,
+    invocation_state: AggregateStateRef,
+) -> Result<CommittedCapabilityInvocation, StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    authorize_runtime(
+        &transaction,
+        &commit.workspace_id,
+        &commit.runtime_id,
+        &commit.runtime_incarnation_id,
+    )?;
+    if let Some(prior) =
+        load_effect_free_replay(&transaction, &principal, &commit.request_id, &fingerprint)?
+    {
+        transaction.commit().map_err(map_database_error)?;
+        return Ok(prior);
+    }
+    verify_effect_free_dispatch(&transaction, &commit)?;
+    let changed = transaction
+        .execute(
+            "UPDATE capability_invocations SET status='DISPATCHED',updated_at=?1,version=?2
+             WHERE workspace_id=?3 AND invocation_id=?4 AND status='CREATED' AND version=?5
+               AND effect_id IS NULL
+               AND scope_kind IN ('CONVERSATION','TASK_PLANNING')",
+            params![
+                next.updated_at,
+                to_sql_i64(next.version, "CapabilityInvocation version")?,
+                commit.workspace_id,
+                next.invocation_id,
+                to_sql_i64(current.version, "CapabilityInvocation version")?,
+            ],
+        )
+        .map_err(map_database_error)?;
+    if changed != 1 {
+        return Err(StoreError::Conflict {
+            expected: Some(current.version),
+            actual: None,
+        });
+    }
+    let draft = effect_free_invocation_dispatch_event(&commit.event, &current, &next)?;
+    let event = insert_domain_event(&transaction, &draft, &invocation_state)?;
+    transaction
+        .execute(
+            "INSERT INTO aggregate_snapshots(workspace_id,entity_type,entity_id,through_revision,projection_schema_version,state_digest,blob_ref_json,created_at)
+             VALUES(?1,'capability_invocation',?2,?3,1,?4,?5,?6)",
+            params![
+                commit.workspace_id,
+                next.invocation_id,
+                to_sql_i64(next.version, "CapabilityInvocation version")?,
+                invocation_state.blob.digest,
+                encode(&invocation_state.blob)?,
+                commit.event.recorded_at,
+            ],
+        )
+        .map_err(map_database_error)?;
+    let principal_json = json!({
+        "principal_id": commit.runtime_id,
+        "kind": "RUNTIME",
+    });
+    let audit_digest = digest(&canonical_json(&json!({
+        "kind": "effect_free_invocation_dispatch",
+        "invocation_id": next.invocation_id,
+        "from": current.status.as_str(),
+        "to": next.status.as_str(),
+        "request_digest": next.request_digest,
+    }))?);
+    transaction
+        .execute(
+            "INSERT INTO audit_records(audit_record_id,workspace_id,principal_json,action,resource_ref_json,decision,reason_code,correlation_id,occurred_at,payload_digest)
+             VALUES(?1,?2,?3,'EFFECT_FREE_INVOCATION_DISPATCH_ADMITTED',?4,'ALLOW','EFFECT_FREE_READ',?5,?6,?7)",
+            params![
+                format!("{}:audit", commit.event.event_id),
+                commit.workspace_id,
+                encode(&principal_json)?,
+                encode(&json!({
+                    "invocation_id": next.invocation_id,
+                    "effect_id": Value::Null,
+                }))?,
+                commit.event.correlation_id,
+                commit.event.recorded_at,
+                audit_digest,
+            ],
+        )
+        .map_err(map_database_error)?;
+    let result = CommittedCapabilityInvocation {
+        invocation: next,
+        event,
+        replayed: false,
+    };
+    let response = encode(&result)?;
+    transaction
+        .execute(
+            "INSERT INTO request_dedup(principal_id,request_id,request_digest,response_json,response_digest,created_at,expires_at)
+             VALUES(?1,?2,?3,?4,?5,?6,NULL)",
+            params![
+                principal,
+                commit.request_id,
+                fingerprint,
+                response,
+                digest(response.as_bytes()),
+                commit.event.recorded_at,
+            ],
+        )
+        .map_err(map_database_error)?;
+    transaction.commit().map_err(map_database_error)?;
+    Ok(result)
 }
 
 /// The exact persisted facts one admission decision was based on, plus the
@@ -1557,13 +2372,14 @@ mod tests {
         .expect("SQLite store opens")
     }
 
-    /// Verify the shipped v26 dispatch guards before exercising the writer.
+    /// Verify the shipped v26/v38 dispatch guards before exercising the writer.
     fn assert_dispatch_admission_ddl(connection: &Connection) {
         // The production schema now carries the dispatch admission itself: version
         // twenty-six drops the blanket creation block, allows CREATED to DISPATCHED in
         // the transition guard, and refuses a dispatch that is not bound to a consumed
-        // approval for the exact Effect. Nothing is patched on top of the shipped
-        // schema any more, so this helper verifies the shipped guards are in place.
+        // approval for the exact Effect. Version thirty-eight narrows that ApprovalUse
+        // guard to Effect-bound rows only so connector READ Invocations may DISPATCH
+        // with a null effect_id. Nothing is patched on top of the shipped schema.
         let guard: String = connection
             .query_row(
                 "SELECT COALESCE((SELECT sql FROM sqlite_master WHERE type='trigger' AND name='capability_invocation_dispatch_requires_consumed_approval'), '')",
@@ -1574,6 +2390,10 @@ mod tests {
         assert!(
             guard.contains("INVOCATION_DISPATCH_REQUIRES_CONSUMED_APPROVAL"),
             "the production schema must refuse a dispatch without a consumed approval"
+        );
+        assert!(
+            guard.contains("NEW.scope_kind = 'ATTEMPT_EXECUTION'"),
+            "v38 must still refuse Attempt-execution DISPATCH without a bound Effect"
         );
         let closed: String = connection
             .query_row(
@@ -1665,10 +2485,10 @@ mod tests {
                  VALUES('binding','runtime','ws','LOCAL_ENROLLMENT','ACTIVE','[\"EXECUTOR\"]','{AT}','{AT}',1);
                  INSERT INTO agent_bindings(agent_binding_id,workspace_id,agent_profile_id,runtime_id,endpoint_selection_policy_json,configuration_json,enabled,lead_eligible,created_at,version)
                  VALUES('binding-1','ws','profile-1','runtime','{{}}','{{}}',1,1,'{AT}',1);
-                 INSERT INTO task_spec_revisions(task_id,workspace_id,revision,parent_revisions_json,objective,constraints_json,non_goals_json,input_refs_json,required_outputs_json,acceptance_criteria_json,approvals_required_json,lead_failover_policy_json,source_message_refs_json,placement_preference,authored_by_json,created_at,delegation_policy_snapshot_json)
-                 VALUES('task-1','ws',1,'[]','objective','[]','[]','[]','[]','[]','[]','{{\"mode\":\"DISABLED\",\"triggers\":[],\"fallback_agent_binding_ids\":[],\"max_lead_changes\":0}}','[]','LOCAL','{{\"principal_id\":\"owner\",\"kind\":\"USER\"}}','{AT}','{{\"source\":\"WORKSPACE_DEFAULT\",\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"workspace_settings_revision\":1}}');
                  INSERT INTO tasks(task_id,workspace_id,current_spec_revision,current_plan_revision,status,lead_agent_binding_id,blocking_conditions_json,priority,created_by_json,created_at,updated_at,version)
                  VALUES('task-1','ws',1,1,'RUNNING','binding-1','[]','NORMAL','{{\"principal_id\":\"owner\",\"kind\":\"USER\"}}','{AT}','{AT}',1);
+                 INSERT INTO task_spec_revisions(task_id,workspace_id,revision,parent_revisions_json,objective,constraints_json,non_goals_json,input_refs_json,required_outputs_json,acceptance_criteria_json,approvals_required_json,lead_failover_policy_json,source_message_refs_json,placement_preference,authored_by_json,created_at,delegation_policy_snapshot_json)
+                 VALUES('task-1','ws',1,'[]','objective','[]','[]','[]','[]','[]','[]','{{\"mode\":\"DISABLED\",\"triggers\":[],\"fallback_agent_binding_ids\":[],\"max_lead_changes\":0}}','[]','\"AUTO\"','{{\"principal_id\":\"owner\",\"kind\":\"USER\"}}','{AT}','{{\"source\":\"WORKSPACE_DEFAULT\",\"workspace_settings_revision\":1,\"coworker_id\":null,\"coworker_revision\":null,\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"resolved_at\":\"{AT}\"}}');
                  INSERT INTO agent_sessions(agent_session_id,workspace_id,scope_kind,task_id,task_spec_revision,attempt_id,agent_binding_id,endpoint_id,runtime_id,runtime_incarnation_id,status,started_at,last_event_at,version)
                  VALUES('session-1','ws','ATTEMPT_EXECUTION','task-1',1,'attempt-1','binding-1','endpoint-1','runtime','incarnation','ACTIVE','{AT}','{AT}',1);
                  INSERT INTO steps(step_id,task_id,plan_revision,logical_key,title,objective,dependencies_json,required_capabilities_json,acceptance_criteria_json,status,current_attempt_id,created_at,updated_at,version)
@@ -2343,10 +3163,9 @@ mod tests {
 
     #[test]
     fn the_current_schema_admits_creation_but_refuses_dispatch_without_a_consumed_approval() {
-        // Version 26 replaced the v15 blanket creation block, because the combined
-        // Trust + ApprovalUse + Invocation + Effect writer now exists. Creation through
-        // live authority is therefore admitted, but a raw status transition that skips
-        // the ApprovalUse still cannot reach DISPATCHED at the database boundary.
+        // Version 26 replaced the v15 blanket creation block. Version 38 still refuses
+        // Attempt-execution DISPATCH when effect_id is null or when an Effect is bound
+        // without a consumed ApprovalUse. Creation through live authority is admitted.
         let directory = tempfile::tempdir().expect("temporary store");
         let _store = test_store(&directory);
         seed_fixture(&directory).expect("the v26 schema admits a live-authority Invocation");
@@ -2386,5 +3205,328 @@ mod tests {
             0,
             "a refused dispatch must not leave an ApprovalUse behind"
         );
+    }
+
+    #[test]
+    fn connector_read_conversation_invocation_may_dispatch_without_effect_or_approval_use() {
+        // v38: Effect-free CONVERSATION Invocations may reach DISPATCHED without
+        // ApprovalUse. Live-authority triggers are relaxed only for this DDL fixture;
+        // the production golden-read writer still owns admission and provider fencing.
+        let directory = tempfile::tempdir().expect("temporary store");
+        let _store = test_store(&directory);
+        let connection =
+            Connection::open(state_database(&directory)).expect("open fixture database");
+        assert_dispatch_admission_ddl(&connection);
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .expect("isolate the READ dispatch DDL fixture");
+        connection
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS capability_invocation_admission_matches_scope;
+                 DROP TRIGGER IF EXISTS capability_invocation_first_dispatch_revalidates_owner;
+                 INSERT INTO workspaces(workspace_id,name,owner_principal_id,replication_policy,status,created_at,updated_at,version)
+                 VALUES('ws','Workspace','owner','LOCAL_ONLY','ACTIVE','2026-11-29T00:00:00Z','2026-11-29T00:00:00Z',1);
+                 INSERT INTO capability_invocations(
+                    invocation_id,workspace_id,scope_kind,conversation_id,agent_session_id,
+                    activation_id,capability_ref_json,operation,request_digest,execution_method,
+                    capability_grant_id,status,partial_result_refs_json,result_refs_json,
+                    created_at,updated_at,version
+                 ) VALUES(
+                    'inv-read-1','ws','CONVERSATION','conv-1','session-1','activation-1',
+                    '{\"package_id\":\"pkg\"}','connector.github.issues.read',
+                    'sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+                    'STRUCTURED_API','grant-1','CREATED','[]','[]',
+                    '2026-11-29T00:00:00Z','2026-11-29T00:00:00Z',1
+                 );",
+            )
+            .expect("seed Conversation READ Invocation");
+
+        connection
+            .execute(
+                "UPDATE capability_invocations
+                 SET status='DISPATCHED', version=version+1
+                 WHERE invocation_id='inv-read-1' AND effect_id IS NULL",
+                [],
+            )
+            .expect("Conversation READ DISPATCH without Effect must be admitted by v38");
+
+        let status: String = connection
+            .query_row(
+                "SELECT status FROM capability_invocations WHERE invocation_id='inv-read-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read Conversation Invocation status");
+        assert_eq!(status, "DISPATCHED");
+        assert_eq!(
+            count(&connection, "approval_uses"),
+            0,
+            "READ DISPATCH must not invent an ApprovalUse"
+        );
+    }
+
+    fn seed_task_planning_read_fixture(directory: &tempfile::TempDir) -> Result<(), StoreError> {
+        let capability_ref = json!({"package_id":"github","capability_id":"github.issues.read"});
+        let capability_ref_json = encode(&capability_ref)?;
+        let operation = "github.issues.read";
+        let allowed_operations_json = encode(&json!([operation]))?;
+        let grant_resource_scope_json = encode(&json!({
+            "connection_id": "connection-1",
+            "repository_owner": "acme",
+            "repository_name": "demo",
+        }))?;
+        let granted_by_json = encode(&json!({"principal_id":"owner","kind":"USER"}))?;
+        let connection =
+            Connection::open(state_database(directory)).expect("open fixture database");
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .expect("disable fixture foreign keys");
+        connection
+            .execute_batch("DROP TRIGGER IF EXISTS environment_requires_issued_preview;")
+            .expect("relax Environment preview guard");
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO workspaces(workspace_id,name,owner_principal_id,replication_policy,status,created_at,updated_at,version)
+                 VALUES('ws','Workspace','owner','LOCAL_ONLY','ACTIVE','{AT}','{AT}',1);
+                 INSERT INTO runtimes(runtime_id,device_identity_json,runtime_version,platform,architecture,roles_json,trust_zone,availability,startup_policy,current_incarnation_id,resource_capacity_json,last_seen,version)
+                 VALUES('runtime','{{}}','0.1','linux','x86_64','[]','LOCAL','ONLINE','MANUAL','incarnation','{{}}','{AT}',1);
+                 INSERT INTO runtime_incarnations(runtime_incarnation_id,runtime_id,process_started_at,litecowork_version,recovered_from_unclean_shutdown,recovery_state,ready_at,version)
+                 VALUES('incarnation','runtime','{AT}','0.1',0,'READY','{AT}',1);
+                 INSERT INTO runtime_workspace_bindings(runtime_workspace_binding_id,runtime_id,workspace_id,enrollment_mode,status,roles_json,created_at,activated_at,version)
+                 VALUES('binding','runtime','ws','LOCAL_ENROLLMENT','ACTIVE','[\"EXECUTOR\"]','{AT}','{AT}',1);
+                 INSERT INTO agent_bindings(agent_binding_id,workspace_id,agent_profile_id,runtime_id,endpoint_selection_policy_json,configuration_json,enabled,lead_eligible,created_at,version)
+                 VALUES('binding-1','ws','profile-1','runtime','{{}}','{{}}',1,1,'{AT}',1);
+                 INSERT INTO tasks(task_id,workspace_id,current_spec_revision,current_plan_revision,status,lead_agent_binding_id,blocking_conditions_json,priority,created_by_json,created_at,updated_at,version)
+                 VALUES('task-1','ws',1,1,'RUNNING','binding-1','[]','NORMAL','{{\"principal_id\":\"owner\",\"kind\":\"USER\"}}','{AT}','{AT}',1);
+                 INSERT INTO task_spec_revisions(task_id,workspace_id,revision,parent_revisions_json,objective,constraints_json,non_goals_json,input_refs_json,required_outputs_json,acceptance_criteria_json,approvals_required_json,lead_failover_policy_json,source_message_refs_json,placement_preference,authored_by_json,created_at,delegation_policy_snapshot_json)
+                 VALUES('task-1','ws',1,'[]','objective','[]','[]','[]','[]','[]','[]','{{\"mode\":\"DISABLED\",\"triggers\":[],\"fallback_agent_binding_ids\":[],\"max_lead_changes\":0}}','[]','\"AUTO\"','{{\"principal_id\":\"owner\",\"kind\":\"USER\"}}','{AT}','{{\"source\":\"WORKSPACE_DEFAULT\",\"workspace_settings_revision\":1,\"coworker_id\":null,\"coworker_revision\":null,\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"resolved_at\":\"{AT}\"}}');
+                 INSERT INTO agent_sessions(agent_session_id,workspace_id,scope_kind,task_id,task_spec_revision,agent_binding_id,endpoint_id,runtime_id,runtime_incarnation_id,status,started_at,last_event_at,version)
+                 VALUES('session-plan-1','ws','TASK_PLANNING','task-1',1,'binding-1','endpoint-1','runtime','incarnation','ACTIVE','{AT}','{AT}',1);
+                 INSERT INTO capability_grants(capability_grant_id,scope_kind,task_id,capability_ref_json,allowed_operations_json,resource_scope_json,secret_refs_json,granted_by_json,expires_at,status,created_at,version)
+                 VALUES('grant-read-1','TASK_PLANNING','task-1','{capability_ref_json}','{allowed_operations_json}','{grant_resource_scope_json}','[]','{granted_by_json}','{FUTURE}','ACTIVE','{AT}',1);
+                 INSERT INTO capability_activations(activation_id,workspace_id,scope_kind,task_id,capability_ref_json,runtime_id,runtime_incarnation_id,mode,status,health,created_at,updated_at,version)
+                 VALUES('activation-read-1','ws','TASK_PLANNING','task-1','{capability_ref_json}','runtime','incarnation','MCP','ACTIVE','HEALTHY','{AT}','{AT}',1);
+                 INSERT INTO capability_invocations(invocation_id,workspace_id,scope_kind,task_id,agent_session_id,activation_id,capability_ref_json,operation,request_digest,execution_method,capability_grant_id,status,partial_result_refs_json,result_refs_json,created_at,updated_at,version)
+                 VALUES('inv-read-plan-1','ws','TASK_PLANNING','task-1','session-plan-1','activation-read-1','{capability_ref_json}','{operation}','sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd','STRUCTURED_API','grant-read-1','CREATED','[]','[]','{AT}','{AT}',1);"
+            ))
+            .map_err(|error| {
+                StoreError::Database(format!("seed task-planning READ fixture failed: {error}"))
+            })?;
+        Ok(())
+    }
+
+    #[test]
+    fn effect_free_dispatch_admits_task_planning_read_without_effect() {
+        let directory = tempfile::tempdir().expect("temporary store");
+        let store = test_store(&directory);
+        seed_task_planning_read_fixture(&directory).expect("seed TASK_PLANNING READ");
+        let dispatch = SqliteCapabilityDispatchStore::new(store);
+        let commit = AdmitEffectFreeInvocationDispatchCommit {
+            workspace_id: "ws".to_owned(),
+            runtime_id: "runtime".to_owned(),
+            runtime_incarnation_id: "incarnation".to_owned(),
+            request_id: "effect-free-read-1".to_owned(),
+            invocation_id: "inv-read-plan-1".to_owned(),
+            expected_invocation_version: 1,
+            event: storage_core::CapabilityInvocationEventContext {
+                event_id: "effect-free-read-1-event".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                origin_runtime_incarnation_id: "incarnation".to_owned(),
+                hlc_timestamp: AT.to_owned(),
+                correlation_id: "corr".to_owned(),
+                causation_id: None,
+                recorded_at: AT.to_owned(),
+            },
+        };
+
+        let first = dispatch
+            .admit_effect_free_invocation_dispatch(commit.clone())
+            .expect("Effect-free TASK_PLANNING DISPATCH");
+        assert_eq!(first.invocation.status, InvocationStatus::Dispatched);
+        assert!(first.invocation.effect_id.is_none());
+        assert!(!first.replayed);
+
+        let replay = dispatch
+            .admit_effect_free_invocation_dispatch(commit)
+            .expect("exact Effect-free replay");
+        assert!(replay.replayed);
+        assert_eq!(replay.invocation.version, first.invocation.version);
+
+        let connection =
+            Connection::open(state_database(&directory)).expect("open fixture database");
+        assert_eq!(count(&connection, "approval_uses"), 0);
+        assert_eq!(
+            count(&connection, "audit_records"),
+            1,
+            "Effect-free DISPATCH must write one audit_records row"
+        );
+        let status: String = connection
+            .query_row(
+                "SELECT status FROM capability_invocations WHERE invocation_id='inv-read-plan-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("status");
+        assert_eq!(status, "DISPATCHED");
+    }
+
+    fn seed_task_planning_authority_without_invocation(
+        directory: &tempfile::TempDir,
+    ) -> Result<(), StoreError> {
+        seed_task_planning_read_fixture(directory)?;
+        let connection =
+            Connection::open(state_database(directory)).expect("open fixture database");
+        connection
+            .execute(
+                "DELETE FROM capability_invocations WHERE invocation_id='inv-read-plan-1'",
+                [],
+            )
+            .expect("remove pre-seeded Invocation so CREATE owns INSERT");
+        Ok(())
+    }
+
+    #[test]
+    fn effect_free_create_admits_task_planning_read_under_live_authority() {
+        let directory = tempfile::tempdir().expect("temporary store");
+        let store = test_store(&directory);
+        seed_task_planning_authority_without_invocation(&directory)
+            .expect("seed TASK_PLANNING live authority");
+        let dispatch = SqliteCapabilityDispatchStore::new(store);
+        let capability_ref = json!({"package_id":"github","capability_id":"github.issues.read"});
+        let commit = CreateEffectFreeCapabilityInvocationCommit {
+            workspace_id: "ws".to_owned(),
+            runtime_id: "runtime".to_owned(),
+            runtime_incarnation_id: "incarnation".to_owned(),
+            request_id: "effect-free-create-1".to_owned(),
+            invocation_id: "inv-create-plan-1".to_owned(),
+            capability_grant_id: "grant-read-1".to_owned(),
+            scope_kind: "TASK_PLANNING".to_owned(),
+            conversation_id: None,
+            task_id: Some("task-1".to_owned()),
+            capability_ref: capability_ref.clone(),
+            operation: "github.issues.read".to_owned(),
+            request_digest: "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                .to_owned(),
+            execution_method: "STRUCTURED_API".to_owned(),
+            event: storage_core::CapabilityInvocationEventContext {
+                event_id: "effect-free-create-1-event".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                origin_runtime_incarnation_id: "incarnation".to_owned(),
+                hlc_timestamp: AT.to_owned(),
+                correlation_id: "corr".to_owned(),
+                causation_id: None,
+                recorded_at: AT.to_owned(),
+            },
+        };
+
+        let first = dispatch
+            .create_effect_free_capability_invocation(commit.clone())
+            .expect("Effect-free TASK_PLANNING CREATE");
+        assert_eq!(first.invocation.status, InvocationStatus::Created);
+        assert!(first.invocation.effect_id.is_none());
+        assert_eq!(first.invocation.agent_session_id, "session-plan-1");
+        assert_eq!(first.invocation.activation_id, "activation-read-1");
+        assert_eq!(first.event.event_type, "capability.invocation.created.v1");
+        assert!(!first.replayed);
+        let connection =
+            Connection::open(state_database(&directory)).expect("open fixture database");
+        assert_eq!(
+            count(&connection, "audit_records"),
+            1,
+            "Effect-free CREATE must write one audit_records row"
+        );
+
+        let replay = dispatch
+            .create_effect_free_capability_invocation(commit)
+            .expect("exact Effect-free CREATE replay");
+        assert!(replay.replayed);
+        assert_eq!(replay.invocation.version, first.invocation.version);
+        assert_eq!(replay.invocation.invocation_id, first.invocation.invocation_id);
+    }
+
+    #[test]
+    fn effect_free_create_refuses_without_live_authority() {
+        let directory = tempfile::tempdir().expect("temporary store");
+        let store = test_store(&directory);
+        seed_task_planning_authority_without_invocation(&directory)
+            .expect("seed TASK_PLANNING authority");
+        let connection =
+            Connection::open(state_database(&directory)).expect("open fixture database");
+        connection
+            .execute(
+                "UPDATE agent_sessions SET status='CLOSED' WHERE agent_session_id='session-plan-1'",
+                [],
+            )
+            .expect("close planning session");
+        let dispatch = SqliteCapabilityDispatchStore::new(store);
+        let commit = CreateEffectFreeCapabilityInvocationCommit {
+            workspace_id: "ws".to_owned(),
+            runtime_id: "runtime".to_owned(),
+            runtime_incarnation_id: "incarnation".to_owned(),
+            request_id: "effect-free-create-missing-1".to_owned(),
+            invocation_id: "inv-create-missing-1".to_owned(),
+            capability_grant_id: "grant-read-1".to_owned(),
+            scope_kind: "TASK_PLANNING".to_owned(),
+            conversation_id: None,
+            task_id: Some("task-1".to_owned()),
+            capability_ref: json!({"package_id":"github","capability_id":"github.issues.read"}),
+            operation: "github.issues.read".to_owned(),
+            request_digest: "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+                .to_owned(),
+            execution_method: "STRUCTURED_API".to_owned(),
+            event: storage_core::CapabilityInvocationEventContext {
+                event_id: "effect-free-create-missing-1-event".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                origin_runtime_incarnation_id: "incarnation".to_owned(),
+                hlc_timestamp: AT.to_owned(),
+                correlation_id: "corr".to_owned(),
+                causation_id: None,
+                recorded_at: AT.to_owned(),
+            },
+        };
+
+        let result = dispatch.create_effect_free_capability_invocation(commit);
+        match result {
+            Err(StoreError::Invalid(message)) => assert!(
+                message.contains("EFFECT_FREE_INVOCATION_CREATE_AUTHORITY_MISSING"),
+                "unexpected rejection: {message}"
+            ),
+            other => panic!("CREATE without live authority must be refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn effect_free_dispatch_refuses_attempt_execution_scope() {
+        let directory = tempfile::tempdir().expect("temporary store");
+        let store = test_store(&directory);
+        seed_fixture(&directory).expect("seed Attempt-execution Invocation");
+        let dispatch = SqliteCapabilityDispatchStore::new(store);
+        let commit = AdmitEffectFreeInvocationDispatchCommit {
+            workspace_id: "ws".to_owned(),
+            runtime_id: "runtime".to_owned(),
+            runtime_incarnation_id: "incarnation".to_owned(),
+            request_id: "effect-free-attempt-1".to_owned(),
+            invocation_id: "inv-1".to_owned(),
+            expected_invocation_version: 1,
+            event: storage_core::CapabilityInvocationEventContext {
+                event_id: "effect-free-attempt-1-event".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                origin_runtime_incarnation_id: "incarnation".to_owned(),
+                hlc_timestamp: AT.to_owned(),
+                correlation_id: "corr".to_owned(),
+                causation_id: None,
+                recorded_at: AT.to_owned(),
+            },
+        };
+
+        let result = dispatch.admit_effect_free_invocation_dispatch(commit);
+
+        match result {
+            Err(StoreError::Invalid(message)) => assert!(
+                message.contains("EFFECT_FREE_INVOCATION_DISPATCH_ATTEMPT_SCOPE_REFUSED"),
+                "unexpected rejection: {message}"
+            ),
+            other => panic!("Attempt-execution Effect-free DISPATCH must be refused, got {other:?}"),
+        }
     }
 }

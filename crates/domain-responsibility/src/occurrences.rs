@@ -180,6 +180,9 @@ pub struct OccurrenceFacts {
     pub claim_epoch: u64,
     /// The current claim deadline, when the occurrence is claimed.
     pub claim_expires_at: Option<i64>,
+    /// Absolute claim lease end required when transitioning to `Claimed`.
+    /// Must be strictly after `now`; never equal to `now` (that is already expired).
+    pub claim_until: Option<i64>,
     /// The host's current instant.
     pub now: i64,
     /// True when the occurrence already links a Task.
@@ -263,7 +266,13 @@ pub fn decide_occurrence_transition(
         version: next_version,
         claim_epoch,
         claim_expires_at: match to {
-            OccurrenceStatus::Claimed => Some(facts.now),
+            OccurrenceStatus::Claimed => {
+                let until = facts.claim_until.ok_or(DomainError::InvalidDefinition)?;
+                if until <= facts.now {
+                    return Err(DomainError::InvalidDefinition);
+                }
+                Some(until)
+            }
             OccurrenceStatus::Pending => None,
             _ => facts.claim_expires_at,
         },

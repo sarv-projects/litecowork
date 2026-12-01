@@ -58,6 +58,7 @@ mod skill;
 #[cfg(test)]
 mod skill_tests;
 mod suggestions;
+mod connections;
 mod trust;
 mod user_request_details;
 mod user_request_resolutions;
@@ -119,7 +120,12 @@ pub use skill::{
     SkillProposalCreateRequest, SkillProposalPage, SkillProposalReviewRequest, SqliteSkillStore,
 };
 pub use suggestions::{SqliteSuggestionStore, SuggestionEventContext, SuggestionReadError};
-pub use trust::{OsSecretStore, SqliteApprovalStore};
+pub use connections::{
+    AuthAttemptPurpose, AuthAttemptRecord, AuthAttemptState, ConnectionProjection,
+    DisconnectedConnection, SqliteConnectionStore, StagedSecretCleanupTarget,
+    StoredConnectorReadGrant,
+};
+pub use trust::{KeystoreAvailability, OsSecretStore, SecretResolver, SqliteApprovalStore};
 pub use user_request_resolutions::SqliteUserRequestResolutionStore;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -170,7 +176,8 @@ use storage_core::{
     RuntimeOfferPageRequest, RuntimeOfferRecord, RuntimeRecord, RuntimeStopObservation,
     RuntimeWorkspaceBindingRecord, RuntimeWorkspaceBindingStore, StateStore, StepRecord,
     StoreError, StoredResourceContent, TaskAggregateSnapshot, TaskCreateCommit,
-    TaskLeadHandoffCommit, TaskPlanningSessionStart, TaskRecord, TaskSpecRevisionCommit,
+    TaskLeadHandoffCommit, TaskPlanningSessionStart, PlanningIsolationAdmissionProof,
+    TaskRecord, TaskSpecRevisionCommit,
     TaskSpecRevisionRecord, TaskStore, TaskSummaryRecord, TaskView, Workspace,
     WorkspaceCreateRequest, WorkspaceEventReplayEntry, WorkspaceEventReplayPage,
     WorkspaceInstructionRevisionRecord, WorkspaceRootCreateCommit, WorkspaceRootObservationBatch,
@@ -233,7 +240,9 @@ const SQLITE_V33_DDL: &str = include_str!("../../../docs/schemas/sqlite-v33.sql"
 const SQLITE_V34_DDL: &str = include_str!("../../../docs/schemas/sqlite-v34.sql");
 const SQLITE_V35_DDL: &str = include_str!("../../../docs/schemas/sqlite-v35.sql");
 const SQLITE_V36_DDL: &str = include_str!("../../../docs/schemas/sqlite-v36.sql");
-const SCHEMA_VERSION: i64 = 36;
+const SQLITE_V37_DDL: &str = include_str!("../../../docs/schemas/sqlite-v37.sql");
+const SQLITE_V38_DDL: &str = include_str!("../../../docs/schemas/sqlite-v38.sql");
+const SCHEMA_VERSION: i64 = 38;
 const V3_SCHEMA_VERSION: i64 = 3;
 const V4_SCHEMA_VERSION: i64 = 4;
 const V5_SCHEMA_VERSION: i64 = 5;
@@ -268,13 +277,41 @@ const V33_SCHEMA_VERSION: i64 = 33;
 const V34_SCHEMA_VERSION: i64 = 34;
 const V35_SCHEMA_VERSION: i64 = 35;
 const V36_SCHEMA_VERSION: i64 = 36;
+const V37_SCHEMA_VERSION: i64 = 37;
+const V38_SCHEMA_VERSION: i64 = 38;
 
-fn require_task_planning_isolation_admission() -> Result<(), StoreError> {
-    // No qualified Runtime-owned admission proof producer is connected in this
-    // implementation. Keep the concrete storage boundary closed until it is.
-    Err(StoreError::Invalid(
-        "TASK_PLANNING_ISOLATION_UNAVAILABLE".to_owned(),
-    ))
+/// Fail closed unless Runtime passed a structural IsolationAttestation proof that
+/// matches the planning session identity and reports all four dimensions ENFORCED
+/// and unexpired. Attestation bytes stay Runtime-local; this only checks the proof.
+fn require_task_planning_isolation_admission(
+    proof: Option<&PlanningIsolationAdmissionProof>,
+    workspace_id: &str,
+    task_id: &str,
+    runtime_id: &str,
+    runtime_incarnation_id: &str,
+) -> Result<(), StoreError> {
+    let Some(proof) = proof else {
+        return Err(StoreError::Invalid(
+            "TASK_PLANNING_ISOLATION_UNAVAILABLE".to_owned(),
+        ));
+    };
+    if proof.environment_id.trim().is_empty()
+        || proof.workspace_id != workspace_id
+        || proof.task_id != task_id
+        || proof.runtime_id != runtime_id
+        || proof.runtime_incarnation_id != runtime_incarnation_id
+        || proof.filesystem_enforcement != "ENFORCED"
+        || proof.process_tree_enforcement != "ENFORCED"
+        || proof.network_enforcement != "ENFORCED"
+        || proof.resource_limit_enforcement != "ENFORCED"
+        || proof.evaluated_at_ms < proof.observed_at_ms
+        || proof.evaluated_at_ms >= proof.expires_at_ms
+    {
+        return Err(StoreError::Invalid(
+            "TASK_PLANNING_ISOLATION_UNAVAILABLE".to_owned(),
+        ));
+    }
+    Ok(())
 }
 const V1_MIGRATION_NAME: &str = "baseline_v1";
 const V2_MIGRATION_NAME: &str = "resource_upload_lifecycle_v2";
@@ -312,6 +349,8 @@ const V33_MIGRATION_NAME: &str = "task_session_environment_binding_v33";
 const V34_MIGRATION_NAME: &str = "resolved_task_delegation_policy_snapshot_v34";
 const V35_MIGRATION_NAME: &str = "agent_auth_observations_v35";
 const V36_MIGRATION_NAME: &str = "agent_credential_submission_receipts_v36";
+const V37_MIGRATION_NAME: &str = "connection_auth_attempts_v37";
+const V38_MIGRATION_NAME: &str = "connector_read_invocation_dispatch_v38";
 #[cfg(test)]
 const MIGRATION_NAME: &str = V1_MIGRATION_NAME; // version-one compatibility for schema baseline assertions
 const STATE_MEDIA_TYPE: &str = "application/vnd.litecowork.aggregate-state+json";
@@ -3049,7 +3088,14 @@ impl AgentSessionStore for SqliteWorkspaceStore {
         // Reject before canonicalization, BlobStore writes, idempotency receipts, or
         // AgentSession/event persistence so direct internal callers cannot bypass the
         // PlanningCoordinator preflight gate.
-        require_task_planning_isolation_admission()?;
+        let task_id = start.session.task_id.as_deref().unwrap_or("");
+        require_task_planning_isolation_admission(
+            start.isolation_admission.as_ref(),
+            &start.session.workspace_id,
+            task_id,
+            &start.session.runtime_id,
+            &start.session.runtime_incarnation_id,
+        )?;
         start.session.started_at = canonicalize_utc_timestamp(&start.session.started_at)?;
         if start.session.version != 1
             || start.session.status != "STARTING"
@@ -3216,8 +3262,27 @@ impl AgentSessionStore for SqliteWorkspaceStore {
     ) -> Result<CommittedPlanningActivation, StoreError> {
         // Keep the storage boundary fail-closed as well as session reservation: a
         // direct caller cannot activate a planner or transition a READY Task to RUNNING
-        // until Runtime-local isolation attestation is integrated and rechecked here.
-        require_task_planning_isolation_admission()?;
+        // until Runtime-local isolation attestation is rechecked via admission proof.
+        let proof = activation.isolation_admission.clone();
+        let proof_task_id = proof
+            .as_ref()
+            .map(|value| value.task_id.as_str())
+            .unwrap_or("");
+        let proof_runtime_id = proof
+            .as_ref()
+            .map(|value| value.runtime_id.as_str())
+            .unwrap_or("");
+        let proof_runtime_incarnation_id = proof
+            .as_ref()
+            .map(|value| value.runtime_incarnation_id.as_str())
+            .unwrap_or("");
+        require_task_planning_isolation_admission(
+            proof.as_ref(),
+            &activation.workspace_id,
+            proof_task_id,
+            proof_runtime_id,
+            proof_runtime_incarnation_id,
+        )?;
         activation.occurred_at = canonicalize_utc_timestamp(&activation.occurred_at)?;
         if activation.expected_session_version == 0
             || activation.expected_task_version == 0
@@ -3240,6 +3305,15 @@ impl AgentSessionStore for SqliteWorkspaceStore {
             .task_id
             .as_deref()
             .ok_or_else(|| StoreError::Integrity("planning session Task is missing".to_owned()))?;
+        // Recheck the Runtime proof against the durable session identity so a
+        // mismatched Task/Runtime claim cannot activate the wrong planner.
+        require_task_planning_isolation_admission(
+            activation.isolation_admission.as_ref(),
+            &session.workspace_id,
+            task_id,
+            &session.runtime_id,
+            &session.runtime_incarnation_id,
+        )?;
         if session.scope_kind != "TASK_PLANNING"
             || session.status != "STARTING"
             || session.version != activation.expected_session_version
@@ -4038,6 +4112,10 @@ impl TaskStore for SqliteWorkspaceStore {
         )
     }
 
+    /// Owner-directed cancel fence: CAS the Task to `CANCEL_REQUESTED` under If-Match.
+    /// Does not wait for Attempt/process quiescence (005-T11); returns the fenced status.
+
+
     fn list_task_spec_revisions(
         &self,
         workspace_id: &str,
@@ -4105,6 +4183,124 @@ impl TaskStore for SqliteWorkspaceStore {
         )
     }
 }
+
+impl SqliteWorkspaceStore {
+    pub fn read_task_version(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+    ) -> Result<Option<u64>, StoreError> {
+        validate_nonempty(&[workspace_id, task_id])?;
+        let workspace_id = workspace_id.to_owned();
+        let task_id = task_id.to_owned();
+        let (reply, receive) = mpsc::channel();
+        self.execute_command(
+            Command::Operation {
+                operation: Box::new(move |connection| {
+                    let _ = reply.send((|| {
+                        let version: Option<i64> = connection
+                            .query_row(
+                                "SELECT version FROM tasks WHERE workspace_id = ?1 AND task_id = ?2",
+                                params![workspace_id, task_id],
+                                |row| row.get(0),
+                            )
+                            .optional()
+                            .map_err(map_database_error)?;
+                        version
+                            .map(|value| from_sql_i64(value, "task version"))
+                            .transpose()
+                    })());
+                }),
+            },
+            receive,
+        )
+    }
+
+    pub fn request_task_cancellation(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        expected_version: u64,
+    ) -> Result<(String, u64), StoreError> {
+        validate_nonempty(&[workspace_id, task_id])?;
+        let workspace_id = workspace_id.to_owned();
+        let task_id = task_id.to_owned();
+        let (reply, receive) = mpsc::channel();
+        self.execute_command(
+            Command::Operation {
+                operation: Box::new(move |connection| {
+                    let _ = reply.send((|| {
+                        let tx = connection
+                            .transaction_with_behavior(TransactionBehavior::Immediate)
+                            .map_err(map_database_error)?;
+                        let row: Option<(String, i64)> = tx
+                            .query_row(
+                                "SELECT status, version FROM tasks
+                                 WHERE workspace_id = ?1 AND task_id = ?2",
+                                params![workspace_id, task_id],
+                                |row| Ok((row.get(0)?, row.get(1)?)),
+                            )
+                            .optional()
+                            .map_err(map_database_error)?;
+                        let Some((status, version)) = row else {
+                            return Err(StoreError::NotFound);
+                        };
+                        let version = from_sql_i64(version, "task version")?;
+                        if version != expected_version {
+                            return Err(StoreError::Conflict {
+                                expected: Some(expected_version),
+                                actual: Some(version),
+                            });
+                        }
+                        if matches!(
+                            status.as_str(),
+                            "CANCELLED" | "COMPLETED" | "FAILED"
+                        ) {
+                            return Err(StoreError::Invalid(format!(
+                                "Task status {status} cannot be cancelled"
+                            )));
+                        }
+                        if status == "CANCEL_REQUESTED" {
+                            tx.commit().map_err(map_database_error)?;
+                            return Ok((status, version));
+                        }
+                        let now = OffsetDateTime::now_utc()
+                            .format(&Rfc3339)
+                            .map_err(|_| StoreError::Invalid("clock unavailable".into()))?;
+                        let next = version
+                            .checked_add(1)
+                            .ok_or_else(|| StoreError::Invalid("task version overflow".into()))?;
+                        let updated = tx
+                            .execute(
+                                "UPDATE tasks
+                                 SET status = 'CANCEL_REQUESTED', updated_at = ?1, version = ?2
+                                 WHERE workspace_id = ?3 AND task_id = ?4 AND version = ?5
+                                   AND status NOT IN ('CANCELLED','COMPLETED','FAILED','CANCEL_REQUESTED')",
+                                params![
+                                    now,
+                                    to_sql_i64(next, "task version")?,
+                                    workspace_id,
+                                    task_id,
+                                    to_sql_i64(expected_version, "expected task version")?
+                                ],
+                            )
+                            .map_err(map_database_error)?;
+                        if updated != 1 {
+                            return Err(StoreError::Conflict {
+                                expected: Some(expected_version),
+                                actual: None,
+                            });
+                        }
+                        tx.commit().map_err(map_database_error)?;
+                        Ok(("CANCEL_REQUESTED".to_owned(), next))
+                    })());
+                }),
+            },
+            receive,
+        )
+    }
+}
+
 
 impl SqliteWorkspaceStore {
     /// Commit the durable owner-choice request that a pinned `ASK` lead-failover
@@ -16967,7 +17163,7 @@ fn list_starting_task_planning_sessions(
          FROM agent_sessions
          WHERE scope_kind = 'TASK_PLANNING' AND status = 'STARTING'
            AND workspace_id = ?1
-         ORDER BY started_at, agent_session_id LIMIT ?3",
+         ORDER BY started_at, agent_session_id LIMIT ?2",
     ).map_err(map_database_error)?;
     statement
         .query_map(
@@ -21941,7 +22137,12 @@ fn writer_loop(
                         );
                         let _ = reply.send(result);
                     }
-                    Command::Shutdown => break,
+                    Command::Shutdown => {
+                        // Truncate WAL on orderly writer shutdown so restart
+                        // does not inherit unbounded -wal growth.
+                        let _ = connection.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+                        break;
+                    }
                 }
             }
         }
@@ -21985,6 +22186,18 @@ fn open_and_migrate(path: &Path, config: &SqliteConfig) -> Result<Connection, St
     connection
         .pragma_update(None, "synchronous", "FULL")
         .map_err(map_database_error)?;
+    // Bound WAL growth; 1000 pages is a conservative default for local desktop.
+    connection
+        .pragma_update(None, "wal_autocheckpoint", 1000)
+        .map_err(map_database_error)?;
+    let autocheckpoint: i64 = connection
+        .pragma_query_value(None, "wal_autocheckpoint", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if autocheckpoint != 1000 {
+        return Err(StoreError::CorruptSchema(
+            "SQLite wal_autocheckpoint was not applied".to_owned(),
+        ));
+    }
     validate_sqlite_runtime(&connection)?;
     migrate(&mut connection)?;
     validate_schema(&connection)?;
@@ -22136,7 +22349,9 @@ fn migrate_with_failpoint(
         verify_migration_record(connection, 33, V33_MIGRATION_NAME, SQLITE_V33_DDL, false)?;
         verify_migration_record(connection, 34, V34_MIGRATION_NAME, SQLITE_V34_DDL, false)?;
         verify_migration_record(connection, 35, V35_MIGRATION_NAME, SQLITE_V35_DDL, false)?;
-        verify_migration_record(connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, true)?;
+        verify_migration_record(connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)?;
+        verify_migration_record(connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, false)?;
+        verify_migration_record(connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, true)?;
         return Ok(());
     }
 
@@ -22428,6 +22643,69 @@ fn migrate_with_failpoint(
                 schema_version == V31_SCHEMA_VERSION,
             )?;
         }
+        if schema_version >= 32 {
+            verify_migration_record(
+                connection,
+                32,
+                V32_MIGRATION_NAME,
+                SQLITE_V32_DDL,
+                schema_version == V32_SCHEMA_VERSION,
+            )?;
+        }
+        if schema_version >= 33 {
+            verify_migration_record(
+                connection,
+                33,
+                V33_MIGRATION_NAME,
+                SQLITE_V33_DDL,
+                schema_version == V33_SCHEMA_VERSION,
+            )?;
+        }
+        if schema_version >= 34 {
+            verify_migration_record(
+                connection,
+                34,
+                V34_MIGRATION_NAME,
+                SQLITE_V34_DDL,
+                schema_version == V34_SCHEMA_VERSION,
+            )?;
+        }
+        if schema_version >= 35 {
+            verify_migration_record(
+                connection,
+                35,
+                V35_MIGRATION_NAME,
+                SQLITE_V35_DDL,
+                schema_version == V35_SCHEMA_VERSION,
+            )?;
+        }
+        if schema_version >= 36 {
+            verify_migration_record(
+                connection,
+                36,
+                V36_MIGRATION_NAME,
+                SQLITE_V36_DDL,
+                schema_version == V36_SCHEMA_VERSION,
+            )?;
+        }
+        if schema_version >= 37 {
+            verify_migration_record(
+                connection,
+                37,
+                V37_MIGRATION_NAME,
+                SQLITE_V37_DDL,
+                schema_version == V37_SCHEMA_VERSION,
+            )?;
+        }
+        if schema_version >= 38 {
+            verify_migration_record(
+                connection,
+                38,
+                V38_MIGRATION_NAME,
+                SQLITE_V38_DDL,
+                schema_version == V38_SCHEMA_VERSION,
+            )?;
+        }
         if schema_version == 1 {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -22591,6 +22869,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22617,6 +22897,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22642,6 +22924,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22666,6 +22950,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22689,6 +22975,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22711,6 +22999,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22732,6 +23022,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22752,6 +23044,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22771,6 +23065,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22789,6 +23085,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22806,6 +23104,8 @@ fn migrate_with_failpoint(
             | V34_SCHEMA_VERSION
             | V35_SCHEMA_VERSION
             | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22818,7 +23118,12 @@ fn migrate_with_failpoint(
         migrate_task_session_environment_binding(connection, failpoint)?;
     } else if !matches!(
         current_version,
-        V33_SCHEMA_VERSION | V34_SCHEMA_VERSION | V35_SCHEMA_VERSION | V36_SCHEMA_VERSION
+        V33_SCHEMA_VERSION
+            | V34_SCHEMA_VERSION
+            | V35_SCHEMA_VERSION
+            | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22831,7 +23136,11 @@ fn migrate_with_failpoint(
         migrate_resolved_task_delegation_policy_snapshot(connection, failpoint)?;
     } else if !matches!(
         current_version,
-        V34_SCHEMA_VERSION | V35_SCHEMA_VERSION | V36_SCHEMA_VERSION
+        V34_SCHEMA_VERSION
+            | V35_SCHEMA_VERSION
+            | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22842,7 +23151,10 @@ fn migrate_with_failpoint(
         .map_err(map_database_error)?;
     if current_version == V34_SCHEMA_VERSION {
         migrate_agent_auth_observations(connection, failpoint)?;
-    } else if !matches!(current_version, V35_SCHEMA_VERSION | V36_SCHEMA_VERSION) {
+    } else if !matches!(
+        current_version,
+        V35_SCHEMA_VERSION | V36_SCHEMA_VERSION | V37_SCHEMA_VERSION | V38_SCHEMA_VERSION
+    ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
         )));
@@ -22852,11 +23164,52 @@ fn migrate_with_failpoint(
         .map_err(map_database_error)?;
     if current_version == V35_SCHEMA_VERSION {
         migrate_agent_credential_submission_receipts(connection, failpoint)?;
-    } else if current_version != V36_SCHEMA_VERSION {
+    } else if !matches!(current_version, V36_SCHEMA_VERSION | V37_SCHEMA_VERSION | V38_SCHEMA_VERSION) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
         )));
     }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V36_SCHEMA_VERSION {
+        migrate_connection_auth_attempts(connection, failpoint)?;
+    } else if !matches!(current_version, V37_SCHEMA_VERSION | V38_SCHEMA_VERSION) {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V37_SCHEMA_VERSION {
+        migrate_connector_read_invocation_dispatch(connection, failpoint)?;
+    } else if current_version != V38_SCHEMA_VERSION {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
+    Ok(())
+}
+
+/// Version thirty-eight allows connector READ Invocations to DISPATCH without Effect.
+fn migrate_connector_read_invocation_dispatch(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    transaction
+        .execute_batch(SQLITE_V38_DDL)
+        .map_err(map_database_error)?;
+    fail_if(failpoint, Failpoint::DuringV38Migration)?;
+    record_migration(&transaction, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL)?;
+    transaction
+        .pragma_update(None, "user_version", V38_SCHEMA_VERSION)
+        .map_err(map_database_error)?;
+    validate_schema(&transaction)?;
+    transaction.commit().map_err(map_database_error)?;
     Ok(())
 }
 
@@ -23052,6 +23405,75 @@ fn migrate_agent_credential_submission_receipts(
     validate_schema(&transaction)?;
     transaction.commit().map_err(map_database_error)?;
     validate_schema(connection)
+}
+
+/// Version thirty-seven rebuilds connections for REVOKED/remote_revocation and
+/// adds private auth_attempts for staged SecretRef cleanup.
+fn migrate_connection_auth_attempts(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let foreign_keys: i64 = connection
+        .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if foreign_keys != 1 {
+        return Err(StoreError::CorruptSchema(
+            "foreign key enforcement must be enabled before connection migration".to_owned(),
+        ));
+    }
+    let legacy_alter_table: i64 = connection
+        .pragma_query_value(None, "legacy_alter_table", |row| row.get(0))
+        .map_err(map_database_error)?;
+
+    connection
+        .pragma_update(None, "foreign_keys", false)
+        .map_err(map_database_error)?;
+    if let Err(error) = connection.pragma_update(None, "legacy_alter_table", true) {
+        let _ = connection.pragma_update(None, "foreign_keys", true);
+        return Err(map_database_error(error));
+    }
+    let migration_result = (|| {
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_database_error)?;
+        transaction
+            .execute_batch(SQLITE_V37_DDL)
+            .map_err(map_database_error)?;
+        fail_if(failpoint, Failpoint::DuringV37Migration)?;
+        record_migration(&transaction, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL)?;
+        transaction
+            .pragma_update(None, "user_version", V37_SCHEMA_VERSION)
+            .map_err(map_database_error)?;
+        validate_schema(&transaction)?;
+        transaction.commit().map_err(map_database_error)
+    })();
+
+    let restore_result = (|| {
+        connection
+            .pragma_update(None, "legacy_alter_table", legacy_alter_table != 0)
+            .map_err(map_database_error)?;
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .map_err(map_database_error)?;
+        let restored: i64 = connection
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .map_err(map_database_error)?;
+        if restored != 1 {
+            return Err(StoreError::CorruptSchema(
+                "foreign key enforcement was not restored after connection migration".to_owned(),
+            ));
+        }
+        Ok(())
+    })();
+
+    match (migration_result, restore_result) {
+        (Ok(()), Ok(())) => validate_schema(connection),
+        (Err(error), Ok(())) => Err(error),
+        (Ok(()), Err(error)) => Err(error),
+        (Err(migration), Err(restore)) => Err(StoreError::CorruptSchema(format!(
+            "connection migration failed ({migration}); restoring foreign-key enforcement failed ({restore})"
+        ))),
+    }
 }
 
 /// Version thirty-one adds the Conversation history lifecycle state side table.
@@ -24269,6 +24691,8 @@ enum Failpoint {
     DuringV34Migration,
     DuringV35Migration,
     DuringV36Migration,
+    DuringV37Migration,
+    DuringV38Migration,
     AfterAggregate,
     AfterSequence,
     AfterEvent,

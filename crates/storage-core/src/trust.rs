@@ -303,6 +303,8 @@ pub enum SecretKind {
 /// Write-only SecretStore boundary. Implementations must consume and zeroize the
 /// mutable input on both success and failure. Secret bytes have no durable Core
 /// representation and this interface intentionally has no read/get operation.
+/// Delete is allowed for revoke and staged-ref cleanup; resolve stays off this
+/// trait and belongs only to a daemon-private broker port.
 pub trait SecretStore: Send + Sync {
     fn write(
         &self,
@@ -323,6 +325,27 @@ pub trait SecretStore: Send + Sync {
         secret_ref_id: &str,
         secret_bytes: &mut [u8],
     ) -> Result<SecretRef, StoreError>;
+
+    /// Create-only write at a preallocated opaque SecretRef id. Default delegates to
+    /// [`SecretStore::write_idempotent`]; Connection auth uses this name in contracts.
+    fn write_at(
+        &self,
+        workspace_id: &str,
+        secret_kind: SecretKind,
+        secret_ref_id: &str,
+        secret_bytes: &mut [u8],
+    ) -> Result<SecretRef, StoreError> {
+        self.write_idempotent(workspace_id, secret_kind, secret_ref_id, secret_bytes)
+    }
+
+    /// Idempotent delete of a SecretRef. Missing entries succeed so restart cleanup
+    /// can retry; keystore faults return a typed store error for the revoke path.
+    fn remove(
+        &self,
+        workspace_id: &str,
+        secret_kind: SecretKind,
+        secret_ref: &SecretRef,
+    ) -> Result<(), StoreError>;
 }
 
 /// Attempt-scoped, expiring permission for a provider boundary to use one secret.

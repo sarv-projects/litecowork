@@ -1015,7 +1015,7 @@ fn seed_running_task_and_planner(fixture: &Fixture, session_status: &str) {
     .expect("Task with the admitted lead is present");
     tx.execute(
         "INSERT INTO task_spec_revisions(task_id,workspace_id,revision,objective,lead_failover_policy_json,placement_preference,preferred_lead_agent_binding_id,authored_by_json,created_at,delegation_policy_snapshot_json)
-         VALUES('task-pinned-planner',?1,1,'Keep planning session pinned',?2,'{}',?3,?4,?5,'{\"source\":\"WORKSPACE_DEFAULT\",\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"workspace_settings_revision\":1}')",
+         VALUES('task-pinned-planner',?1,1,'Keep planning session pinned',?2,'{}',?3,?4,?5,'{\"source\":\"WORKSPACE_DEFAULT\",\"workspace_settings_revision\":1,\"coworker_id\":null,\"coworker_revision\":null,\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"resolved_at\":\"2026-11-20T12:00:00Z\"}')",
         params![
             WORKSPACE_ID,
             r#"{"mode":"DISABLED","triggers":[],"fallback_agent_binding_ids":[],"max_lead_changes":0}"#,
@@ -1384,7 +1384,7 @@ fn plan_acceptance_rejects_stale_task_spec_head_with_typed_code_without_writes()
                 serde_json::to_string(&serde_json::json!({"kind":"USER","principal_id":OWNER_ID}))
                     .expect("TaskSpec actor JSON"),
                 NOW,
-                r#"{"source":"WORKSPACE_DEFAULT","strategy":"NATIVE_DEFAULT","native_child_model_policy":"AGENT_DEFAULT","worker_profiles":[],"workspace_settings_revision":1}"#,
+                r#"{"source":"WORKSPACE_DEFAULT","workspace_settings_revision":1,"coworker_id":null,"coworker_revision":null,"strategy":"NATIVE_DEFAULT","native_child_model_policy":"AGENT_DEFAULT","worker_profiles":[],"resolved_at":"2026-10-20T10:00:00Z"}"#,
             ],
         )
         .expect("append the newer TaskSpec revision");
@@ -1741,6 +1741,7 @@ fn durable_starting_planner_can_activate_after_its_binding_is_disabled() {
             native_session_ref: None,
             session_event,
             task_status_event: None,
+            isolation_admission: None,
         },
         session,
         task,

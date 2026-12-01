@@ -60,8 +60,8 @@ use std::sync::Barrier;
 use storage_core::{
     ActivateTaskPlanningSession, AgentSessionRecord, AggregateStateRef, BlobPurpose, BlobRef,
     CommittedWorkspace, DispatchAdmissionBlocker, EffectEvidenceEventContext, EffectEvidenceStore,
-    EffectTransitionMetadata, EventDraft, ReplicationPolicy, StoreError, TaskPlanningSessionStart,
-    TransitionEffectCommit, Workspace,
+    EffectTransitionMetadata, EventDraft, PlanningIsolationAdmissionProof, ReplicationPolicy,
+    StoreError, TaskPlanningSessionStart, TransitionEffectCommit, Workspace,
 };
 use zeroize::Zeroizing;
 
@@ -1767,6 +1767,7 @@ fn sqlite_planning_admission_fails_closed_before_persisting_a_starting_session()
             payload: json!({}),
             recorded_at: timestamp.clone(),
         },
+        isolation_admission: None,
     };
 
     assert_eq!(
@@ -1787,6 +1788,142 @@ fn sqlite_planning_admission_fails_closed_before_persisting_a_starting_session()
         .expect("read event count");
     assert_eq!(sessions, 0);
     assert_eq!(events, 0);
+}
+
+fn planning_isolation_proof(
+    enforced: bool,
+    evaluated_at_ms: i64,
+) -> PlanningIsolationAdmissionProof {
+    let status = if enforced { "ENFORCED" } else { "UNKNOWN" };
+    PlanningIsolationAdmissionProof {
+        environment_id: "environment".to_owned(),
+        workspace_id: "workspace".to_owned(),
+        task_id: "task".to_owned(),
+        runtime_id: "runtime".to_owned(),
+        runtime_incarnation_id: "incarnation".to_owned(),
+        filesystem_enforcement: status.to_owned(),
+        process_tree_enforcement: status.to_owned(),
+        network_enforcement: status.to_owned(),
+        resource_limit_enforcement: status.to_owned(),
+        observed_at_ms: 1_000,
+        expires_at_ms: 1_000_000,
+        evaluated_at_ms,
+    }
+}
+
+#[test]
+fn sqlite_planning_admission_rejects_incomplete_isolation_proof() {
+    let directory = tempfile::tempdir().expect("temporary store directory");
+    let store = test_store(&directory, Duration::from_secs(1));
+    let timestamp = "2026-10-09T10:00:00Z".to_owned();
+    let session = AgentSessionRecord {
+        agent_session_id: "planner-session".to_owned(),
+        workspace_id: "workspace".to_owned(),
+        scope_kind: "TASK_PLANNING".to_owned(),
+        conversation_id: None,
+        conversation_turn_id: None,
+        task_id: Some("task".to_owned()),
+        task_spec_revision: Some(1),
+        attempt_id: None,
+        agent_binding_id: "binding".to_owned(),
+        endpoint_id: "endpoint".to_owned(),
+        runtime_id: "runtime".to_owned(),
+        runtime_incarnation_id: "incarnation".to_owned(),
+        configuration_digest: None,
+        harness_descriptor_digest: None,
+        status: "STARTING".to_owned(),
+        started_at: timestamp.clone(),
+        last_event_at: Some(timestamp.clone()),
+        closed_at: None,
+        version: 1,
+    };
+    let error = store
+        .start_task_planning_session(TaskPlanningSessionStart {
+            principal_id: "owner".to_owned(),
+            request_id: "request-incomplete".to_owned(),
+            request_payload: json!({"task":"task"}),
+            expected_task_version: 1,
+            session,
+            event: EventDraft {
+                event_id: "event-start-incomplete".to_owned(),
+                workspace_id: "workspace".to_owned(),
+                entity_type: "AgentSession".to_owned(),
+                entity_id: "planner-session".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                entity_revision: 1,
+                hlc_timestamp: timestamp.clone(),
+                correlation_id: "correlation".to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "agent.session.starting.v1".to_owned(),
+                payload: json!({}),
+                recorded_at: timestamp,
+            },
+            isolation_admission: Some(planning_isolation_proof(false, 5_000)),
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        StoreError::Invalid("TASK_PLANNING_ISOLATION_UNAVAILABLE".to_owned())
+    );
+}
+
+#[test]
+fn sqlite_planning_admission_accepts_enforced_isolation_proof_past_gate() {
+    let directory = tempfile::tempdir().expect("temporary store directory");
+    let store = test_store(&directory, Duration::from_secs(1));
+    let timestamp = "2026-10-09T10:00:00Z".to_owned();
+    let session = AgentSessionRecord {
+        agent_session_id: "planner-session".to_owned(),
+        workspace_id: "workspace".to_owned(),
+        scope_kind: "TASK_PLANNING".to_owned(),
+        conversation_id: None,
+        conversation_turn_id: None,
+        task_id: Some("task".to_owned()),
+        task_spec_revision: Some(1),
+        attempt_id: None,
+        agent_binding_id: "binding".to_owned(),
+        endpoint_id: "endpoint".to_owned(),
+        runtime_id: "runtime".to_owned(),
+        runtime_incarnation_id: "incarnation".to_owned(),
+        configuration_digest: None,
+        harness_descriptor_digest: None,
+        status: "STARTING".to_owned(),
+        started_at: timestamp.clone(),
+        last_event_at: Some(timestamp.clone()),
+        closed_at: None,
+        version: 1,
+    };
+    let error = store
+        .start_task_planning_session(TaskPlanningSessionStart {
+            principal_id: "owner".to_owned(),
+            request_id: "request-enforced".to_owned(),
+            request_payload: json!({"task":"task"}),
+            expected_task_version: 1,
+            session,
+            event: EventDraft {
+                event_id: "event-start-enforced".to_owned(),
+                workspace_id: "workspace".to_owned(),
+                entity_type: "AgentSession".to_owned(),
+                entity_id: "planner-session".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                entity_revision: 1,
+                hlc_timestamp: timestamp.clone(),
+                correlation_id: "correlation".to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "agent.session.starting.v1".to_owned(),
+                payload: json!({}),
+                recorded_at: timestamp,
+            },
+            isolation_admission: Some(planning_isolation_proof(true, 5_000)),
+        })
+        .unwrap_err();
+    assert_ne!(
+        error,
+        StoreError::Invalid("TASK_PLANNING_ISOLATION_UNAVAILABLE".to_owned()),
+        "ENFORCED proof must clear the isolation gate; later Task/binding checks may still fail: {error:?}"
+    );
 }
 
 #[test]
@@ -1821,6 +1958,7 @@ fn sqlite_planning_activation_fails_closed_before_session_lookup_or_task_transit
                     recorded_at: "2026-10-09T10:00:00Z".to_owned(),
                 },
                 task_status_event: None,
+                isolation_admission: None,
             })
             .unwrap_err(),
         StoreError::Invalid("TASK_PLANNING_ISOLATION_UNAVAILABLE".to_owned()),
@@ -2890,7 +3028,7 @@ fn upgrades_schema_v13_through_resource_index_registry_v19() {
     assert!(agent_registry_exists);
     assert!(!resource_index_exists);
 
-    migrate(&mut connection).expect("apply migrations v14 through v34 in order");
+    migrate(&mut connection).expect("apply migrations v14 through current SCHEMA_VERSION in order");
 
     let version: i64 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -2906,7 +3044,8 @@ fn upgrades_schema_v13_through_resource_index_registry_v19() {
     assert_eq!(
         applied,
         [
-            14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34
+            14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
+            36, 37, 38
         ]
     );
 }
@@ -3194,8 +3333,10 @@ fn v21_workspace_root_observation_migration_rolls_back_atomically_and_replays() 
         .expect("verify historical v34 receipt");
     verify_migration_record(&connection, 35, V35_MIGRATION_NAME, SQLITE_V35_DDL, false)
         .expect("verify v35 receipt");
-    verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, true)
-        .expect("verify latest v36 receipt");
+    verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)
+        .expect("verify historical v36 receipt");
+    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, true)
+        .expect("verify latest v37 receipt");
 }
 
 #[test]
@@ -3476,8 +3617,10 @@ fn v19_resource_index_migration_rolls_back_atomically_and_replays() {
         .expect("verify historical v34 receipt");
     verify_migration_record(&connection, 35, V35_MIGRATION_NAME, SQLITE_V35_DDL, false)
         .expect("verify v35 receipt");
-    verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, true)
-        .expect("verify latest v36 receipt");
+    verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)
+        .expect("verify historical v36 receipt");
+    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, true)
+        .expect("verify latest v37 receipt");
 
     let (registry_count, size_bytes, state, reference_count): (i64, i64, String, i64) = connection
         .query_row(
@@ -4339,12 +4482,14 @@ fn v27_test_run_migration_rolls_back_and_replays() {
         .expect("verify historical v34 receipt");
     verify_migration_record(&connection, 35, V35_MIGRATION_NAME, SQLITE_V35_DDL, false)
         .expect("verify v35 receipt");
-    verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, true)
-        .expect("verify latest v36 receipt");
+    verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)
+        .expect("verify historical v36 receipt");
+    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, true)
+        .expect("verify latest v37 receipt");
 }
 
 #[test]
-fn v28_to_v36_migrations_roll_back_and_replay() {
+fn v28_to_v37_migrations_roll_back_and_replay() {
     for (failpoint, expected_version, name) in [
         (Failpoint::DuringV28Migration, V27_SCHEMA_VERSION, "v28"),
         (Failpoint::DuringV29Migration, V28_SCHEMA_VERSION, "v29"),
@@ -4355,6 +4500,7 @@ fn v28_to_v36_migrations_roll_back_and_replay() {
         (Failpoint::DuringV34Migration, V33_SCHEMA_VERSION, "v34"),
         (Failpoint::DuringV35Migration, V34_SCHEMA_VERSION, "v35"),
         (Failpoint::DuringV36Migration, V35_SCHEMA_VERSION, "v36"),
+        (Failpoint::DuringV37Migration, V36_SCHEMA_VERSION, "v37"),
     ] {
         let directory = tempfile::tempdir().expect("temporary directory");
         let mut connection = Connection::open(directory.path().join("migration.sqlite3"))
@@ -4399,8 +4545,10 @@ fn v28_to_v36_migrations_roll_back_and_replay() {
             .expect("verify historical v34 receipt");
         verify_migration_record(&connection, 35, V35_MIGRATION_NAME, SQLITE_V35_DDL, false)
             .expect("verify v35 receipt");
-        verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, true)
-            .expect("verify latest v36 receipt");
+        verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)
+            .expect("verify historical v36 receipt");
+        verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, true)
+            .expect("verify latest v37 receipt");
     }
 }
 

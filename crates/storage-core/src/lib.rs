@@ -131,12 +131,14 @@ pub use effect_evidence::{
 };
 mod capability_invocation;
 pub use capability_invocation::{
-    AdmitCapabilityDispatchCommit, CapabilityDispatchEvents, CapabilityDispatchStore,
+    AdmitCapabilityDispatchCommit, AdmitEffectFreeInvocationDispatchCommit,
+    CapabilityDispatchEvents, CapabilityDispatchStore,
     CapabilityInvocationEventContext, CapabilityInvocationPageRequest,
     CapabilityInvocationProviderObservation, CapabilityInvocationReconciliationCommit,
     CapabilityInvocationRecord, CapabilityInvocationStore, CapabilityInvocationTransitionCommit,
     CommittedCapabilityDispatch, CommittedCapabilityInvocation,
-    InvocationProviderObservationSource, InvocationStatus, TrustDispatchDecision,
+    CreateEffectFreeCapabilityInvocationCommit, InvocationProviderObservationSource,
+    InvocationStatus, TrustDispatchDecision,
 };
 mod verification_run;
 pub use verification_run::{
@@ -1678,6 +1680,31 @@ pub struct TaskPlanningSessionStart {
     pub expected_task_version: u64,
     pub session: AgentSessionRecord,
     pub event: EventDraft,
+    /// Runtime-held IsolationAttestation proof. Absent or incomplete proof keeps
+    /// planning session start fail-closed (`TASK_PLANNING_ISOLATION_UNAVAILABLE`).
+    /// Never persisted into domain events, aggregates, or Operator projections.
+    pub isolation_admission: Option<PlanningIsolationAdmissionProof>,
+}
+
+/// Structural proof that Runtime evaluated a current ENFORCED IsolationAttestation
+/// before planning session mutation. Storage verifies identity and enforcement
+/// strings only; Runtime-local attestation files stay outside SQLite.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanningIsolationAdmissionProof {
+    pub environment_id: String,
+    pub workspace_id: String,
+    pub task_id: String,
+    pub runtime_id: String,
+    pub runtime_incarnation_id: String,
+    pub filesystem_enforcement: String,
+    pub process_tree_enforcement: String,
+    pub network_enforcement: String,
+    pub resource_limit_enforcement: String,
+    pub observed_at_ms: i64,
+    pub expires_at_ms: i64,
+    /// Runtime clock when the proof was built (`now` for expiry/future checks).
+    pub evaluated_at_ms: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -1729,6 +1756,9 @@ pub struct ActivateTaskPlanningSession {
     pub session_event: EventDraft,
     /// Required exactly when this activation changes Task READY -> RUNNING.
     pub task_status_event: Option<EventDraft>,
+    /// Runtime-held IsolationAttestation proof. Absent or incomplete proof keeps
+    /// activation fail-closed (`TASK_PLANNING_ISOLATION_UNAVAILABLE`).
+    pub isolation_admission: Option<PlanningIsolationAdmissionProof>,
 }
 
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
@@ -1823,8 +1853,9 @@ pub trait AgentSessionStore: Send + Sync {
         activation: ActivateConversationAgentSession,
     ) -> Result<CommittedConversationActivation, StoreError>;
 
-    /// Claims a planner slot only after the implementation's current admission gates pass.
-    /// SQLite currently returns `TASK_PLANNING_ISOLATION_UNAVAILABLE` before persistence.
+    /// Claims a planner slot only after a Runtime-held IsolationAttestation proof
+    /// passes structural admission. Missing or incomplete proof returns
+    /// `TASK_PLANNING_ISOLATION_UNAVAILABLE` before persistence.
     fn start_task_planning_session(
         &self,
         start: TaskPlanningSessionStart,
@@ -1843,9 +1874,8 @@ pub trait AgentSessionStore: Send + Sync {
     ) -> Result<CommittedAgentSession, StoreError>;
 
     /// Commits adapter readiness, the Runtime-local host binding, and (for the first
-    /// planner) Task READY -> RUNNING as one transaction. SQLite currently rejects this
-    /// operation before lookup or mutation because no isolated planning Environment is
-    /// admitted yet.
+    /// planner) Task READY -> RUNNING as one transaction. Missing or incomplete
+    /// Runtime-held IsolationAttestation proof rejects before lookup or mutation.
     fn activate_task_planning_session(
         &self,
         activation: ActivateTaskPlanningSession,

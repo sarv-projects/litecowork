@@ -347,29 +347,108 @@ impl RichPresentationStore for SqliteRichPresentationStore {
     ) -> Result<CommittedRichPresentation, StoreError> {
         validate_metadata(&request.presentation)?;
         let blobs = Arc::clone(&self.store.inner.blobs);
+        // Content-addressed document + aggregate state leave the Immediate lock free of disk I/O.
+        let p = &request.presentation;
+        let document_blob = blobs.put(
+            &p.workspace_id,
+            BlobPurpose::RichPresentation,
+            &request.canonical_document,
+            RICH_PRESENTATION_MEDIA_TYPE,
+        )?;
+        if document_blob != p.document_ref
+            || blobs.get(
+                &p.workspace_id,
+                BlobPurpose::RichPresentation,
+                &document_blob,
+            )? != request.canonical_document
+        {
+            return Err(StoreError::Integrity(
+                "presentation blob verification failed".into(),
+            ));
+        }
+        let state_bytes = canonical_json(p)?;
+        let state_blob = blobs.put(
+            &p.workspace_id,
+            BlobPurpose::AggregateState,
+            &state_bytes,
+            "application/vnd.litecowork.rich-presentation-state+json",
+        )?;
+        if state_blob.digest != digest(&state_bytes)
+            || state_blob.size_bytes != state_bytes.len() as u64
+            || blobs.get(&p.workspace_id, BlobPurpose::AggregateState, &state_blob)?
+                != state_bytes
+        {
+            return Err(StoreError::Integrity(
+                "presentation aggregate blob verification failed".into(),
+            ));
+        }
+        let state_ref = AggregateStateRef {
+            blob: state_blob,
+            entity_revision: 1,
+            record_schema_version: 1,
+        };
         self.run(move |c| {
-            let tx=c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_database_error)?;
-            let p=&request.presentation;
-            authorize(&tx,&request.principal_id,&p.workspace_id,false)?;
-            let (semantic_digest,text,session)=semantic(&tx,p)?;
-            if semantic_digest!=p.semantic_content_digest || p.producer_agent_session_id.as_ref().is_some_and(|s|Some(s)!=session.as_ref()) {return Err(StoreError::Integrity("presentation semantic/producer binding mismatch".into()))}
-            validate_document(p,&request.canonical_document,&text)?;
-            let event=&request.event;
-            if event.workspace_id!=p.workspace_id || event.entity_id!=p.presentation_id || event.entity_type!="RichPresentation" || event.entity_revision!=1 || event.schema_version!=1 || event.event_type!="rich.presentation.published.v1" || event.recorded_at!=p.created_at || event.payload!=expected_payload(&p) {return Err(invalid("invalid presentation publication event"))}
+            let tx = c
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            let p = &request.presentation;
+            authorize(&tx, &request.principal_id, &p.workspace_id, false)?;
+            let (semantic_digest, text, session) = semantic(&tx, p)?;
+            if semantic_digest != p.semantic_content_digest
+                || p.producer_agent_session_id
+                    .as_ref()
+                    .is_some_and(|s| Some(s) != session.as_ref())
+            {
+                return Err(StoreError::Integrity(
+                    "presentation semantic/producer binding mismatch".into(),
+                ));
+            }
+            validate_document(p, &request.canonical_document, &text)?;
+            let event = &request.event;
+            if event.workspace_id != p.workspace_id
+                || event.entity_id != p.presentation_id
+                || event.entity_type != "RichPresentation"
+                || event.entity_revision != 1
+                || event.schema_version != 1
+                || event.event_type != "rich.presentation.published.v1"
+                || event.recorded_at != p.created_at
+                || event.payload != expected_payload(&p)
+            {
+                return Err(invalid("invalid presentation publication event"));
+            }
             if let Some(committed) = replay_publication(&tx, blobs.as_ref(), &request)? {
                 tx.commit().map_err(map_database_error)?;
                 return Ok(committed);
             }
-            authorize(&tx,&request.principal_id,&p.workspace_id,true)?;
-            let blob=blobs.put(&p.workspace_id,BlobPurpose::RichPresentation,&request.canonical_document,RICH_PRESENTATION_MEDIA_TYPE)?;
-            if blob!=p.document_ref || blobs.get(&p.workspace_id,BlobPurpose::RichPresentation,&blob)?!=request.canonical_document {return Err(StoreError::Integrity("presentation blob verification failed".into()))}
-            tx.execute("INSERT INTO rich_presentations(presentation_id,workspace_id,conversation_id,message_id,schema_version,renderer_contract_version,semantic_content_digest,document_ref_json,document_digest,document_size_bytes,producer_agent_session_id,host_instruction_digest,host_skill_refs_json,created_at,version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,1)",params![p.presentation_id,p.workspace_id,p.conversation_id,p.message_id,p.schema_version,p.renderer_contract_version,p.semantic_content_digest,String::from_utf8(canonical_json(&p.document_ref)?).map_err(|_|invalid("invalid blob JSON"))?,p.document_digest,to_sql_i64(p.document_size_bytes,"presentation size")?,p.producer_agent_session_id,p.host_instruction_digest,String::from_utf8(canonical_json(&p.host_skill_refs)?).map_err(|_|invalid("invalid skills JSON"))?,p.created_at]).map_err(map_database_error)?;
-            let state_bytes=canonical_json(p)?;
-            let state_blob=blobs.put(&p.workspace_id,BlobPurpose::AggregateState,&state_bytes,"application/vnd.litecowork.rich-presentation-state+json")?;
-            if state_blob.digest!=digest(&state_bytes) || state_blob.size_bytes!=state_bytes.len() as u64 || blobs.get(&p.workspace_id,BlobPurpose::AggregateState,&state_blob)?!=state_bytes {return Err(StoreError::Integrity("presentation aggregate blob verification failed".into()))}
-            let event=insert_domain_event(&tx,event,AggregateStateRef{blob:state_blob,entity_revision:1,record_schema_version:1})?;
+            authorize(&tx, &request.principal_id, &p.workspace_id, true)?;
+            tx.execute(
+                "INSERT INTO rich_presentations(presentation_id,workspace_id,conversation_id,message_id,schema_version,renderer_contract_version,semantic_content_digest,document_ref_json,document_digest,document_size_bytes,producer_agent_session_id,host_instruction_digest,host_skill_refs_json,created_at,version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,1)",
+                params![
+                    p.presentation_id,
+                    p.workspace_id,
+                    p.conversation_id,
+                    p.message_id,
+                    p.schema_version,
+                    p.renderer_contract_version,
+                    p.semantic_content_digest,
+                    String::from_utf8(canonical_json(&p.document_ref)?)
+                        .map_err(|_| invalid("invalid blob JSON"))?,
+                    p.document_digest,
+                    to_sql_i64(p.document_size_bytes, "presentation size")?,
+                    p.producer_agent_session_id,
+                    p.host_instruction_digest,
+                    String::from_utf8(canonical_json(&p.host_skill_refs)?)
+                        .map_err(|_| invalid("invalid skills JSON"))?,
+                    p.created_at
+                ],
+            )
+            .map_err(map_database_error)?;
+            let event = insert_domain_event(&tx, event, state_ref)?;
             tx.commit().map_err(map_database_error)?;
-            Ok(CommittedRichPresentation{presentation:p.clone(),event})
+            Ok(CommittedRichPresentation {
+                presentation: p.clone(),
+                event,
+            })
         })
     }
     fn read_rich_presentation(

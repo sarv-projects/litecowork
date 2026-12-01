@@ -962,10 +962,11 @@ pub fn redact_sensitive_content(body: &str) -> RedactionReport {
         }
     }
 
-    // Cloud access key identifiers.
+    // Cloud access key identifiers (AWS keys are uppercase ASCII; never search
+    // the lowercased view for uppercase markers or slice by mismatched offsets).
     for marker in ["AKIA", "ASIA"] {
         let mut from = 0usize;
-        while let Some(found) = lower[from..].find(marker) {
+        while let Some(found) = body[from..].find(marker) {
             let start = from + found;
             let tail = &body[start + marker.len()..];
             if tail.len() >= 16

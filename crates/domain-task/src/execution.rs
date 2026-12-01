@@ -707,6 +707,8 @@ mod tests {
             runtime_id: "runtime".to_owned(),
             runtime_incarnation_id: "incarnation".to_owned(),
             environment_id: "environment".to_owned(),
+            agent_session_id: None,
+            endpoint_id: None,
             dependency_plan_digest: digest.clone(),
             fencing_token_digest: digest.clone(),
             issuer_key_version: 1,

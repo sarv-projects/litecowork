@@ -27,6 +27,51 @@ impl SqliteEnvironmentStore {
         Self { store }
     }
 
+    /// Persist a READY ATTEMPT_PRIVATE Environment prepared outside Attempt admission.
+    ///
+    /// Idempotent when the exact READY ATTEMPT_PRIVATE row already exists for the same
+    /// Attempt/Task/Runtime. Does not use the TASK_SHARED PROVISIONING lifecycle.
+    pub fn persist_prepared_attempt_private(
+        &self,
+        record: EnvironmentRecord,
+    ) -> Result<(), StoreError> {
+        validate_record(&record)?;
+        if record.status() != EnvironmentStatus::Ready
+            || record.config().sharing_scope != EnvironmentSharingScope::AttemptPrivate
+            || record.identity().owner.attempt_id.is_none()
+            || record.identity().owner.task_id.is_none()
+        {
+            return Err(StoreError::Invalid(
+                "prepared Attempt-private Environment must be READY ATTEMPT_PRIVATE with Attempt and Task owners"
+                    .to_owned(),
+            ));
+        }
+        self.run(move |connection| {
+            let workspace_id = record.identity().owner_workspace_id.as_str();
+            let environment_id = record.identity().environment_id.as_str();
+            if let Some(existing) = load_environment(connection, workspace_id, environment_id)? {
+                if existing.status() == EnvironmentStatus::Ready
+                    && existing.config().sharing_scope == EnvironmentSharingScope::AttemptPrivate
+                    && existing.identity().owner.attempt_id == record.identity().owner.attempt_id
+                    && existing.identity().owner.task_id == record.identity().owner.task_id
+                    && existing.identity().runtime_id == record.identity().runtime_id
+                {
+                    return Ok(());
+                }
+                return Err(StoreError::Invalid(
+                    "Environment already exists and is not a reusable READY ATTEMPT_PRIVATE row for this Attempt"
+                        .to_owned(),
+                ));
+            }
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            insert_environment(&tx, &record)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(())
+        })
+    }
+
     fn run<T, F>(&self, operation: F) -> Result<T, StoreError>
     where
         T: Send + 'static,

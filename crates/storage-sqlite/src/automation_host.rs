@@ -749,6 +749,7 @@ impl SqliteAutomationHostStore {
                         .claim_expires_at
                         .as_deref()
                         .and_then(parse_instant),
+                    claim_until: None,
                     now: now_epoch_ms,
                     has_task: occurrence.task_id.is_some(),
                 };

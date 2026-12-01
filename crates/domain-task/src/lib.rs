@@ -113,9 +113,9 @@ use storage_core::{
     AgentCatalogStore, AgentEndpointRecord, AgentSessionRecord, AgentSessionStore,
     CommittedAgentSession, CommittedPlanningActivation, CommittedTask, CommittedTaskSpecRevision,
     EventDraft, PlanAcceptance, PlanAcceptanceCommit, PlanRevisionRecord, PlannedStepRecord,
-    StepRecord, StoreError, SuggestedTaskCreateCommit, SuggestionTaskAcceptanceStore,
-    TaskCreateCommit, TaskPlanningSessionStart, TaskRecord, TaskSpecRevisionCommit,
-    TaskSpecRevisionRecord, TaskStore, TaskView, WorkspaceCreateRequest,
+    PlanningIsolationAdmissionProof, StepRecord, StoreError, SuggestedTaskCreateCommit,
+    SuggestionTaskAcceptanceStore, TaskCreateCommit, TaskPlanningSessionStart, TaskRecord,
+    TaskSpecRevisionCommit, TaskSpecRevisionRecord, TaskStore, TaskView, WorkspaceCreateRequest,
 };
 
 /// Input for a standalone durable Task. Conversation origin uses its own admission
@@ -206,6 +206,8 @@ pub struct ReserveTaskPlanningSession {
     pub request_id: String,
     pub request_payload: Value,
     pub event: EventContext,
+    /// Runtime-held IsolationAttestation proof required by storage admission.
+    pub isolation_admission: Option<PlanningIsolationAdmissionProof>,
 }
 
 /// Adapter readiness has been observed by the caller. This command commits that
@@ -223,6 +225,8 @@ pub struct ActivateTaskPlanningSessionCommand {
     /// Required only while the Task is READY. Event timestamp/correlation/causation
     /// are derived from the session activation event, while this supplies its own ID.
     pub task_status_event: Option<EventContext>,
+    /// Runtime-held IsolationAttestation proof required by storage admission.
+    pub isolation_admission: Option<PlanningIsolationAdmissionProof>,
 }
 
 /// Authenticated local inputs for preparing a Task-planning assignment. The selected
@@ -743,6 +747,7 @@ impl<S: TaskStore> TaskService<S> {
                 expected_task_version: command.expected_task_version,
                 session,
                 event,
+                isolation_admission: command.isolation_admission,
             })
     }
 
@@ -1448,6 +1453,7 @@ impl<S: TaskStore + AgentSessionStore> TaskService<S> {
                 native_session_ref: command.native_session_ref,
                 session_event,
                 task_status_event,
+                isolation_admission: command.isolation_admission,
             })
     }
 }

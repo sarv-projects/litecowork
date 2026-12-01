@@ -82,6 +82,29 @@ impl ConversationStore for SqliteConversationStore {
         let state_bytes = canonical_json(&commit.conversation)?;
         let request_digest = digest(&canonical_json(&commit.request.request_payload)?);
         let blobs = Arc::clone(&self.store.inner.blobs);
+        // BlobStore I/O stays outside Immediate so WAL writers are not blocked on disk.
+        let blob = blobs.put(
+            &commit.conversation.workspace_id,
+            BlobPurpose::AggregateState,
+            &state_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if blob.size_bytes != state_bytes.len() as u64
+            || blobs.get(
+                &commit.conversation.workspace_id,
+                BlobPurpose::AggregateState,
+                &blob,
+            )? != state_bytes
+        {
+            return Err(StoreError::Integrity(
+                "Conversation aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let state_ref = AggregateStateRef {
+            blob,
+            entity_revision: 1,
+            record_schema_version: 1,
+        };
         self.run(move |connection| {
             let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(map_database_error)?;
             if let Some(value) = verify_request_receipt::<Value>(&transaction, &commit.request.principal_id, &commit.request.request_id, &request_digest)? {
@@ -103,28 +126,6 @@ impl ConversationStore for SqliteConversationStore {
             if workspace_status != "ACTIVE" {
                 return Err(StoreError::Invalid("WORKSPACE_ARCHIVED".to_owned()));
             }
-            let blob = blobs.put(
-                &commit.conversation.workspace_id,
-                BlobPurpose::AggregateState,
-                &state_bytes,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            if blob.size_bytes != state_bytes.len() as u64
-                || blobs.get(
-                    &commit.conversation.workspace_id,
-                    BlobPurpose::AggregateState,
-                    &blob,
-                )? != state_bytes
-            {
-                return Err(StoreError::Integrity(
-                    "Conversation aggregate state failed BlobStore verification".to_owned(),
-                ));
-            }
-            let state_ref = AggregateStateRef {
-                blob,
-                entity_revision: 1,
-                record_schema_version: 1,
-            };
             transaction.execute(
                 "INSERT INTO conversations(conversation_id,workspace_id,title,active_agent_binding_id,created_at,version) VALUES(?1,?2,?3,NULL,?4,1)",
                 params![commit.conversation.conversation_id, commit.conversation.workspace_id, commit.conversation.title, commit.conversation.created_at],
@@ -197,6 +198,108 @@ impl ConversationStore for SqliteConversationStore {
         }
         let request_digest = digest(&canonical_json(request_payload)?);
         let blobs = Arc::clone(&self.store.inner.blobs);
+        // Probe under Immediate, put aggregate state outside the lock, then CAS-commit.
+        let probed = self.run({
+            let commit = commit.clone();
+            let request_digest = request_digest.clone();
+            move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            if let Some(replay) = verify_request_receipt::<CommittedConversation>(
+                &tx,
+                &commit.principal_id,
+                &commit.request.request_id,
+                &request_digest,
+            )? {
+                tx.commit().map_err(map_database_error)?;
+                return Ok(Err(replay));
+            }
+            let workspace_status: Option<String> = tx
+                .query_row(
+                    "SELECT status FROM workspaces WHERE workspace_id=?1 AND owner_principal_id=?2",
+                    params![commit.workspace_id, commit.principal_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            let Some(workspace_status) = workspace_status else {
+                return Err(StoreError::NotFound);
+            };
+            if workspace_status != "ACTIVE" {
+                return Err(StoreError::Invalid("WORKSPACE_ARCHIVED".to_owned()));
+            }
+            let current: Option<(Option<String>, i64, String, Option<String>)> = tx
+                .query_row(
+                    "SELECT title,version,created_at,active_agent_binding_id FROM conversations WHERE workspace_id=?1 AND conversation_id=?2",
+                    params![commit.workspace_id, commit.conversation_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            let Some((title, actual_version, created_at, _previous_binding_id)) = current else {
+                return Err(StoreError::NotFound);
+            };
+            require_conversation_active(&tx, &commit.conversation_id)?;
+            let actual_version = u64::try_from(actual_version)
+                .map_err(|_| StoreError::Integrity("Conversation version is invalid".to_owned()))?;
+            if actual_version != commit.expected_version {
+                return Err(StoreError::Conflict {
+                    expected: Some(commit.expected_version),
+                    actual: Some(actual_version),
+                });
+            }
+            if let Some(binding_id) = commit.agent_binding_id.as_deref() {
+                let eligible: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM agent_bindings WHERE workspace_id=?1 AND agent_binding_id=?2 AND enabled=1 AND lead_eligible=1)",
+                        params![commit.workspace_id, binding_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_database_error)?;
+                if !eligible {
+                    return Err(StoreError::Invalid("AGENT_NOT_LEAD_ELIGIBLE".to_owned()));
+                }
+            }
+            tx.commit().map_err(map_database_error)?;
+            Ok(Ok((title, created_at)))
+        }})?;
+        let (title, created_at) = match probed {
+            Err(replay) => return Ok(replay),
+            Ok(fields) => fields,
+        };
+        let conversation = ConversationRecord {
+            conversation_id: commit.conversation_id.clone(),
+            workspace_id: commit.workspace_id.clone(),
+            title,
+            active_agent_binding_id: commit.agent_binding_id.clone(),
+            version: next_version,
+            created_at,
+        };
+        validate_conversation_record(&conversation)?;
+        let state_bytes = canonical_json(&conversation)?;
+        let state_blob = blobs.put(
+            &commit.workspace_id,
+            BlobPurpose::AggregateState,
+            &state_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if state_blob.size_bytes != state_bytes.len() as u64
+            || blobs.get(
+                &commit.workspace_id,
+                BlobPurpose::AggregateState,
+                &state_blob,
+            )? != state_bytes
+        {
+            return Err(StoreError::Integrity(
+                "Conversation aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let state_ref = AggregateStateRef {
+            blob: state_blob,
+            entity_revision: next_version,
+            record_schema_version: 1,
+        };
         self.run(move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -224,15 +327,15 @@ impl ConversationStore for SqliteConversationStore {
             if workspace_status != "ACTIVE" {
                 return Err(StoreError::Invalid("WORKSPACE_ARCHIVED".to_owned()));
             }
-            let current: Option<(Option<String>, i64, String, Option<String>)> = tx
+            let current: Option<(i64, Option<String>)> = tx
                 .query_row(
-                    "SELECT title,version,created_at,active_agent_binding_id FROM conversations WHERE workspace_id=?1 AND conversation_id=?2",
+                    "SELECT version,active_agent_binding_id FROM conversations WHERE workspace_id=?1 AND conversation_id=?2",
                     params![commit.workspace_id, commit.conversation_id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()
                 .map_err(map_database_error)?;
-            let Some((title, actual_version, created_at, previous_binding_id)) = current else {
+            let Some((actual_version, previous_binding_id)) = current else {
                 return Err(StoreError::NotFound);
             };
             require_conversation_active(&tx, &commit.conversation_id)?;
@@ -256,15 +359,6 @@ impl ConversationStore for SqliteConversationStore {
                     return Err(StoreError::Invalid("AGENT_NOT_LEAD_ELIGIBLE".to_owned()));
                 }
             }
-            let conversation = ConversationRecord {
-                conversation_id: commit.conversation_id.clone(),
-                workspace_id: commit.workspace_id.clone(),
-                title,
-                active_agent_binding_id: commit.agent_binding_id.clone(),
-                version: next_version,
-                created_at,
-            };
-            validate_conversation_record(&conversation)?;
             let changed = tx
                 .execute(
                     "UPDATE conversations SET active_agent_binding_id=?1,version=?2 WHERE workspace_id=?3 AND conversation_id=?4 AND version=?5",
@@ -277,29 +371,6 @@ impl ConversationStore for SqliteConversationStore {
                     actual: None,
                 });
             }
-            let state_bytes = canonical_json(&conversation)?;
-            let state_blob = blobs.put(
-                &commit.workspace_id,
-                BlobPurpose::AggregateState,
-                &state_bytes,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            if state_blob.size_bytes != state_bytes.len() as u64
-                || blobs.get(
-                    &commit.workspace_id,
-                    BlobPurpose::AggregateState,
-                    &state_blob,
-                )? != state_bytes
-            {
-                return Err(StoreError::Integrity(
-                    "Conversation aggregate state failed BlobStore verification".to_owned(),
-                ));
-            }
-            let state_ref = AggregateStateRef {
-                blob: state_blob,
-                entity_revision: next_version,
-                record_schema_version: 1,
-            };
             let mut event_draft = commit.event;
             event_draft.payload = serde_json::json!({
                 "workspace_id": commit.workspace_id,
@@ -417,11 +488,36 @@ impl ConversationTurnStore for SqliteConversationStore {
         let request_digest = digest(&canonical_json(&commit.request.request_payload)?);
         let message = commit.message.clone();
         let turn = commit.turn.clone();
-        let mut message_event = commit.message_event.clone();
+        let message_event = commit.message_event.clone();
         let turn_state = canonical_json(&turn)?;
         let blobs = Arc::clone(&self.store.inner.blobs);
         let principal = commit.request.principal_id.clone();
-        self.run(move |connection| {
+        // Turn aggregate bytes are known from the commit; write them before Immediate.
+        let turn_blob = blobs.put(
+            &commit.workspace_id,
+            BlobPurpose::AggregateState,
+            &turn_state,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if turn_blob.size_bytes != turn_state.len() as u64
+            || blobs.get(&commit.workspace_id, BlobPurpose::AggregateState, &turn_blob)?
+                != turn_state
+        {
+            return Err(StoreError::Integrity(
+                "ConversationTurn aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let turn_state_ref = AggregateStateRef {
+            blob: turn_blob,
+            entity_revision: 1,
+            record_schema_version: 1,
+        };
+        let probed = self.run({
+            let commit = commit.clone();
+            let principal = principal.clone();
+            let request_digest = request_digest.clone();
+            let mut message_event = message_event.clone();
+            move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
@@ -432,7 +528,7 @@ impl ConversationTurnStore for SqliteConversationStore {
                 &request_digest,
             )? {
                 tx.commit().map_err(map_database_error)?;
-                return Ok(replay);
+                return Ok(Err(replay));
             }
             let allowed: bool = tx
                 .query_row(
@@ -519,6 +615,109 @@ impl ConversationTurnStore for SqliteConversationStore {
             // The readiness fence still runs under this IMMEDIATE transaction, directly
             // before the first durable effect.
             require_runtime_execution_ready(&tx, &commit.runtime_fence)?;
+            let next_conversation_version_u64 = u64::try_from(next_conversation_version)
+                .map_err(|_| StoreError::Invalid("Conversation version is invalid".to_owned()))?;
+            let conversation_state = ConversationRecord {
+                conversation_id: commit.turn.conversation_id.clone(),
+                workspace_id: commit.workspace_id.clone(),
+                title: title.clone(),
+                active_agent_binding_id: conversation_binding.clone(),
+                version: next_conversation_version_u64,
+                created_at: created_at.clone(),
+            };
+            tx.commit().map_err(map_database_error)?;
+            Ok(Ok((
+                conversation_state,
+                next_conversation_version,
+                selected_binding,
+                message_event,
+            )))
+        }})?;
+        let (conversation_state, next_conversation_version, selected_binding, message_event) =
+            match probed {
+                Err(replay) => return Ok(replay),
+                Ok(fields) => fields,
+            };
+        let conversation_bytes = canonical_json(&conversation_state)?;
+        let conversation_blob = blobs.put(
+            &commit.workspace_id,
+            BlobPurpose::AggregateState,
+            &conversation_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if conversation_blob.size_bytes != conversation_bytes.len() as u64
+            || blobs.get(&commit.workspace_id, BlobPurpose::AggregateState, &conversation_blob)?
+                != conversation_bytes
+        {
+            return Err(StoreError::Integrity(
+                "Conversation aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let conversation_state_ref = AggregateStateRef {
+            blob: conversation_blob,
+            entity_revision: conversation_state.version,
+            record_schema_version: 1,
+        };
+        self.run(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            if let Some(replay) = verify_request_receipt::<CommittedConversationTurn>(
+                &tx,
+                &principal,
+                &commit.request.request_id,
+                &request_digest,
+            )? {
+                tx.commit().map_err(map_database_error)?;
+                return Ok(replay);
+            }
+            let allowed: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id=?1 AND owner_principal_id=?2 AND status='ACTIVE')",
+                    params![commit.workspace_id, principal],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if !allowed {
+                return Err(StoreError::NotFound);
+            }
+            require_conversation_active(&tx, &commit.turn.conversation_id)?;
+            // Single-flight must win over version Conflict when another admit landed
+            // between probe and this writer (two-phase BlobStore release window).
+            let turn_in_flight: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id=?1 AND status IN ('OPEN','RUNNING','WAITING_USER','WAITING_DEPENDENCY','CANCEL_REQUESTED'))",
+                    params![commit.turn.conversation_id],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if turn_in_flight {
+                return Err(StoreError::Invalid(CONVERSATION_TURN_IN_PROGRESS.to_owned()));
+            }
+            let current_version: i64 = tx
+                .query_row(
+                    "SELECT version FROM conversations WHERE workspace_id=?1 AND conversation_id=?2",
+                    params![commit.workspace_id, commit.turn.conversation_id],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if current_version.checked_add(1) != Some(next_conversation_version) {
+                return Err(StoreError::Conflict {
+                    expected: Some(
+                        u64::try_from(next_conversation_version.saturating_sub(1)).unwrap_or(0),
+                    ),
+                    actual: Some(u64::try_from(current_version).unwrap_or(0)),
+                });
+            }
+            let binding_eligible: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_bindings WHERE workspace_id=?1 AND agent_binding_id=?2 AND enabled=1 AND lead_eligible=1)",
+                params![commit.workspace_id, selected_binding],
+                |row| row.get(0),
+            ).map_err(map_database_error)?;
+            if !binding_eligible {
+                return Err(StoreError::Invalid("AGENT_UNAVAILABLE".to_owned()));
+            }
+            require_runtime_execution_ready(&tx, &commit.runtime_fence)?;
             tx.execute(
                 "INSERT INTO conversation_messages(message_id,conversation_id,author_json,role,agent_session_id,agent_binding_id,turn_id,content_json,resource_refs_json,source_channel_ref_json,created_at) VALUES(?1,?2,?3,'USER',NULL,NULL,?4,?5,?6,NULL,?7)",
                 params![
@@ -546,70 +745,23 @@ impl ConversationTurnStore for SqliteConversationStore {
                 ],
             )
             .map_err(map_database_error)?;
-            // The dispatch intent commits atomically with the turn so a crash between
-            // admission and dispatch leaves a durable UNCLAIMED row for the startup sweep.
             tx.execute(
                 "INSERT INTO conversation_dispatch_intents(turn_id,retry_ordinal,conversation_id,state,created_at) VALUES(?1,0,?2,'UNCLAIMED',?3)",
                 params![commit.turn.turn_id, commit.turn.conversation_id, commit.turn.created_at],
             )
             .map_err(map_database_error)?;
-            tx.execute(
+            let updated = tx.execute(
                 "UPDATE conversations SET version=?1 WHERE workspace_id=?2 AND conversation_id=?3 AND version=?4",
-                params![next_conversation_version, commit.workspace_id, commit.turn.conversation_id, version],
+                params![next_conversation_version, commit.workspace_id, commit.turn.conversation_id, current_version],
             )
             .map_err(map_database_error)?;
-            let conversation_state = ConversationRecord {
-                conversation_id: commit.turn.conversation_id.clone(),
-                workspace_id: commit.workspace_id.clone(),
-                title,
-                // The Conversation aggregate keeps the Conversation's own override.
-                // The binding this turn actually used is recorded on the turn
-                // event, so a later Workspace default change still reaches newly
-                // admitted turns instead of being frozen by this snapshot.
-                active_agent_binding_id: conversation_binding,
-                version: next_conversation_version as u64,
-                created_at,
-            };
-            let conversation_bytes = canonical_json(&conversation_state)?;
-            let conversation_blob = blobs.put(
-                &commit.workspace_id,
-                BlobPurpose::AggregateState,
-                &conversation_bytes,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            if conversation_blob.size_bytes != conversation_bytes.len() as u64
-                || blobs.get(&commit.workspace_id, BlobPurpose::AggregateState, &conversation_blob)? != conversation_bytes
-            {
-                return Err(StoreError::Integrity("Conversation aggregate state failed BlobStore verification".to_owned()));
+            if updated != 1 {
+                return Err(StoreError::Conflict {
+                    expected: Some(u64::try_from(current_version).unwrap_or(0)),
+                    actual: None,
+                });
             }
-            let conversation_state_ref = AggregateStateRef {
-                blob: conversation_blob,
-                entity_revision: next_conversation_version as u64,
-                record_schema_version: 1,
-            };
             let message_event = insert_domain_event(&tx, &message_event, &conversation_state_ref)?;
-            // The turn aggregate blob is written only after the receipt lookup. An exact
-            // replay therefore performs no BlobStore write and cannot leave an
-            // unreferenced snapshot of a fresh candidate timestamp.
-            let turn_blob = blobs.put(
-                &commit.workspace_id,
-                BlobPurpose::AggregateState,
-                &turn_state,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            if turn_blob.size_bytes != turn_state.len() as u64
-                || blobs.get(&commit.workspace_id, BlobPurpose::AggregateState, &turn_blob)?
-                    != turn_state
-            {
-                return Err(StoreError::Integrity(
-                    "ConversationTurn aggregate state failed BlobStore verification".to_owned(),
-                ));
-            }
-            let turn_state_ref = AggregateStateRef {
-                blob: turn_blob,
-                entity_revision: 1,
-                record_schema_version: 1,
-            };
             let turn_event = insert_domain_event(&tx, &commit.turn_event, &turn_state_ref)?;
             let accepted = CommittedConversationTurn {
                 message: message.clone(),
@@ -706,6 +858,68 @@ impl ConversationTurnStore for SqliteConversationStore {
         let principal = commit.principal_id.clone();
         let workspace = commit.workspace_id.clone();
         let blobs = Arc::clone(&self.store.inner.blobs);
+        // Deterministic create payloads: BlobStore I/O completes before Immediate.
+        let initial_bytes = canonical_json(&commit.conversation)?;
+        let initial_blob = blobs.put(
+            &workspace,
+            BlobPurpose::AggregateState,
+            &initial_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if initial_blob.size_bytes != initial_bytes.len() as u64
+            || blobs.get(&workspace, BlobPurpose::AggregateState, &initial_blob)?
+                != initial_bytes
+        {
+            return Err(StoreError::Integrity(
+                "Conversation aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let initial_state = AggregateStateRef {
+            blob: initial_blob,
+            entity_revision: 1,
+            record_schema_version: 1,
+        };
+        let mut admitted_conversation = commit.conversation.clone();
+        admitted_conversation.version = 2;
+        let admitted_bytes = canonical_json(&admitted_conversation)?;
+        let admitted_blob = blobs.put(
+            &workspace,
+            BlobPurpose::AggregateState,
+            &admitted_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if admitted_blob.size_bytes != admitted_bytes.len() as u64
+            || blobs.get(&workspace, BlobPurpose::AggregateState, &admitted_blob)?
+                != admitted_bytes
+        {
+            return Err(StoreError::Integrity(
+                "Conversation aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let admitted_state = AggregateStateRef {
+            blob: admitted_blob,
+            entity_revision: 2,
+            record_schema_version: 1,
+        };
+        let turn_bytes = canonical_json(&commit.turn)?;
+        let turn_blob = blobs.put(
+            &workspace,
+            BlobPurpose::AggregateState,
+            &turn_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if turn_blob.size_bytes != turn_bytes.len() as u64
+            || blobs.get(&workspace, BlobPurpose::AggregateState, &turn_blob)? != turn_bytes
+        {
+            return Err(StoreError::Integrity(
+                "ConversationTurn aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let turn_state = AggregateStateRef {
+            blob: turn_blob,
+            entity_revision: 1,
+            record_schema_version: 1,
+        };
         self.run(move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -744,26 +958,6 @@ impl ConversationTurnStore for SqliteConversationStore {
             // readiness, then fence immediately before the first durable/blob effect.
             require_runtime_execution_ready(&tx, &commit.runtime_fence)?;
 
-            let initial_bytes = canonical_json(&commit.conversation)?;
-            let initial_blob = blobs.put(
-                &workspace,
-                BlobPurpose::AggregateState,
-                &initial_bytes,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            if initial_blob.size_bytes != initial_bytes.len() as u64
-                || blobs.get(&workspace, BlobPurpose::AggregateState, &initial_blob)?
-                    != initial_bytes
-            {
-                return Err(StoreError::Integrity(
-                    "Conversation aggregate state failed BlobStore verification".to_owned(),
-                ));
-            }
-            let initial_state = AggregateStateRef {
-                blob: initial_blob,
-                entity_revision: 1,
-                record_schema_version: 1,
-            };
             tx.execute(
                 "INSERT INTO conversations(conversation_id,workspace_id,title,active_agent_binding_id,created_at,version) VALUES(?1,?2,?3,?4,?5,1)",
                 params![
@@ -810,56 +1004,15 @@ impl ConversationTurnStore for SqliteConversationStore {
             )
             .map_err(map_database_error)?;
 
-            let mut admitted_conversation = commit.conversation.clone();
-            admitted_conversation.version = 2;
-            let admitted_bytes = canonical_json(&admitted_conversation)?;
-            let admitted_blob = blobs.put(
-                &workspace,
-                BlobPurpose::AggregateState,
-                &admitted_bytes,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            if admitted_blob.size_bytes != admitted_bytes.len() as u64
-                || blobs.get(&workspace, BlobPurpose::AggregateState, &admitted_blob)?
-                    != admitted_bytes
-            {
-                return Err(StoreError::Integrity(
-                    "Conversation aggregate state failed BlobStore verification".to_owned(),
-                ));
-            }
             tx.execute(
                 "UPDATE conversations SET version=2 WHERE workspace_id=?1 AND conversation_id=?2 AND version=1",
-                params![workspace, admitted_conversation.conversation_id],
+                params![workspace, commit.conversation.conversation_id],
             )
             .map_err(map_database_error)?;
-            let admitted_state = AggregateStateRef {
-                blob: admitted_blob,
-                entity_revision: 2,
-                record_schema_version: 1,
-            };
             let message_event = insert_domain_event(&tx, &commit.message_event, &admitted_state)?;
-            let turn_bytes = canonical_json(&commit.turn)?;
-            let turn_blob = blobs.put(
-                &workspace,
-                BlobPurpose::AggregateState,
-                &turn_bytes,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            if turn_blob.size_bytes != turn_bytes.len() as u64
-                || blobs.get(&workspace, BlobPurpose::AggregateState, &turn_blob)? != turn_bytes
-            {
-                return Err(StoreError::Integrity(
-                    "ConversationTurn aggregate state failed BlobStore verification".to_owned(),
-                ));
-            }
-            let turn_state = AggregateStateRef {
-                blob: turn_blob,
-                entity_revision: 1,
-                record_schema_version: 1,
-            };
             let turn_event = insert_domain_event(&tx, &commit.turn_event, &turn_state)?;
             let accepted = CommittedConversationFirstTurn {
-                conversation: admitted_conversation,
+                conversation: { let mut c = commit.conversation.clone(); c.version = 2; c },
                 message: commit.message.clone(),
                 turn: commit.turn.clone(),
                 events: vec![created_event, message_event, turn_event],
@@ -912,7 +1065,10 @@ impl ConversationTurnStore for SqliteConversationStore {
             session.occurred_at = canonicalize_utc_timestamp(&session.occurred_at)?;
         }
         let blobs = Arc::clone(&self.store.inner.blobs);
-        self.run(move |connection| {
+        // Probe under Immediate, put turn/session aggregates outside the lock, then CAS-commit.
+        let probed = self.run({
+            let settlement = settlement.clone();
+            move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
@@ -934,6 +1090,14 @@ impl ConversationTurnStore for SqliteConversationStore {
             validate_turn_transition_event(&settlement.turn_event, &current, &next, &settlement.command)?;
             if settlement.turn_event.workspace_id != settlement.workspace_id {
                 return Err(StoreError::Invalid("ConversationTurn event Workspace mismatch".to_owned()));
+            }
+            if let Some(control) = settlement.control_event.as_ref() {
+                if !matches!(settlement.command, TurnCommand::SettleCancelled { .. }) {
+                    return Err(StoreError::Invalid(
+                        "a control event requires a CANCELLED settlement".to_owned(),
+                    ));
+                }
+                let _ = control;
             }
 
             let mut ended_session = None;
@@ -970,9 +1134,112 @@ impl ConversationTurnStore for SqliteConversationStore {
                 {
                     return Err(StoreError::Invalid("AgentSession settlement event is inconsistent".to_owned()));
                 }
+                session.status = target_status.to_owned();
+                session.closed_at = Some(end.occurred_at.clone());
+                session.last_event_at = Some(end.occurred_at.clone());
+                session.version = next_session_version;
+                ended_session = Some(session);
+            }
+            tx.commit().map_err(map_database_error)?;
+            Ok((current, next, ended_session))
+        }})?;
+        let (current, next, ended_session) = probed;
+        let state_bytes = canonical_json(&next)?;
+        let blob = blobs.put(
+            &settlement.workspace_id,
+            BlobPurpose::AggregateState,
+            &state_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if blob.size_bytes != state_bytes.len() as u64
+            || blobs.get(&settlement.workspace_id, BlobPurpose::AggregateState, &blob)? != state_bytes
+        {
+            return Err(StoreError::Integrity(
+                "ConversationTurn aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let state_ref = AggregateStateRef {
+            blob,
+            entity_revision: next.version,
+            record_schema_version: 1,
+        };
+        let session_ref = if let Some(session) = ended_session.as_ref() {
+            let session_bytes = canonical_json(session)?;
+            let session_blob = blobs.put(
+                &settlement.workspace_id,
+                BlobPurpose::AggregateState,
+                &session_bytes,
+                "application/vnd.litecowork.agent-session+json",
+            )?;
+            if session_blob.size_bytes != session_bytes.len() as u64
+                || blobs.get(
+                    &settlement.workspace_id,
+                    BlobPurpose::AggregateState,
+                    &session_blob,
+                )? != session_bytes
+            {
+                return Err(StoreError::Integrity(
+                    "AgentSession aggregate state failed BlobStore verification".to_owned(),
+                ));
+            }
+            Some(AggregateStateRef {
+                blob: session_blob,
+                entity_revision: session.version,
+                record_schema_version: 1,
+            })
+        } else {
+            None
+        };
+        self.run(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            let allowed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id=?1 AND owner_principal_id=?2 AND status='ACTIVE')",
+                params![settlement.workspace_id, settlement.principal_id], |row| row.get(0),
+            ).map_err(map_database_error)?;
+            if !allowed { return Err(StoreError::NotFound); }
+            let actual = load_turn(&tx, &settlement.workspace_id, &settlement.conversation_id, &settlement.turn_id)?
+                .ok_or(StoreError::NotFound)?;
+            if actual.version != settlement.expected_turn_version {
+                return Err(StoreError::Conflict {
+                    expected: Some(settlement.expected_turn_version),
+                    actual: Some(actual.version),
+                });
+            }
+            let recomputed = domain_conversation::transition(
+                &actual,
+                settlement.expected_turn_version,
+                settlement.command.clone(),
+            )
+            .map_err(|error| match error {
+                domain_conversation::TurnTransitionError::StaleVersion => StoreError::Conflict {
+                    expected: Some(settlement.expected_turn_version),
+                    actual: Some(actual.version),
+                },
+                other => StoreError::Invalid(format!("Conversation turn transition rejected: {other:?}")),
+            })?;
+            if recomputed != next {
+                return Err(StoreError::Integrity(
+                    "ConversationTurn settlement aggregate diverged before CAS".to_owned(),
+                ));
+            }
+            if let Some(end) = settlement.session.as_ref() {
+                let session = load_agent_session(&tx, &settlement.workspace_id, &end.agent_session_id)?
+                    .ok_or(StoreError::NotFound)?;
+                if session.version != end.expected_session_version {
+                    return Err(StoreError::Conflict {
+                        expected: Some(end.expected_session_version),
+                        actual: Some(session.version),
+                    });
+                }
+                let target_status = match end.end {
+                    ConversationSessionEnd::Closed => "CLOSED",
+                    ConversationSessionEnd::Lost => "LOST",
+                };
                 let updated = tx.execute(
                     "UPDATE agent_sessions SET status=?1, closed_at=?2, last_event_at=?2, version=?3 WHERE workspace_id=?4 AND agent_session_id=?5 AND version=?6",
-                    params![target_status, end.occurred_at, to_sql_i64(next_session_version, "AgentSession version")?, settlement.workspace_id, session.agent_session_id, to_sql_i64(end.expected_session_version, "AgentSession version")?],
+                    params![target_status, end.occurred_at, to_sql_i64(end.expected_session_version.checked_add(1).ok_or_else(|| StoreError::Invalid("AgentSession version exhausted".to_owned()))?, "AgentSession version")?, settlement.workspace_id, session.agent_session_id, to_sql_i64(end.expected_session_version, "AgentSession version")?],
                 ).map_err(map_database_error)?;
                 if updated != 1 {
                     return Err(StoreError::Conflict { expected: Some(end.expected_session_version), actual: None });
@@ -987,16 +1254,7 @@ impl ConversationTurnStore for SqliteConversationStore {
                     "DELETE FROM agent_session_host_bindings WHERE agent_session_id=?1",
                     params![session.agent_session_id],
                 ).map_err(map_database_error)?;
-                session.status = target_status.to_owned();
-                session.closed_at = Some(end.occurred_at.clone());
-                session.last_event_at = Some(end.occurred_at.clone());
-                session.version = next_session_version;
-                ended_session = Some(session);
             }
-
-            let state_bytes = canonical_json(&next)?;
-            let blob = blobs.put(&settlement.workspace_id, BlobPurpose::AggregateState, &state_bytes, super::STATE_MEDIA_TYPE)?;
-            let state_ref = AggregateStateRef { blob, entity_revision: next.version, record_schema_version: 1 };
             let next_version = i64::try_from(next.version).map_err(|_| StoreError::Invalid("ConversationTurn version exhausted".to_owned()))?;
             let updated = tx.execute(
                 "UPDATE conversation_turns SET status=?1,settled_at=?2,version=?3 WHERE turn_id=?4 AND conversation_id=?5 AND version=?6",
@@ -1054,11 +1312,8 @@ impl ConversationTurnStore for SqliteConversationStore {
                 .map_err(map_database_error)?;
             }
             insert_domain_event(&tx, &settlement.turn_event, &state_ref)?;
-            if let (Some(end), Some(session)) = (settlement.session.as_ref(), ended_session.as_ref()) {
-                let session_bytes = canonical_json(session)?;
-                let session_blob = blobs.put(&settlement.workspace_id, BlobPurpose::AggregateState, &session_bytes, "application/vnd.litecowork.agent-session+json")?;
-                let session_ref = AggregateStateRef { blob: session_blob, entity_revision: session.version, record_schema_version: 1 };
-                insert_domain_event(&tx, &end.session_event, &session_ref)?;
+            if let (Some(end), Some(session_ref)) = (settlement.session.as_ref(), session_ref.as_ref()) {
+                insert_domain_event(&tx, &end.session_event, session_ref)?;
             }
             tx.commit().map_err(map_database_error)?;
             Ok(SettledConversationTurn { turn: next, session: ended_session })
@@ -1398,9 +1653,16 @@ impl ConversationTurnStore for SqliteConversationStore {
 
         let principal = commit.principal_id.clone();
         let blobs = Arc::clone(&self.store.inner.blobs);
+        let request_digest = digest(canonical_json_string(&commit.request.request_payload)?.as_bytes());
+        let content_digest = digest(&canonical_json(&commit.message.content)?);
 
-        self.run(move |connection| {
-            let request_digest = digest(canonical_json_string(&commit.request.request_payload)?.as_bytes());
+        // Probe under Immediate, put conv/turn/session aggregates outside, then CAS-commit.
+        let probed = self.run({
+            let commit = commit.clone();
+            let principal = principal.clone();
+            let request_digest = request_digest.clone();
+            let content_digest = content_digest.clone();
+            move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
@@ -1412,10 +1674,9 @@ impl ConversationTurnStore for SqliteConversationStore {
                 &request_digest,
             )? {
                 tx.commit().map_err(map_database_error)?;
-                return Ok(replay);
+                return Ok(Err(replay));
             }
 
-            // 1. Verify workspace exists, active, owned by principal
             let workspace_owner: Option<(String, String)> = tx
                 .query_row(
                     "SELECT owner_principal_id, status FROM workspaces WHERE workspace_id=?1",
@@ -1436,7 +1697,6 @@ impl ConversationTurnStore for SqliteConversationStore {
                 return Err(StoreError::Invalid("Workspace is not active".to_owned()));
             }
 
-            // 2. Verify conversation exists
             let conversation_row: Option<(Option<String>, i64, String, Option<String>)> = tx
                 .query_row(
                     "SELECT title, version, created_at, active_agent_binding_id FROM conversations WHERE workspace_id=?1 AND conversation_id=?2",
@@ -1449,10 +1709,280 @@ impl ConversationTurnStore for SqliteConversationStore {
                 return Err(StoreError::NotFound);
             };
 
-            // 2b. Final-response identity (B-04): (turn, retry ordinal, provider response).
-            // An exact repeat replays the stored receipt even after the turn has moved on;
-            // any other repeat of the same (turn, retry ordinal) is rejected before any write.
-            let content_digest = digest(&canonical_json(&commit.message.content)?);
+            let stored_identity: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT provider_response_id,content_digest,receipt_request_id FROM conversation_response_commits WHERE turn_id=?1 AND retry_ordinal=?2",
+                    params![commit.turn_id, i64::from(commit.retry_ordinal)],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            if let Some((stored_response_id, stored_digest, stored_request_id)) = stored_identity {
+                if stored_response_id != commit.provider_response_id || stored_digest != content_digest {
+                    return Err(StoreError::Invalid(CONVERSATION_RESPONSE_IDENTITY_CONFLICT.to_owned()));
+                }
+                let stored: Option<String> = tx
+                    .query_row(
+                        "SELECT response_json FROM request_dedup WHERE principal_id=?1 AND request_id=?2",
+                        params![principal, stored_request_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(map_database_error)?;
+                let stored = stored.ok_or_else(|| {
+                    StoreError::Integrity("Conversation response commit has no stored receipt".to_owned())
+                })?;
+                let replay: CommittedConversationAgentResponse = serde_json::from_str(&stored)
+                    .map_err(|error| StoreError::Integrity(error.to_string()))?;
+                tx.commit().map_err(map_database_error)?;
+                return Ok(Err(replay));
+            }
+
+            let current_turn = load_turn(&tx, &commit.workspace_id, &commit.conversation_id, &commit.turn_id)?
+                .ok_or(StoreError::NotFound)?;
+            let stop_advanced_version = commit.expected_turn_version.checked_add(1);
+            let completion_after_stop = current_turn.status == ConversationTurnStatus::CancelRequested
+                && commit.turn_status == ConversationTurnStatus::Completed
+                && (commit.expected_turn_version == current_turn.version
+                    || stop_advanced_version == Some(current_turn.version));
+            let running_at_activation_version = current_turn.status == ConversationTurnStatus::Running
+                && current_turn.version == commit.expected_turn_version;
+            if !running_at_activation_version && !completion_after_stop {
+                return Err(StoreError::Conflict {
+                    expected: Some(commit.expected_turn_version),
+                    actual: Some(current_turn.version),
+                });
+            }
+            let turn_event_from = status_string(current_turn.status)?;
+            if current_turn.retry_ordinal != commit.retry_ordinal {
+                return Err(StoreError::Invalid(
+                    "ConversationTurn retry ordinal does not match commit".to_owned(),
+                ));
+            }
+            if current_turn.agent_session_id.as_deref() != Some(commit.agent_session_id.as_str()) {
+                return Err(StoreError::Invalid(
+                    "ConversationTurn active agent session does not match commit".to_owned(),
+                ));
+            }
+
+            let current_session = load_agent_session(&tx, &commit.workspace_id, &commit.agent_session_id)?
+                .ok_or(StoreError::NotFound)?;
+            if current_session.version != commit.expected_session_version {
+                return Err(StoreError::Conflict {
+                    expected: Some(commit.expected_session_version),
+                    actual: Some(current_session.version),
+                });
+            }
+            if current_session.status != "ACTIVE" {
+                return Err(StoreError::Invalid(
+                    format!("AgentSession is not ACTIVE (status: {})", current_session.status),
+                ));
+            }
+            if current_session.scope_kind != "CONVERSATION"
+                || current_session.conversation_id.as_deref() != Some(commit.conversation_id.as_str())
+                || current_session.conversation_turn_id.as_deref() != Some(commit.turn_id.as_str())
+            {
+                return Err(StoreError::Invalid(
+                    "AgentSession scope does not match committed turn".to_owned(),
+                ));
+            }
+
+            let expected_author = serde_json::json!({
+                "kind": "AGENT",
+                "agent_binding_id": current_session.agent_binding_id,
+            });
+            if commit.message.author != expected_author
+                || commit.message.conversation_id != commit.conversation_id
+            {
+                return Err(StoreError::Invalid(
+                    "Conversation response author does not match the turn-pinned AgentBinding".to_owned(),
+                ));
+            }
+
+            let next_conversation_version = conv_version
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Invalid("Conversation version exhausted".to_owned()))?;
+            let next_turn_version = current_turn.version
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Invalid("ConversationTurn version exhausted".to_owned()))?;
+            let next_session_version = commit.expected_session_version
+                .checked_add(1)
+                .ok_or_else(|| StoreError::Invalid("AgentSession version exhausted".to_owned()))?;
+
+            tx.commit().map_err(map_database_error)?;
+            Ok(Ok((
+                title,
+                conv_version,
+                created_at,
+                active_binding,
+                current_turn,
+                turn_event_from,
+                current_session,
+                next_conversation_version,
+                next_turn_version,
+                next_session_version,
+            )))
+        }})?;
+
+        let (
+            title,
+            conv_version,
+            created_at,
+            active_binding,
+            current_turn,
+            turn_event_from,
+            mut current_session,
+            next_conversation_version,
+            next_turn_version,
+            next_session_version,
+        ) = match probed {
+            Err(replay) => return Ok(replay),
+            Ok(fields) => fields,
+        };
+
+        commit.message.agent_binding_id = Some(current_session.agent_binding_id.clone());
+        commit.message.agent_session_id = Some(commit.agent_session_id.clone());
+        commit.message.turn_id = Some(commit.turn_id.clone());
+        commit.message.role = "AGENT".to_owned();
+
+        let turn_event_to = status_string(commit.turn_status)?;
+        let conv_state = ConversationRecord {
+            conversation_id: commit.conversation_id.clone(),
+            workspace_id: commit.workspace_id.clone(),
+            title,
+            active_agent_binding_id: active_binding,
+            version: next_conversation_version as u64,
+            created_at,
+        };
+        let conv_bytes = canonical_json(&conv_state)?;
+        let conv_blob = blobs.put(
+            &commit.workspace_id,
+            BlobPurpose::AggregateState,
+            &conv_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if conv_blob.size_bytes != conv_bytes.len() as u64
+            || blobs.get(&commit.workspace_id, BlobPurpose::AggregateState, &conv_blob)? != conv_bytes
+        {
+            return Err(StoreError::Integrity(
+                "Conversation aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let conv_state_ref = AggregateStateRef {
+            blob: conv_blob,
+            entity_revision: next_conversation_version as u64,
+            record_schema_version: 1,
+        };
+
+        let mut settled_turn = current_turn.clone();
+        settled_turn.status = commit.turn_status;
+        settled_turn.settled_at = Some(commit.message.created_at.clone());
+        settled_turn.version = next_turn_version;
+        let turn_bytes = canonical_json(&settled_turn)?;
+        let turn_blob = blobs.put(
+            &commit.workspace_id,
+            BlobPurpose::AggregateState,
+            &turn_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if turn_blob.size_bytes != turn_bytes.len() as u64
+            || blobs.get(&commit.workspace_id, BlobPurpose::AggregateState, &turn_blob)? != turn_bytes
+        {
+            return Err(StoreError::Integrity(
+                "ConversationTurn aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let turn_state_ref = AggregateStateRef {
+            blob: turn_blob,
+            entity_revision: next_turn_version,
+            record_schema_version: 1,
+        };
+
+        current_session.status = "CLOSED".to_owned();
+        current_session.closed_at = Some(commit.message.created_at.clone());
+        current_session.last_event_at = Some(commit.message.created_at.clone());
+        current_session.version = next_session_version;
+        let session_bytes = canonical_json(&current_session)?;
+        let session_blob = blobs.put(
+            &commit.workspace_id,
+            BlobPurpose::AggregateState,
+            &session_bytes,
+            "application/vnd.litecowork.agent-session+json",
+        )?;
+        if session_blob.size_bytes != session_bytes.len() as u64
+            || blobs.get(&commit.workspace_id, BlobPurpose::AggregateState, &session_blob)?
+                != session_bytes
+        {
+            return Err(StoreError::Integrity(
+                "AgentSession aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let session_state_ref = AggregateStateRef {
+            blob: session_blob,
+            entity_revision: next_session_version,
+            record_schema_version: 1,
+        };
+
+        commit.message_event.entity_revision = next_conversation_version as u64;
+        commit.turn_event.payload["from"] = serde_json::json!(turn_event_from);
+        commit.turn_event.payload["to"] = serde_json::json!(turn_event_to);
+        commit.turn_event.payload["aggregate_version"] = serde_json::json!(next_turn_version);
+        commit.turn_event.entity_revision = next_turn_version;
+        commit.session_event.entity_revision = next_session_version;
+
+        let turn_status_for_cas = status_string(current_turn.status)?;
+        let current_turn_version = current_turn.version;
+        let agent_binding_id = current_session.agent_binding_id.clone();
+
+        self.run(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+
+            if let Some(replay) = verify_request_receipt::<CommittedConversationAgentResponse>(
+                &tx,
+                &principal,
+                &commit.request.request_id,
+                &request_digest,
+            )? {
+                tx.commit().map_err(map_database_error)?;
+                return Ok(replay);
+            }
+
+            let workspace_owner: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT owner_principal_id, status FROM workspaces WHERE workspace_id=?1",
+                    params![commit.workspace_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            let Some((owner, workspace_status)) = workspace_owner else {
+                return Err(StoreError::NotFound);
+            };
+            if owner != principal {
+                return Err(StoreError::Invalid(
+                    "authenticated Principal does not own this Workspace".to_owned(),
+                ));
+            }
+            if workspace_status != "ACTIVE" {
+                return Err(StoreError::Invalid("Workspace is not active".to_owned()));
+            }
+
+            let actual_conv_version: i64 = tx
+                .query_row(
+                    "SELECT version FROM conversations WHERE workspace_id=?1 AND conversation_id=?2",
+                    params![commit.workspace_id, commit.conversation_id],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if actual_conv_version != conv_version {
+                return Err(StoreError::Conflict {
+                    expected: Some(conv_version as u64),
+                    actual: Some(actual_conv_version as u64),
+                });
+            }
+
             let stored_identity: Option<(String, String, String)> = tx
                 .query_row(
                     "SELECT provider_response_id,content_digest,receipt_request_id FROM conversation_response_commits WHERE turn_id=?1 AND retry_ordinal=?2",
@@ -1482,97 +2012,59 @@ impl ConversationTurnStore for SqliteConversationStore {
                 return Ok(replay);
             }
 
-            // 3. Verify the turn version. A single Stop transition may advance the
-            // activation version before the provider's already-produced final answer
-            // is committed; no other intervening turn mutation is accepted here.
-            let current_turn = load_turn(&tx, &commit.workspace_id, &commit.conversation_id, &commit.turn_id)?
+            let actual_turn = load_turn(&tx, &commit.workspace_id, &commit.conversation_id, &commit.turn_id)?
                 .ok_or(StoreError::NotFound)?;
             let stop_advanced_version = commit.expected_turn_version.checked_add(1);
-            let completion_after_stop = current_turn.status == ConversationTurnStatus::CancelRequested
+            let completion_after_stop = actual_turn.status == ConversationTurnStatus::CancelRequested
                 && commit.turn_status == ConversationTurnStatus::Completed
-                && (commit.expected_turn_version == current_turn.version
-                    || stop_advanced_version == Some(current_turn.version));
-            let running_at_activation_version = current_turn.status == ConversationTurnStatus::Running
-                && current_turn.version == commit.expected_turn_version;
+                && (commit.expected_turn_version == actual_turn.version
+                    || stop_advanced_version == Some(actual_turn.version));
+            let running_at_activation_version = actual_turn.status == ConversationTurnStatus::Running
+                && actual_turn.version == commit.expected_turn_version;
             if !running_at_activation_version && !completion_after_stop {
                 return Err(StoreError::Conflict {
                     expected: Some(commit.expected_turn_version),
-                    actual: Some(current_turn.version),
+                    actual: Some(actual_turn.version),
                 });
             }
-            let turn_event_from = status_string(current_turn.status)?;
-            let turn_event_to = status_string(commit.turn_status)?;
-            if current_turn.retry_ordinal != commit.retry_ordinal {
+            if actual_turn.version != current_turn_version
+                || status_string(actual_turn.status)? != turn_status_for_cas
+            {
+                return Err(StoreError::Conflict {
+                    expected: Some(current_turn_version),
+                    actual: Some(actual_turn.version),
+                });
+            }
+            if actual_turn.retry_ordinal != commit.retry_ordinal {
                 return Err(StoreError::Invalid(
                     "ConversationTurn retry ordinal does not match commit".to_owned(),
                 ));
             }
-            if current_turn.agent_session_id.as_deref() != Some(commit.agent_session_id.as_str()) {
+            if actual_turn.agent_session_id.as_deref() != Some(commit.agent_session_id.as_str()) {
                 return Err(StoreError::Invalid(
                     "ConversationTurn active agent session does not match commit".to_owned(),
                 ));
             }
 
-            // 4. Verify agent session exists and is ACTIVE with expected_session_version
-            let mut current_session = load_agent_session(&tx, &commit.workspace_id, &commit.agent_session_id)?
+            let actual_session = load_agent_session(&tx, &commit.workspace_id, &commit.agent_session_id)?
                 .ok_or(StoreError::NotFound)?;
-            if current_session.version != commit.expected_session_version {
+            if actual_session.version != commit.expected_session_version {
                 return Err(StoreError::Conflict {
                     expected: Some(commit.expected_session_version),
-                    actual: Some(current_session.version),
+                    actual: Some(actual_session.version),
                 });
             }
-            if current_session.status != "ACTIVE" {
+            if actual_session.status != "ACTIVE" {
                 return Err(StoreError::Invalid(
-                    format!("AgentSession is not ACTIVE (status: {})", current_session.status),
-                ));
-            }
-            if current_session.scope_kind != "CONVERSATION"
-                || current_session.conversation_id.as_deref() != Some(commit.conversation_id.as_str())
-                || current_session.conversation_turn_id.as_deref() != Some(commit.turn_id.as_str())
-            {
-                return Err(StoreError::Invalid(
-                    "AgentSession scope does not match committed turn".to_owned(),
+                    format!("AgentSession is not ACTIVE (status: {})", actual_session.status),
                 ));
             }
 
-            // 4b. The final message must be authored by the AgentBinding this session
-            // was pinned to, in this Conversation; the caller cannot attribute it elsewhere.
-            let expected_author = serde_json::json!({
-                "kind": "AGENT",
-                "agent_binding_id": current_session.agent_binding_id,
-            });
-            if commit.message.author != expected_author
-                || commit.message.conversation_id != commit.conversation_id
-            {
-                return Err(StoreError::Invalid(
-                    "Conversation response author does not match the turn-pinned AgentBinding".to_owned(),
-                ));
-            }
-
-            // 5. Version bumps
-            let next_conversation_version = conv_version
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Invalid("Conversation version exhausted".to_owned()))?;
-            let next_turn_version = current_turn.version
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Invalid("ConversationTurn version exhausted".to_owned()))?;
-            let next_session_version = commit.expected_session_version
-                .checked_add(1)
-                .ok_or_else(|| StoreError::Invalid("AgentSession version exhausted".to_owned()))?;
-
-            // 6. Update conversation
             tx.execute(
                 "UPDATE conversations SET version=?1 WHERE workspace_id=?2 AND conversation_id=?3 AND version=?4",
                 params![next_conversation_version, commit.workspace_id, commit.conversation_id, conv_version],
             )
             .map_err(map_database_error)?;
-
-            // 7. Insert final AGENT message
-            commit.message.agent_binding_id = Some(current_session.agent_binding_id.clone());
-            commit.message.agent_session_id = Some(commit.agent_session_id.clone());
-            commit.message.turn_id = Some(commit.turn_id.clone());
-            commit.message.role = "AGENT".to_owned();
 
             tx.execute(
                 "INSERT INTO conversation_messages(message_id,conversation_id,author_json,role,agent_session_id,agent_binding_id,turn_id,content_json,resource_refs_json,source_channel_ref_json,created_at) VALUES(?1,?2,?3,'AGENT',?4,?5,?6,?7,?8,NULL,?9)",
@@ -1581,7 +2073,7 @@ impl ConversationTurnStore for SqliteConversationStore {
                     commit.conversation_id,
                     canonical_json_string(&commit.message.author)?,
                     commit.agent_session_id,
-                    current_session.agent_binding_id,
+                    agent_binding_id,
                     commit.turn_id,
                     canonical_json_string(&commit.message.content)?,
                     canonical_json_string(&commit.message.resource_refs)?,
@@ -1604,7 +2096,6 @@ impl ConversationTurnStore for SqliteConversationStore {
             )
             .map_err(map_database_error)?;
 
-            // 8. Settle conversation turn
             let turn_status_db_str = match commit.turn_status {
                 ConversationTurnStatus::Completed => "COMPLETED",
                 ConversationTurnStatus::Failed => "FAILED",
@@ -1619,19 +2110,18 @@ impl ConversationTurnStore for SqliteConversationStore {
                     to_sql_i64(next_turn_version, "ConversationTurn version")?,
                     commit.turn_id,
                     commit.conversation_id,
-                    status_string(current_turn.status)?,
-                    to_sql_i64(current_turn.version, "ConversationTurn version")?,
+                    turn_status_for_cas,
+                    to_sql_i64(current_turn_version, "ConversationTurn version")?,
                 ],
             )
             .map_err(map_database_error)?;
             if turn_settled != 1 {
                 return Err(StoreError::Conflict {
-                    expected: Some(current_turn.version),
+                    expected: Some(current_turn_version),
                     actual: None,
                 });
             }
 
-            // 8b. Settle the dispatch intent and record the turn usage (B-10).
             tx.execute(
                 "UPDATE conversation_dispatch_intents SET state='SETTLED', settled_at=?1, version=version+1 WHERE turn_id=?2 AND retry_ordinal=?3 AND state<>'SETTLED'",
                 params![commit.message.created_at, commit.turn_id, i64::from(commit.retry_ordinal)],
@@ -1663,7 +2153,6 @@ impl ConversationTurnStore for SqliteConversationStore {
             )
             .map_err(map_database_error)?;
 
-            // 9. Close agent session
             let session_closed = tx.execute(
                 "UPDATE agent_sessions SET status='CLOSED', closed_at=?1, last_event_at=?1, version=?2 WHERE workspace_id=?3 AND agent_session_id=?4 AND status='ACTIVE' AND version=?5",
                 params![
@@ -1682,94 +2171,22 @@ impl ConversationTurnStore for SqliteConversationStore {
                 });
             }
 
-            // 10. Update host instance to READY and idle_since
             tx.execute(
                 "UPDATE agent_host_instances SET state='READY', last_used_at=?1, idle_since=?1 WHERE host_instance_id=(SELECT host_instance_id FROM agent_session_host_bindings WHERE agent_session_id=?2)",
                 params![commit.message.created_at, commit.agent_session_id],
             )
             .map_err(map_database_error)?;
 
-            // 11. Delete ephemeral host binding
             tx.execute(
                 "DELETE FROM agent_session_host_bindings WHERE agent_session_id=?1",
                 params![commit.agent_session_id],
             )
             .map_err(map_database_error)?;
 
-            // 12. Aggregate states -> BlobStore
-            // Conversation
-            let conv_state = ConversationRecord {
-                conversation_id: commit.conversation_id.clone(),
-                workspace_id: commit.workspace_id.clone(),
-                title: title.clone(),
-                active_agent_binding_id: active_binding,
-                version: next_conversation_version as u64,
-                created_at: created_at.clone(),
-            };
-            let conv_bytes = canonical_json(&conv_state)?;
-            let conv_blob = blobs.put(
-                &commit.workspace_id,
-                BlobPurpose::AggregateState,
-                &conv_bytes,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            let conv_state_ref = AggregateStateRef {
-                blob: conv_blob,
-                entity_revision: next_conversation_version as u64,
-                record_schema_version: 1,
-            };
-
-            // ConversationTurn
-            let mut settled_turn = current_turn;
-            settled_turn.status = commit.turn_status;
-            settled_turn.settled_at = Some(commit.message.created_at.clone());
-            settled_turn.version = next_turn_version;
-            let turn_bytes = canonical_json(&settled_turn)?;
-            let turn_blob = blobs.put(
-                &commit.workspace_id,
-                BlobPurpose::AggregateState,
-                &turn_bytes,
-                super::STATE_MEDIA_TYPE,
-            )?;
-            let turn_state_ref = AggregateStateRef {
-                blob: turn_blob,
-                entity_revision: next_turn_version,
-                record_schema_version: 1,
-            };
-            // AgentSession
-            current_session.status = "CLOSED".to_owned();
-            current_session.closed_at = Some(commit.message.created_at.clone());
-            current_session.last_event_at = Some(commit.message.created_at.clone());
-            current_session.version = next_session_version;
-            let session_bytes = canonical_json(&current_session)?;
-            let session_blob = blobs.put(
-                &commit.workspace_id,
-                BlobPurpose::AggregateState,
-                &session_bytes,
-                "application/vnd.litecowork.agent-session+json",
-            )?;
-            let session_state_ref = AggregateStateRef {
-                blob: session_blob,
-                entity_revision: next_session_version,
-                record_schema_version: 1,
-            };
-
-            // 13. Domain events
-            commit.message_event.entity_revision = next_conversation_version as u64;
             let message_event = insert_domain_event(&tx, &commit.message_event, &conv_state_ref)?;
-
-            // The event edge and aggregate version must reflect the durable state
-            // that actually won the race, including the committed Stop request.
-            commit.turn_event.payload["from"] = serde_json::json!(turn_event_from);
-            commit.turn_event.payload["to"] = serde_json::json!(turn_event_to);
-            commit.turn_event.payload["aggregate_version"] = serde_json::json!(next_turn_version);
-            commit.turn_event.entity_revision = next_turn_version;
             let turn_event = insert_domain_event(&tx, &commit.turn_event, &turn_state_ref)?;
-
-            commit.session_event.entity_revision = next_session_version;
             let session_event = insert_domain_event(&tx, &commit.session_event, &session_state_ref)?;
 
-            // 14. Dedup receipt
             let accepted = CommittedConversationAgentResponse {
                 message: commit.message.clone(),
                 turn: settled_turn,
@@ -2045,7 +2462,16 @@ impl ConversationTurnStore for SqliteConversationStore {
         let conversation = conversation_id.to_owned();
         let id = turn_id.to_owned();
         let blobs = Arc::clone(&self.store.inner.blobs);
-        self.run(move |connection| {
+        // Probe under Immediate, put turn aggregate outside the lock, then CAS-commit.
+        let probed = self.run({
+            let principal = principal.clone();
+            let workspace = workspace.clone();
+            let conversation = conversation.clone();
+            let id = id.clone();
+            let command = command.clone();
+            let event = event.clone();
+            let runtime_fence = runtime_fence.clone();
+            move |connection| {
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
@@ -2054,7 +2480,7 @@ impl ConversationTurnStore for SqliteConversationStore {
                 params![workspace, principal], |row| row.get(0),
             ).map_err(map_database_error)?;
             if !allowed { return Err(StoreError::NotFound); }
-            let retry_fence = if matches!(command, TurnCommand::Retry) {
+            let needs_retry_fence = if matches!(command, TurnCommand::Retry) {
                 if let Some(request_id) = event.causation_id.as_deref() {
                     let already_retried: bool = tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM domain_events WHERE workspace_id=?1 AND entity_type='ConversationTurn' AND entity_id=?2 AND causation_id=?3 AND type='conversation.turn.retried.v1')",
@@ -2065,18 +2491,19 @@ impl ConversationTurnStore for SqliteConversationStore {
                         let replay = load_turn(&tx, &workspace, &conversation, &id)?
                             .ok_or_else(|| StoreError::Integrity("Conversation Retry receipt has no current turn".to_owned()))?;
                         tx.commit().map_err(map_database_error)?;
-                        return Ok(replay);
+                        return Ok(Err(replay));
                     }
                 }
-                Some(runtime_fence.as_ref().ok_or_else(|| {
-                    StoreError::Invalid(CONVERSATION_RUNTIME_UNAVAILABLE.to_owned())
-                })?)
+                if runtime_fence.is_none() {
+                    return Err(StoreError::Invalid(CONVERSATION_RUNTIME_UNAVAILABLE.to_owned()));
+                }
+                true
             } else if runtime_fence.is_some() {
                 return Err(StoreError::Invalid(
                     "Runtime execution fence is only valid for Retry".to_owned(),
                 ));
             } else {
-                None
+                false
             };
             let current = load_turn(&tx, &workspace, &conversation, &id)?
                 .ok_or(StoreError::NotFound)?;
@@ -2117,14 +2544,115 @@ impl ConversationTurnStore for SqliteConversationStore {
                     return Err(StoreError::Invalid(CONVERSATION_TURN_IN_PROGRESS.to_owned()));
                 }
             }
+            let _ = needs_retry_fence;
+            tx.commit().map_err(map_database_error)?;
+            Ok(Ok((current, next)))
+        }})?;
+        let (current, next) = match probed {
+            Err(replay) => return Ok(replay),
+            Ok(fields) => fields,
+        };
+        let state_bytes = canonical_json(&next)?;
+        let blob = blobs.put(
+            &workspace,
+            BlobPurpose::AggregateState,
+            &state_bytes,
+            super::STATE_MEDIA_TYPE,
+        )?;
+        if blob.size_bytes != state_bytes.len() as u64
+            || blobs.get(&workspace, BlobPurpose::AggregateState, &blob)? != state_bytes
+        {
+            return Err(StoreError::Integrity(
+                "ConversationTurn aggregate state failed BlobStore verification".to_owned(),
+            ));
+        }
+        let state_ref = AggregateStateRef {
+            blob,
+            entity_revision: next.version,
+            record_schema_version: 1,
+        };
+        self.run(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            let allowed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id=?1 AND owner_principal_id=?2 AND status='ACTIVE')",
+                params![workspace, principal], |row| row.get(0),
+            ).map_err(map_database_error)?;
+            if !allowed { return Err(StoreError::NotFound); }
+            let retry_fence = if matches!(command, TurnCommand::Retry) {
+                if let Some(request_id) = event.causation_id.as_deref() {
+                    let already_retried: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM domain_events WHERE workspace_id=?1 AND entity_type='ConversationTurn' AND entity_id=?2 AND causation_id=?3 AND type='conversation.turn.retried.v1')",
+                        params![workspace, id, request_id],
+                        |row| row.get(0),
+                    ).map_err(map_database_error)?;
+                    if already_retried {
+                        let replay = load_turn(&tx, &workspace, &conversation, &id)?
+                            .ok_or_else(|| StoreError::Integrity("Conversation Retry receipt has no current turn".to_owned()))?;
+                        tx.commit().map_err(map_database_error)?;
+                        return Ok(replay);
+                    }
+                }
+                Some(runtime_fence.as_ref().ok_or_else(|| {
+                    StoreError::Invalid(CONVERSATION_RUNTIME_UNAVAILABLE.to_owned())
+                })?)
+            } else if runtime_fence.is_some() {
+                return Err(StoreError::Invalid(
+                    "Runtime execution fence is only valid for Retry".to_owned(),
+                ));
+            } else {
+                None
+            };
+            let actual = load_turn(&tx, &workspace, &conversation, &id)?
+                .ok_or(StoreError::NotFound)?;
+            if actual.version != expected_version {
+                return Err(StoreError::Conflict { expected: Some(expected_version), actual: Some(actual.version) });
+            }
+            if matches!(command, TurnCommand::Start { .. }) {
+                return Err(StoreError::Invalid(CONVERSATION_SESSION_ADMISSION_UNAVAILABLE.to_owned()));
+            }
+            let recomputed = domain_conversation::transition(&actual, expected_version, command.clone())
+                .map_err(|error| match error {
+                    domain_conversation::TurnTransitionError::StaleVersion => StoreError::Conflict { expected: Some(expected_version), actual: Some(actual.version) },
+                    other => StoreError::Invalid(format!("Conversation turn transition rejected: {other:?}")),
+                })?;
+            if recomputed != next {
+                return Err(StoreError::Integrity(
+                    "ConversationTurn transition aggregate diverged before CAS".to_owned(),
+                ));
+            }
+            validate_turn_transition_event(&event, &actual, &next, &command)?;
+            if event.workspace_id != workspace {
+                return Err(StoreError::Invalid("ConversationTurn event Workspace mismatch".to_owned()));
+            }
+            if matches!(command, TurnCommand::Resume { .. }) {
+                let Some(session_id) = next.agent_session_id.as_deref() else {
+                    return Err(StoreError::Invalid("Conversation session is not ready".to_owned()));
+                };
+                let ready: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE workspace_id=?1 AND conversation_id=?2 AND conversation_turn_id=?3 AND agent_session_id=?4 AND scope_kind='CONVERSATION' AND status='ACTIVE')",
+                    params![workspace, conversation, id, session_id],
+                    |row| row.get(0),
+                ).map_err(map_database_error)?;
+                if !ready {
+                    return Err(StoreError::Invalid("CONVERSATION_SESSION_NOT_READY".to_owned()));
+                }
+            }
+            if matches!(command, TurnCommand::Retry) {
+                let other_in_flight: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id=?1 AND turn_id<>?2 AND status IN ('OPEN','RUNNING','WAITING_USER','WAITING_DEPENDENCY','CANCEL_REQUESTED'))",
+                    params![conversation, id], |row| row.get(0),
+                ).map_err(map_database_error)?;
+                if other_in_flight {
+                    return Err(StoreError::Invalid(CONVERSATION_TURN_IN_PROGRESS.to_owned()));
+                }
+            }
             if let Some(fence) = retry_fence {
                 // Exact replay and all non-mutating transition checks are complete. The
-                // readiness fence is atomic with Retry and precedes blob/database effects.
+                // readiness fence is atomic with Retry and precedes durable effects.
                 require_runtime_execution_ready(&tx, fence)?;
             }
-            let state_bytes = canonical_json(&next)?;
-            let blob = blobs.put(&workspace, BlobPurpose::AggregateState, &state_bytes, super::STATE_MEDIA_TYPE)?;
-            let state_ref = AggregateStateRef { blob, entity_revision: next.version, record_schema_version: 1 };
             let next_version = i64::try_from(next.version).map_err(|_| StoreError::Invalid("ConversationTurn version exhausted".to_owned()))?;
             let updated = tx.execute(
                 "UPDATE conversation_turns SET agent_session_id=?1,status=?2,retry_ordinal=?3,settled_at=?4,version=?5 WHERE turn_id=?6 AND conversation_id=?7 AND version=?8",
@@ -3022,6 +3550,7 @@ impl ConversationHistoryStore for SqliteConversationStore {
     }
 }
 
+#[derive(Clone)]
 enum HistoryMutation {
     Rename { title: String, title_digest: String },
     Archive(bool),
@@ -3106,7 +3635,16 @@ fn history_mutation(
     let workspace_id = workspace_id.to_owned();
     let conversation_id = conversation_id.to_owned();
     let request_id = request.request_id.clone();
-    store.run(move |connection| {
+    // Probe under Immediate, put Conversation aggregate outside the lock, then CAS-commit.
+    let probed = store.run({
+        let principal_id = principal_id.clone();
+        let workspace_id = workspace_id.clone();
+        let conversation_id = conversation_id.clone();
+        let request_id = request_id.clone();
+        let request_digest = request_digest.clone();
+        let event = event.clone();
+        let mutation = mutation.clone();
+        move |connection| {
         let tx = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(map_database_error)?;
@@ -3117,7 +3655,7 @@ fn history_mutation(
             &request_digest,
         )? {
             tx.commit().map_err(map_database_error)?;
-            return Ok(replay);
+            return Ok(Err(replay));
         }
         let workspace_status: Option<String> = tx
             .query_row(
@@ -3213,6 +3751,108 @@ fn history_mutation(
             created_at,
         };
         validate_conversation_record(&conversation)?;
+        tx.commit().map_err(map_database_error)?;
+        Ok(Ok((conversation, event_draft)))
+    }})?;
+    let (conversation, event_draft) = match probed {
+        Err(replay) => return Ok(replay),
+        Ok(fields) => fields,
+    };
+    let state_bytes = canonical_json(&conversation)?;
+    let state_blob = blobs.put(
+        &workspace_id,
+        BlobPurpose::AggregateState,
+        &state_bytes,
+        super::STATE_MEDIA_TYPE,
+    )?;
+    if state_blob.size_bytes != state_bytes.len() as u64
+        || blobs.get(&workspace_id, BlobPurpose::AggregateState, &state_blob)? != state_bytes
+    {
+        return Err(StoreError::Integrity(
+            "Conversation aggregate state failed BlobStore verification".to_owned(),
+        ));
+    }
+    let state_ref = AggregateStateRef {
+        blob: state_blob,
+        entity_revision: next_version,
+        record_schema_version: 1,
+    };
+    store.run(move |connection| {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_database_error)?;
+        if let Some(replay) = verify_request_receipt::<CommittedConversation>(
+            &tx,
+            &principal_id,
+            &request_id,
+            &request_digest,
+        )? {
+            tx.commit().map_err(map_database_error)?;
+            return Ok(replay);
+        }
+        let workspace_status: Option<String> = tx
+            .query_row(
+                "SELECT status FROM workspaces WHERE workspace_id=?1 AND owner_principal_id=?2",
+                params![workspace_id, principal_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(map_database_error)?;
+        match workspace_status.as_deref() {
+            None => return Err(StoreError::NotFound),
+            Some("ACTIVE") => {}
+            Some(_) => return Err(StoreError::Invalid("WORKSPACE_ARCHIVED".to_owned())),
+        }
+        let current: Option<(Option<String>, i64)> = tx
+            .query_row(
+                "SELECT title,version FROM conversations WHERE workspace_id=?1 AND conversation_id=?2",
+                params![workspace_id, conversation_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(map_database_error)?;
+        let Some((_title, actual_version)) = current else {
+            return Err(StoreError::NotFound);
+        };
+        let actual_version = u64::try_from(actual_version)
+            .map_err(|_| StoreError::Integrity("Conversation version is invalid".to_owned()))?;
+        if actual_version != expected_version {
+            return Err(StoreError::Conflict {
+                expected: Some(expected_version),
+                actual: Some(actual_version),
+            });
+        }
+        let status = read_conversation_status(&tx, &conversation_id)?;
+        match &mutation {
+            HistoryMutation::Rename { .. } => {
+                require_conversation_active(&tx, &conversation_id)?;
+            }
+            HistoryMutation::Archive(true) => {
+                require_conversation_active(&tx, &conversation_id)?;
+                let in_flight: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id=?1 AND status IN ('OPEN','RUNNING','WAITING_USER','WAITING_DEPENDENCY','CANCEL_REQUESTED'))",
+                        params![conversation_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_database_error)?;
+                if in_flight {
+                    return Err(StoreError::Invalid(CONVERSATION_NOT_QUIESCENT.to_owned()));
+                }
+            }
+            HistoryMutation::Archive(false) => {
+                match status {
+                    ConversationStatus::Archived => {}
+                    ConversationStatus::Active => {
+                        return Err(StoreError::Conflict {
+                            expected: Some(expected_version),
+                            actual: Some(actual_version),
+                        });
+                    }
+                    _ => return Err(StoreError::Invalid(CONVERSATION_DELETED.to_owned())),
+                }
+            }
+        }
         let changed = tx
             .execute(
                 "UPDATE conversations SET title=?1,version=?2 WHERE workspace_id=?3 AND conversation_id=?4 AND version=?5",
@@ -3240,25 +3880,6 @@ fn history_mutation(
             }
             .map_err(map_database_error)?;
         }
-        let state_bytes = canonical_json(&conversation)?;
-        let state_blob = blobs.put(
-            &workspace_id,
-            BlobPurpose::AggregateState,
-            &state_bytes,
-            super::STATE_MEDIA_TYPE,
-        )?;
-        if state_blob.size_bytes != state_bytes.len() as u64
-            || blobs.get(&workspace_id, BlobPurpose::AggregateState, &state_blob)? != state_bytes
-        {
-            return Err(StoreError::Integrity(
-                "Conversation aggregate state failed BlobStore verification".to_owned(),
-            ));
-        }
-        let state_ref = AggregateStateRef {
-            blob: state_blob,
-            entity_revision: next_version,
-            record_schema_version: 1,
-        };
         let event = insert_domain_event(&tx, &event_draft, &state_ref)?;
         let accepted = CommittedConversation { conversation, event };
         let response_json = String::from_utf8(canonical_json(&accepted)?)

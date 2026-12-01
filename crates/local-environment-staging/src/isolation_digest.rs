@@ -73,37 +73,43 @@ pub fn digest_of_canonical_json(value: &Value) -> String {
     format!("sha256:{}", hex::encode(hasher.finalize()))
 }
 
+fn hash_len_prefixed(hasher: &mut Sha256, tag: &[u8], bytes: &[u8]) {
+    hasher.update(tag);
+    hasher.update(&(bytes.len() as u64).to_be_bytes());
+    hasher.update(bytes);
+}
+
 fn hash_canonical(value: &Value, hasher: &mut Sha256) {
     match value {
         Value::Null => hasher.update(b"null"),
         Value::Bool(true) => hasher.update(b"true"),
         Value::Bool(false) => hasher.update(b"false"),
         Value::Number(number) => {
-            hasher.update(b"n");
-            hasher.update(number.to_string().as_bytes());
+            let rendered = number.to_string();
+            hash_len_prefixed(hasher, b"n", rendered.as_bytes());
         }
         Value::String(text) => {
-            hasher.update(b"s");
-            hasher.update(text.as_bytes());
+            // Length-prefix so string bytes cannot collide with separators
+            // (e.g. ["a,sb"] vs ["a","b"]).
+            hash_len_prefixed(hasher, b"s", text.as_bytes());
         }
         Value::Array(items) => {
             hasher.update(b"[");
+            hasher.update(&(items.len() as u64).to_be_bytes());
             for item in items {
                 hash_canonical(item, hasher);
-                hasher.update(b",");
             }
             hasher.update(b"]");
         }
         Value::Object(entries) => {
             hasher.update(b"{");
+            hasher.update(&(entries.len() as u64).to_be_bytes());
             let mut keys = entries.keys().collect::<Vec<_>>();
             keys.sort();
             for key in keys {
-                hasher.update(b"k");
-                hasher.update(key.as_bytes());
+                hash_len_prefixed(hasher, b"k", key.as_bytes());
                 hasher.update(b"v");
                 hash_canonical(&entries[key], hasher);
-                hasher.update(b",");
             }
             hasher.update(b"}");
         }

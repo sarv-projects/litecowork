@@ -320,11 +320,91 @@ impl SqliteSkillStore {
         let context = self.context.clone();
         let store = self.store.clone();
         self.run(move |connection| {
+            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
+            // Probe under Immediate, put aggregate state outside the lock, then CAS-commit.
+            let (skill, prior_version) = {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(map_database_error)?;
+                authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
+                if let Some(replay) = find_receipt::<CommittedSkill>(
+                    &tx,
+                    &request.principal_id,
+                    &request.request_id,
+                    &request_digest,
+                )? {
+                    tx.commit().map_err(map_database_error)?;
+                    return Ok(replay);
+                }
+                let current = load_aggregate::<SkillRecord>(
+                    &tx,
+                    &store,
+                    &request.workspace_id,
+                    SKILL_ENTITY,
+                    &request.skill.skill_id,
+                )?;
+                let next_version = match (&current, request.expected_version) {
+                    (None, None) => 1,
+                    (None, Some(_)) => {
+                        return Err(StoreError::Conflict {
+                            expected: None,
+                            actual: None,
+                        });
+                    }
+                    (Some(existing), Some(expected)) if existing.version == expected => {
+                        existing.version + 1
+                    }
+                    (Some(existing), _) => {
+                        return Err(StoreError::Conflict {
+                            expected: request.expected_version,
+                            actual: Some(existing.version),
+                        });
+                    }
+                };
+                let mut skill = request.skill.clone();
+                skill.workspace_id = request.workspace_id.clone();
+                skill.version = next_version;
+                skill.validate().map_err(|error| {
+                    StoreError::Invalid(format!(
+                        "Skill record is invalid: {}",
+                        error.reason_code()
+                    ))
+                })?;
+                // One capability identity may name exactly one Skill in a Workspace.
+                // A second Skill that claims the same identity is a duplicate, not a
+                // revision, and is rejected before anything is persisted.
+                let identity_taken: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM domain_events WHERE workspace_id=?1 AND entity_type='skill' AND json_extract(payload_json,'$.capability_id')=?2 AND entity_id<>?3)",
+                        params![
+                            request.workspace_id,
+                            skill.capability_ref.capability_id,
+                            skill.skill_id
+                        ],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_database_error)?;
+                if identity_taken {
+                    return Err(StoreError::Conflict {
+                        expected: None,
+                        actual: None,
+                    });
+                }
+                let prior_version = current.as_ref().map(|existing| existing.version);
+                tx.commit().map_err(map_database_error)?;
+                (skill, prior_version)
+            };
+            let state_ref = put_skill_aggregate_state(
+                &store,
+                &request.workspace_id,
+                skill.version,
+                &skill,
+                SKILL_MEDIA_TYPE,
+            )?;
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
             authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
-            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
             if let Some(replay) = find_receipt::<CommittedSkill>(
                 &tx,
                 &request.principal_id,
@@ -334,45 +414,13 @@ impl SqliteSkillStore {
                 tx.commit().map_err(map_database_error)?;
                 return Ok(replay);
             }
-            let current = load_aggregate::<SkillRecord>(
+            require_aggregate_revision(
                 &tx,
-                &store,
                 &request.workspace_id,
                 SKILL_ENTITY,
-                &request.skill.skill_id,
+                &skill.skill_id,
+                prior_version,
             )?;
-            let next_version = match (&current, request.expected_version) {
-                (None, None) => 1,
-                (None, Some(_)) => {
-                    return Err(StoreError::Conflict {
-                        expected: None,
-                        actual: None,
-                    });
-                }
-                (Some(existing), Some(expected)) if existing.version == expected => {
-                    existing.version + 1
-                }
-                (Some(existing), _) => {
-                    return Err(StoreError::Conflict {
-                        expected: request.expected_version,
-                        actual: Some(existing.version),
-                    });
-                }
-            };
-            let mut skill = request.skill.clone();
-            skill.workspace_id = request.workspace_id.clone();
-            skill.version = next_version;
-            skill
-                .validate()
-                .map_err(|error| {
-                    StoreError::Invalid(format!(
-                        "Skill record is invalid: {}",
-                        error.reason_code()
-                    ))
-                })?;
-            // One capability identity may name exactly one Skill in a Workspace.
-            // A second Skill that claims the same identity is a duplicate, not a
-            // revision, and is rejected before anything is persisted.
             let identity_taken: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM domain_events WHERE workspace_id=?1 AND entity_type='skill' AND json_extract(payload_json,'$.capability_id')=?2 AND entity_id<>?3)",
@@ -390,15 +438,12 @@ impl SqliteSkillStore {
                     actual: None,
                 });
             }
-            let state_ref = write_state(
-                &store,
+            insert_skill_aggregate_snapshot(
                 &tx,
                 &request.workspace_id,
                 SKILL_ENTITY,
                 &skill.skill_id,
-                next_version,
-                &skill,
-                SKILL_MEDIA_TYPE,
+                &state_ref,
                 &context.recorded_at,
             )?;
             let event_draft = event_draft(
@@ -406,7 +451,7 @@ impl SqliteSkillStore {
                 &request.workspace_id,
                 SKILL_ENTITY,
                 &skill.skill_id,
-                next_version,
+                skill.version,
                 "skill.revised.v1",
                 json!({
                     "skill_id": skill.skill_id,
@@ -416,7 +461,7 @@ impl SqliteSkillStore {
                     "capability_id": skill.capability_ref.capability_id,
                     "manifest_digest": skill.current_revision_record().map(|revision| revision.manifest_digest.clone()),
                     "current_revision": skill.current_revision,
-                    "aggregate_version": next_version,
+                    "aggregate_version": skill.version,
                 }),
             )?;
             let event = insert_domain_event(&tx, &event_draft, &state_ref)?;
@@ -427,7 +472,7 @@ impl SqliteSkillStore {
                 "SKILL_REVISION_COMMITTED",
                 &json!({"skill_id": skill.skill_id}),
                 &context,
-                &json!({"skill_id": skill.skill_id, "version": next_version}),
+                &json!({"skill_id": skill.skill_id, "version": skill.version}),
             )?;
             let committed = CommittedSkill {
                 skill,
@@ -550,11 +595,59 @@ impl SqliteSkillStore {
         let context = self.context.clone();
         let store = self.store.clone();
         self.run(move |connection| {
+            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
+            // Probe under Immediate, put aggregate state outside the lock, then CAS-commit.
+            let proposal = {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(map_database_error)?;
+                authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
+                if let Some(replay) = find_receipt::<CommittedSkillProposal>(
+                    &tx,
+                    &request.principal_id,
+                    &request.request_id,
+                    &request_digest,
+                )? {
+                    tx.commit().map_err(map_database_error)?;
+                    return Ok(replay);
+                }
+                if current_aggregate_revision(
+                    &tx,
+                    &request.workspace_id,
+                    SKILL_PROPOSAL_ENTITY,
+                    &request.proposal.proposal_id,
+                )?
+                .is_some()
+                {
+                    return Err(StoreError::Conflict {
+                        expected: None,
+                        actual: None,
+                    });
+                }
+                let mut proposal = request.proposal.clone();
+                proposal.workspace_id = request.workspace_id.clone();
+                proposal.version = 1;
+                proposal.validate().map_err(|error| {
+                    StoreError::Invalid(format!(
+                        "SkillProposal record is invalid: {}",
+                        error.reason_code()
+                    ))
+                })?;
+                verify_proposal_references(&tx, &request.workspace_id, &proposal)?;
+                tx.commit().map_err(map_database_error)?;
+                proposal
+            };
+            let state_ref = put_skill_aggregate_state(
+                &store,
+                &request.workspace_id,
+                1,
+                &proposal,
+                SKILL_PROPOSAL_MEDIA_TYPE,
+            )?;
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
             authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
-            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
             if let Some(replay) = find_receipt::<CommittedSkillProposal>(
                 &tx,
                 &request.principal_id,
@@ -564,39 +657,20 @@ impl SqliteSkillStore {
                 tx.commit().map_err(map_database_error)?;
                 return Ok(replay);
             }
-            if load_aggregate::<SkillProposalRecord>(
-                &tx,
-                &store,
-                &request.workspace_id,
-                SKILL_PROPOSAL_ENTITY,
-                &request.proposal.proposal_id,
-            )?
-            .is_some()
-            {
-                return Err(StoreError::Conflict {
-                    expected: None,
-                    actual: None,
-                });
-            }
-            let mut proposal = request.proposal.clone();
-            proposal.workspace_id = request.workspace_id.clone();
-            proposal.version = 1;
-            proposal.validate().map_err(|error| {
-                StoreError::Invalid(format!(
-                    "SkillProposal record is invalid: {}",
-                    error.reason_code()
-                ))
-            })?;
-            verify_proposal_references(&tx, &request.workspace_id, &proposal)?;
-            let state_ref = write_state(
-                &store,
+            require_aggregate_revision(
                 &tx,
                 &request.workspace_id,
                 SKILL_PROPOSAL_ENTITY,
                 &proposal.proposal_id,
-                1,
-                &proposal,
-                SKILL_PROPOSAL_MEDIA_TYPE,
+                None,
+            )?;
+            verify_proposal_references(&tx, &request.workspace_id, &proposal)?;
+            insert_skill_aggregate_snapshot(
+                &tx,
+                &request.workspace_id,
+                SKILL_PROPOSAL_ENTITY,
+                &proposal.proposal_id,
+                &state_ref,
                 &context.recorded_at,
             )?;
             let event = insert_domain_event(
@@ -733,11 +807,66 @@ impl SqliteSkillStore {
         let context = self.context.clone();
         let store = self.store.clone();
         self.run(move |connection| {
+            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
+            // Probe under Immediate, put aggregate state outside the lock, then CAS-commit.
+            let (proposal, outcome) = {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(map_database_error)?;
+                authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
+                if let Some(replay) = find_receipt::<CommittedSkillProposal>(
+                    &tx,
+                    &request.principal_id,
+                    &request.request_id,
+                    &request_digest,
+                )? {
+                    tx.commit().map_err(map_database_error)?;
+                    return Ok(replay);
+                }
+                let current = load_aggregate::<SkillProposalRecord>(
+                    &tx,
+                    &store,
+                    &request.workspace_id,
+                    SKILL_PROPOSAL_ENTITY,
+                    &request.proposal_id,
+                )?
+                .ok_or(StoreError::NotFound)?;
+                if current.version != request.expected_version {
+                    return Err(StoreError::Conflict {
+                        expected: Some(request.expected_version),
+                        actual: Some(current.version),
+                    });
+                }
+                let outcome = evaluate_skill_proposal_review(
+                    &current,
+                    &request.principal_id,
+                    &request.reviewer,
+                    request.decision,
+                    &context.recorded_at,
+                )
+                .map_err(skill_guard_error)?;
+                let mut proposal = current.clone();
+                proposal.status = outcome.status;
+                proposal.approved_by = match request.decision {
+                    SkillProposalDecision::Approve => Some(request.principal_id.clone()),
+                    SkillProposalDecision::Reject => None,
+                };
+                proposal.updated_at = context.recorded_at.clone();
+                proposal.version = current.version + 1;
+                tx.commit().map_err(map_database_error)?;
+                (proposal, outcome)
+            };
+            let state_ref = put_skill_aggregate_state(
+                &store,
+                &request.workspace_id,
+                proposal.version,
+                &proposal,
+                SKILL_PROPOSAL_MEDIA_TYPE,
+            )?;
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
             authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
-            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
             if let Some(replay) = find_receipt::<CommittedSkillProposal>(
                 &tx,
                 &request.principal_id,
@@ -747,45 +876,19 @@ impl SqliteSkillStore {
                 tx.commit().map_err(map_database_error)?;
                 return Ok(replay);
             }
-            let current = load_aggregate::<SkillProposalRecord>(
-                &tx,
-                &store,
-                &request.workspace_id,
-                SKILL_PROPOSAL_ENTITY,
-                &request.proposal_id,
-            )?
-            .ok_or(StoreError::NotFound)?;
-            if current.version != request.expected_version {
-                return Err(StoreError::Conflict {
-                    expected: Some(request.expected_version),
-                    actual: Some(current.version),
-                });
-            }
-            let outcome = evaluate_skill_proposal_review(
-                &current,
-                &request.principal_id,
-                &request.reviewer,
-                request.decision,
-                &context.recorded_at,
-            )
-            .map_err(skill_guard_error)?;
-            let mut proposal = current.clone();
-            proposal.status = outcome.status;
-            proposal.approved_by = match request.decision {
-                SkillProposalDecision::Approve => Some(request.principal_id.clone()),
-                SkillProposalDecision::Reject => None,
-            };
-            proposal.updated_at = context.recorded_at.clone();
-            proposal.version = current.version + 1;
-            let state_ref = write_state(
-                &store,
+            require_aggregate_revision(
                 &tx,
                 &request.workspace_id,
                 SKILL_PROPOSAL_ENTITY,
                 &proposal.proposal_id,
-                proposal.version,
-                &proposal,
-                SKILL_PROPOSAL_MEDIA_TYPE,
+                Some(request.expected_version),
+            )?;
+            insert_skill_aggregate_snapshot(
+                &tx,
+                &request.workspace_id,
+                SKILL_PROPOSAL_ENTITY,
+                &proposal.proposal_id,
+                &state_ref,
                 &context.recorded_at,
             )?;
             let event = insert_domain_event(
@@ -850,11 +953,53 @@ impl SqliteSkillStore {
         let context = self.context.clone();
         let store = self.store.clone();
         self.run(move |connection| {
+            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
+            // Probe under Immediate, put aggregate state outside the lock, then CAS-commit.
+            let session = {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(map_database_error)?;
+                authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
+                if let Some(replay) = find_receipt::<CommittedDemonstrationSession>(
+                    &tx,
+                    &request.principal_id,
+                    &request.request_id,
+                    &request_digest,
+                )? {
+                    tx.commit().map_err(map_database_error)?;
+                    return Ok(replay);
+                }
+                if current_aggregate_revision(
+                    &tx,
+                    &request.workspace_id,
+                    DEMONSTRATION_ENTITY,
+                    &request.session.session_id,
+                )?
+                .is_some()
+                {
+                    return Err(StoreError::Conflict {
+                        expected: None,
+                        actual: None,
+                    });
+                }
+                let mut session = request.session.clone();
+                session.workspace_id = request.workspace_id.clone();
+                session.version = 1;
+                session.validate().map_err(skill_guard_error)?;
+                tx.commit().map_err(map_database_error)?;
+                session
+            };
+            let state_ref = put_skill_aggregate_state(
+                &store,
+                &request.workspace_id,
+                1,
+                &session,
+                DEMONSTRATION_MEDIA_TYPE,
+            )?;
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
             authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
-            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
             if let Some(replay) = find_receipt::<CommittedDemonstrationSession>(
                 &tx,
                 &request.principal_id,
@@ -864,19 +1009,19 @@ impl SqliteSkillStore {
                 tx.commit().map_err(map_database_error)?;
                 return Ok(replay);
             }
-            let mut session = request.session.clone();
-            session.workspace_id = request.workspace_id.clone();
-            session.version = 1;
-            session.validate().map_err(skill_guard_error)?;
-            let state_ref = write_state(
-                &store,
+            require_aggregate_revision(
                 &tx,
                 &request.workspace_id,
                 DEMONSTRATION_ENTITY,
                 &session.session_id,
-                1,
-                &session,
-                DEMONSTRATION_MEDIA_TYPE,
+                None,
+            )?;
+            insert_skill_aggregate_snapshot(
+                &tx,
+                &request.workspace_id,
+                DEMONSTRATION_ENTITY,
+                &session.session_id,
+                &state_ref,
                 &context.recorded_at,
             )?;
             let event = insert_domain_event(
@@ -996,11 +1141,80 @@ impl SqliteSkillStore {
         let context = self.context.clone();
         let store = self.store.clone();
         self.run(move |connection| {
+            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
+            // Probe under Immediate, put aggregate state outside the lock, then CAS-commit.
+            let session = {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(map_database_error)?;
+                authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
+                if let Some(replay) = find_receipt::<CommittedDemonstrationSession>(
+                    &tx,
+                    &request.principal_id,
+                    &request.request_id,
+                    &request_digest,
+                )? {
+                    tx.commit().map_err(map_database_error)?;
+                    return Ok(replay);
+                }
+                let current = load_aggregate::<DemonstrationSessionRecord>(
+                    &tx,
+                    &store,
+                    &request.workspace_id,
+                    DEMONSTRATION_ENTITY,
+                    &request.session_id,
+                )?
+                .ok_or(StoreError::NotFound)?;
+                if current.version != request.expected_version {
+                    return Err(StoreError::Conflict {
+                        expected: Some(request.expected_version),
+                        actual: Some(current.version),
+                    });
+                }
+                let mut session = current.clone();
+                match request.transition {
+                    DemonstrationTransition::Pause => {
+                        if session.status != DemonstrationStatus::Capturing {
+                            return Err(StoreError::Invalid(
+                                "Only a capturing demonstration can be paused".to_owned(),
+                            ));
+                        }
+                        session.status = DemonstrationStatus::Paused;
+                    }
+                    DemonstrationTransition::Resume => {
+                        if session.status != DemonstrationStatus::Paused {
+                            return Err(StoreError::Invalid(
+                                "Only a paused demonstration can be resumed".to_owned(),
+                            ));
+                        }
+                        session.status = DemonstrationStatus::Capturing;
+                    }
+                    DemonstrationTransition::Abort => {
+                        if session.status.is_terminal() {
+                            return Err(StoreError::Invalid(
+                                "A finished demonstration cannot be aborted".to_owned(),
+                            ));
+                        }
+                        session.status = DemonstrationStatus::Aborted;
+                        session.completed_at = Some(context.recorded_at.clone());
+                    }
+                }
+                session.updated_at = context.recorded_at.clone();
+                session.version = current.version + 1;
+                tx.commit().map_err(map_database_error)?;
+                session
+            };
+            let state_ref = put_skill_aggregate_state(
+                &store,
+                &request.workspace_id,
+                session.version,
+                &session,
+                DEMONSTRATION_MEDIA_TYPE,
+            )?;
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
             authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
-            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
             if let Some(replay) = find_receipt::<CommittedDemonstrationSession>(
                 &tx,
                 &request.principal_id,
@@ -1010,59 +1224,19 @@ impl SqliteSkillStore {
                 tx.commit().map_err(map_database_error)?;
                 return Ok(replay);
             }
-            let current = load_aggregate::<DemonstrationSessionRecord>(
-                &tx,
-                &store,
-                &request.workspace_id,
-                DEMONSTRATION_ENTITY,
-                &request.session_id,
-            )?
-            .ok_or(StoreError::NotFound)?;
-            if current.version != request.expected_version {
-                return Err(StoreError::Conflict {
-                    expected: Some(request.expected_version),
-                    actual: Some(current.version),
-                });
-            }
-            let mut session = current.clone();
-            match request.transition {
-                DemonstrationTransition::Pause => {
-                    if session.status != DemonstrationStatus::Capturing {
-                        return Err(StoreError::Invalid(
-                            "Only a capturing demonstration can be paused".to_owned(),
-                        ));
-                    }
-                    session.status = DemonstrationStatus::Paused;
-                }
-                DemonstrationTransition::Resume => {
-                    if session.status != DemonstrationStatus::Paused {
-                        return Err(StoreError::Invalid(
-                            "Only a paused demonstration can be resumed".to_owned(),
-                        ));
-                    }
-                    session.status = DemonstrationStatus::Capturing;
-                }
-                DemonstrationTransition::Abort => {
-                    if session.status.is_terminal() {
-                        return Err(StoreError::Invalid(
-                            "A finished demonstration cannot be aborted".to_owned(),
-                        ));
-                    }
-                    session.status = DemonstrationStatus::Aborted;
-                    session.completed_at = Some(context.recorded_at.clone());
-                }
-            }
-            session.updated_at = context.recorded_at.clone();
-            session.version = current.version + 1;
-            let state_ref = write_state(
-                &store,
+            require_aggregate_revision(
                 &tx,
                 &request.workspace_id,
                 DEMONSTRATION_ENTITY,
                 &session.session_id,
-                session.version,
-                &session,
-                DEMONSTRATION_MEDIA_TYPE,
+                Some(request.expected_version),
+            )?;
+            insert_skill_aggregate_snapshot(
+                &tx,
+                &request.workspace_id,
+                DEMONSTRATION_ENTITY,
+                &session.session_id,
+                &state_ref,
                 &context.recorded_at,
             )?;
             let event = insert_domain_event(
@@ -1121,9 +1295,9 @@ impl SqliteSkillStore {
     /// Append one observed action to a capture session.
     ///
     /// The session's consent, Environment, status, and caps are all re-checked
-    /// inside the same transaction. A sensitive region under the
-    /// `PAUSE_ON_DETECTION` policy pauses the session durably in that same
-    /// transaction, so a later observation cannot slip past the pause.
+    /// under Immediate before any durable mutation. A sensitive region under the
+    /// `PAUSE_ON_DETECTION` policy pauses the session durably after the blob put,
+    /// so a later observation cannot slip past the pause.
     pub fn append_demonstration_action(
         &self,
         request: DemonstrationAppendRequest,
@@ -1131,185 +1305,238 @@ impl SqliteSkillStore {
         let context = self.context.clone();
         let store = self.store.clone();
         self.run(move |connection| {
-            let tx = connection
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(map_database_error)?;
-            let current = load_aggregate::<DemonstrationSessionRecord>(
-                &tx,
-                &store,
-                &request.workspace_id,
-                DEMONSTRATION_ENTITY,
-                &request.session_id,
-            )?
-            .ok_or(StoreError::NotFound)?;
-            let elapsed_ms = elapsed_millis(&current.started_at, &request.now);
-            let decision = storage_core::evaluate_capture_append(
-                &current.capture_policy,
-                current.status,
-                &request.environment_id,
-                &current.environment_id,
-                current.captured_action_count,
-                current.captured_trace_bytes,
-                elapsed_ms,
-                &request.action,
-            );
-            let outcome = match decision {
-                storage_core::CaptureDecision::Recorded {
-                    action_count,
-                    trace_bytes,
-                } => {
-                    let mut session = current.clone();
-                    session.actions.push(request.action.clone());
-                    session.captured_action_count = action_count;
-                    session.captured_trace_bytes = trace_bytes;
-                    session.updated_at = context.recorded_at.clone();
-                    session.version = current.version + 1;
-                    let state_ref = write_state(
-                        &store,
-                        &tx,
-                        &request.workspace_id,
-                        DEMONSTRATION_ENTITY,
-                        &session.session_id,
-                        session.version,
-                        &session,
-                        DEMONSTRATION_MEDIA_TYPE,
-                        &context.recorded_at,
-                    )?;
-                    let _event = insert_domain_event(
-                        &tx,
-                        &event_draft(
-                            &context,
-                            &request.workspace_id,
-                            DEMONSTRATION_ENTITY,
-                            &session.session_id,
-                            session.version,
-                            "demonstration.action.captured.v1",
-                            json!({
-                                "demonstration_session_id": session.session_id,
-                                "workspace_id": request.workspace_id,
-                                "sequence": request.action.sequence,
-                                "kind": request.action.kind,
-                                "captured_action_count": session.captured_action_count,
-                                "captured_trace_bytes": session.captured_trace_bytes,
-                                "aggregate_version": session.version,
-                            }),
-                        )?,
-                        &state_ref,
-                    )?;
-                    tx.commit().map_err(map_database_error)?;
-                    DemonstrationAppendOutcome::Recorded { session }
-                }
-                storage_core::CaptureDecision::RecordedWithSensitiveFieldsOmitted {
-                    action_count,
-                    trace_bytes,
-                } => {
-                    // The semantic step is kept; the observed value and the
-                    // pointer hint never reach durable state.
-                    let mut session = current.clone();
-                    session
-                        .actions
-                        .push(request.action.without_sensitive_fields());
-                    session.captured_action_count = action_count;
-                    session.captured_trace_bytes = trace_bytes;
-                    session.updated_at = context.recorded_at.clone();
-                    session.version = current.version + 1;
-                    let state_ref = write_state(
-                        &store,
-                        &tx,
-                        &request.workspace_id,
-                        DEMONSTRATION_ENTITY,
-                        &session.session_id,
-                        session.version,
-                        &session,
-                        DEMONSTRATION_MEDIA_TYPE,
-                        &context.recorded_at,
-                    )?;
-                    let _event = insert_domain_event(
-                        &tx,
-                        &event_draft(
-                            &context,
-                            &request.workspace_id,
-                            DEMONSTRATION_ENTITY,
-                            &session.session_id,
-                            session.version,
-                            "demonstration.action.captured.v1",
-                            json!({
-                                "demonstration_session_id": session.session_id,
-                                "workspace_id": request.workspace_id,
-                                "sequence": request.action.sequence,
-                                "kind": request.action.kind,
-                                "sensitive_fields_omitted": true,
-                                "captured_action_count": session.captured_action_count,
-                                "captured_trace_bytes": session.captured_trace_bytes,
-                                "aggregate_version": session.version,
-                            }),
-                        )?,
-                        &state_ref,
-                    )?;
-                    tx.commit().map_err(map_database_error)?;
-                    DemonstrationAppendOutcome::Recorded { session }
-                }
-                storage_core::CaptureDecision::Refused { reason } => {
-                    if reason == storage_core::CaptureRefusal::SensitiveRegionPaused {
-                        // The capture stops here and stays stopped until an
-                        // explicit owner resume.
+            enum AppendPlan {
+                Record {
+                    session: DemonstrationSessionRecord,
+                    prior_version: u64,
+                    sensitive_fields_omitted: bool,
+                    sequence: u32,
+                    kind: String,
+                },
+                PauseOnSensitive {
+                    session: DemonstrationSessionRecord,
+                    prior_version: u64,
+                    reason: String,
+                },
+            }
+            // Probe under Immediate; BlobStore put stays outside the lock.
+            let plan = {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(map_database_error)?;
+                let current = load_aggregate::<DemonstrationSessionRecord>(
+                    &tx,
+                    &store,
+                    &request.workspace_id,
+                    DEMONSTRATION_ENTITY,
+                    &request.session_id,
+                )?
+                .ok_or(StoreError::NotFound)?;
+                let elapsed_ms = elapsed_millis(&current.started_at, &request.now);
+                let decision = storage_core::evaluate_capture_append(
+                    &current.capture_policy,
+                    current.status,
+                    &request.environment_id,
+                    &current.environment_id,
+                    current.captured_action_count,
+                    current.captured_trace_bytes,
+                    elapsed_ms,
+                    &request.action,
+                );
+                let plan = match decision {
+                    storage_core::CaptureDecision::Recorded {
+                        action_count,
+                        trace_bytes,
+                    } => {
                         let mut session = current.clone();
-                        session.status = DemonstrationStatus::Paused;
+                        session.actions.push(request.action.clone());
+                        session.captured_action_count = action_count;
+                        session.captured_trace_bytes = trace_bytes;
                         session.updated_at = context.recorded_at.clone();
                         session.version = current.version + 1;
-                        let state_ref = write_state(
-                            &store,
-                            &tx,
+                        AppendPlan::Record {
+                            prior_version: current.version,
+                            sequence: request.action.sequence,
+                            kind: request.action.kind.clone(),
+                            session,
+                            sensitive_fields_omitted: false,
+                        }
+                    }
+                    storage_core::CaptureDecision::RecordedWithSensitiveFieldsOmitted {
+                        action_count,
+                        trace_bytes,
+                    } => {
+                        // The semantic step is kept; the observed value and the
+                        // pointer hint never reach durable state.
+                        let mut session = current.clone();
+                        session
+                            .actions
+                            .push(request.action.without_sensitive_fields());
+                        session.captured_action_count = action_count;
+                        session.captured_trace_bytes = trace_bytes;
+                        session.updated_at = context.recorded_at.clone();
+                        session.version = current.version + 1;
+                        AppendPlan::Record {
+                            prior_version: current.version,
+                            sequence: request.action.sequence,
+                            kind: request.action.kind.clone(),
+                            session,
+                            sensitive_fields_omitted: true,
+                        }
+                    }
+                    storage_core::CaptureDecision::Refused { reason } => {
+                        if reason == storage_core::CaptureRefusal::SensitiveRegionPaused {
+                            // The capture stops here and stays stopped until an
+                            // explicit owner resume.
+                            let mut session = current.clone();
+                            session.status = DemonstrationStatus::Paused;
+                            session.updated_at = context.recorded_at.clone();
+                            session.version = current.version + 1;
+                            AppendPlan::PauseOnSensitive {
+                                prior_version: current.version,
+                                session,
+                                reason: format!("{reason:?}"),
+                            }
+                        } else {
+                            tx.commit().map_err(map_database_error)?;
+                            return Ok(DemonstrationAppendOutcome::Refused {
+                                reason: format!("{reason:?}"),
+                            });
+                        }
+                    }
+                };
+                tx.commit().map_err(map_database_error)?;
+                plan
+            };
+            match plan {
+                AppendPlan::Record {
+                    session,
+                    prior_version,
+                    sensitive_fields_omitted,
+                    sequence,
+                    kind,
+                } => {
+                    let state_ref = put_skill_aggregate_state(
+                        &store,
+                        &request.workspace_id,
+                        session.version,
+                        &session,
+                        DEMONSTRATION_MEDIA_TYPE,
+                    )?;
+                    let tx = connection
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(map_database_error)?;
+                    require_aggregate_revision(
+                        &tx,
+                        &request.workspace_id,
+                        DEMONSTRATION_ENTITY,
+                        &session.session_id,
+                        Some(prior_version),
+                    )?;
+                    insert_skill_aggregate_snapshot(
+                        &tx,
+                        &request.workspace_id,
+                        DEMONSTRATION_ENTITY,
+                        &session.session_id,
+                        &state_ref,
+                        &context.recorded_at,
+                    )?;
+                    let mut payload = json!({
+                        "demonstration_session_id": session.session_id,
+                        "workspace_id": request.workspace_id,
+                        "sequence": sequence,
+                        "kind": kind,
+                        "captured_action_count": session.captured_action_count,
+                        "captured_trace_bytes": session.captured_trace_bytes,
+                        "aggregate_version": session.version,
+                    });
+                    if sensitive_fields_omitted {
+                        payload["sensitive_fields_omitted"] = json!(true);
+                    }
+                    let _event = insert_domain_event(
+                        &tx,
+                        &event_draft(
+                            &context,
                             &request.workspace_id,
                             DEMONSTRATION_ENTITY,
                             &session.session_id,
                             session.version,
-                            &session,
-                            DEMONSTRATION_MEDIA_TYPE,
-                            &context.recorded_at,
-                        )?;
-                        let _event = insert_domain_event(
-                            &tx,
-                            &event_draft(
-                                &context,
-                                &request.workspace_id,
-                                DEMONSTRATION_ENTITY,
-                                &session.session_id,
-                                session.version,
-                                "demonstration.transitioned.v1",
-                                json!({
-                                    "demonstration_session_id": session.session_id,
-                                    "workspace_id": request.workspace_id,
-                                    "transition": "PAUSE",
-                                    "reason_code": "SENSITIVE_REGION_DETECTED",
-                                    "status": session.status,
-                                    "captured_action_count": session.captured_action_count,
-                                    "captured_trace_bytes": session.captured_trace_bytes,
-                                    "aggregate_version": session.version,
-                                }),
-                            )?,
-                            &state_ref,
-                        )?;
-                        write_audit(
-                            &tx,
-                            &request.workspace_id,
-                            &context.origin_runtime_id,
-                            "DEMONSTRATION_PAUSED_ON_SENSITIVE_REGION",
-                            &json!({"demonstration_session_id": session.session_id}),
-                            &context,
-                            &json!({
-                                "demonstration_session_id": session.session_id,
-                                "reason_code": "SENSITIVE_REGION_DETECTED",
-                            }),
-                        )?;
-                    }
+                            "demonstration.action.captured.v1",
+                            payload,
+                        )?,
+                        &state_ref,
+                    )?;
                     tx.commit().map_err(map_database_error)?;
-                    DemonstrationAppendOutcome::Refused {
-                        reason: format!("{reason:?}"),
-                    }
+                    Ok(DemonstrationAppendOutcome::Recorded { session })
                 }
-            };
-            Ok(outcome)
+                AppendPlan::PauseOnSensitive {
+                    session,
+                    prior_version,
+                    reason,
+                } => {
+                    let state_ref = put_skill_aggregate_state(
+                        &store,
+                        &request.workspace_id,
+                        session.version,
+                        &session,
+                        DEMONSTRATION_MEDIA_TYPE,
+                    )?;
+                    let tx = connection
+                        .transaction_with_behavior(TransactionBehavior::Immediate)
+                        .map_err(map_database_error)?;
+                    require_aggregate_revision(
+                        &tx,
+                        &request.workspace_id,
+                        DEMONSTRATION_ENTITY,
+                        &session.session_id,
+                        Some(prior_version),
+                    )?;
+                    insert_skill_aggregate_snapshot(
+                        &tx,
+                        &request.workspace_id,
+                        DEMONSTRATION_ENTITY,
+                        &session.session_id,
+                        &state_ref,
+                        &context.recorded_at,
+                    )?;
+                    let _event = insert_domain_event(
+                        &tx,
+                        &event_draft(
+                            &context,
+                            &request.workspace_id,
+                            DEMONSTRATION_ENTITY,
+                            &session.session_id,
+                            session.version,
+                            "demonstration.transitioned.v1",
+                            json!({
+                                "demonstration_session_id": session.session_id,
+                                "workspace_id": request.workspace_id,
+                                "transition": "PAUSE",
+                                "reason_code": "SENSITIVE_REGION_DETECTED",
+                                "status": session.status,
+                                "captured_action_count": session.captured_action_count,
+                                "captured_trace_bytes": session.captured_trace_bytes,
+                                "aggregate_version": session.version,
+                            }),
+                        )?,
+                        &state_ref,
+                    )?;
+                    write_audit(
+                        &tx,
+                        &request.workspace_id,
+                        &context.origin_runtime_id,
+                        "DEMONSTRATION_PAUSED_ON_SENSITIVE_REGION",
+                        &json!({"demonstration_session_id": session.session_id}),
+                        &context,
+                        &json!({
+                            "demonstration_session_id": session.session_id,
+                            "reason_code": "SENSITIVE_REGION_DETECTED",
+                        }),
+                    )?;
+                    tx.commit().map_err(map_database_error)?;
+                    Ok(DemonstrationAppendOutcome::Refused { reason })
+                }
+            }
         })
     }
 
@@ -1329,45 +1556,65 @@ impl SqliteSkillStore {
         let principal = principal_id.to_owned();
         let id = session_id.to_owned();
         self.run(move |connection| {
+            // Probe under Immediate, put aggregate state outside the lock, then CAS-commit.
+            let session = {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(map_database_error)?;
+                authorize_owner(&tx, &workspace, &principal)?;
+                let current = load_aggregate::<DemonstrationSessionRecord>(
+                    &tx,
+                    &store,
+                    &workspace,
+                    DEMONSTRATION_ENTITY,
+                    &id,
+                )?
+                .ok_or(StoreError::NotFound)?;
+                if current.version != expected_version {
+                    return Err(StoreError::Conflict {
+                        expected: Some(expected_version),
+                        actual: Some(current.version),
+                    });
+                }
+                if current.status.is_terminal() {
+                    return Err(StoreError::Invalid(
+                        "A finished demonstration cannot be completed again".to_owned(),
+                    ));
+                }
+                let mut session = current.clone();
+                session.status = DemonstrationStatus::Converted;
+                session.completed_at = Some(context.recorded_at.clone());
+                session.updated_at = context.recorded_at.clone();
+                session.trace_resource_id = trace_resource_id;
+                session.skill_proposal_id = skill_proposal_id;
+                session.version = current.version + 1;
+                tx.commit().map_err(map_database_error)?;
+                session
+            };
+            let state_ref = put_skill_aggregate_state(
+                &store,
+                &workspace,
+                session.version,
+                &session,
+                DEMONSTRATION_MEDIA_TYPE,
+            )?;
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
             authorize_owner(&tx, &workspace, &principal)?;
-            let current = load_aggregate::<DemonstrationSessionRecord>(
-                &tx,
-                &store,
-                &workspace,
-                DEMONSTRATION_ENTITY,
-                &id,
-            )?
-            .ok_or(StoreError::NotFound)?;
-            if current.version != expected_version {
-                return Err(StoreError::Conflict {
-                    expected: Some(expected_version),
-                    actual: Some(current.version),
-                });
-            }
-            if current.status.is_terminal() {
-                return Err(StoreError::Invalid(
-                    "A finished demonstration cannot be completed again".to_owned(),
-                ));
-            }
-            let mut session = current.clone();
-            session.status = DemonstrationStatus::Converted;
-            session.completed_at = Some(context.recorded_at.clone());
-            session.updated_at = context.recorded_at.clone();
-            session.trace_resource_id = trace_resource_id;
-            session.skill_proposal_id = skill_proposal_id;
-            session.version = current.version + 1;
-            let state_ref = write_state(
-                &store,
+            require_aggregate_revision(
                 &tx,
                 &workspace,
                 DEMONSTRATION_ENTITY,
                 &session.session_id,
-                session.version,
-                &session,
-                DEMONSTRATION_MEDIA_TYPE,
+                Some(expected_version),
+            )?;
+            insert_skill_aggregate_snapshot(
+                &tx,
+                &workspace,
+                DEMONSTRATION_ENTITY,
+                &session.session_id,
+                &state_ref,
                 &context.recorded_at,
             )?;
             let event = insert_domain_event(
@@ -1415,9 +1662,10 @@ impl SqliteSkillStore {
     /// Commit one host-issued MCP App frame.
     ///
     /// The frame descriptor and its host-issued nonce are written in the same
-    /// transaction as the canonical event and the replay receipt. The nonce is
-    /// never written into the event payload: a frame's nonce is host-local
-    /// session material, not a replicated fact.
+    /// Immediate write transaction as the canonical event and the replay receipt,
+    /// after the aggregate blob is put outside that lock. The nonce is never
+    /// written into the event payload: a frame's nonce is host-local session
+    /// material, not a replicated fact.
     pub fn put_app_frame(
         &self,
         request: AppFrameCreateRequest,
@@ -1425,11 +1673,53 @@ impl SqliteSkillStore {
         let context = self.context.clone();
         let store = self.store.clone();
         self.run(move |connection| {
+            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
+            // Probe under Immediate, put aggregate state outside the lock, then CAS-commit.
+            let frame = {
+                let tx = connection
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(map_database_error)?;
+                authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
+                if let Some(replay) = find_receipt::<CommittedAppFrame>(
+                    &tx,
+                    &request.principal_id,
+                    &request.request_id,
+                    &request_digest,
+                )? {
+                    tx.commit().map_err(map_database_error)?;
+                    return Ok(replay);
+                }
+                if current_aggregate_revision(
+                    &tx,
+                    &request.workspace_id,
+                    APP_FRAME_ENTITY,
+                    &request.frame.frame_id,
+                )?
+                .is_some()
+                {
+                    return Err(StoreError::Conflict {
+                        expected: None,
+                        actual: None,
+                    });
+                }
+                let mut frame = request.frame.clone();
+                frame.workspace_id = request.workspace_id.clone();
+                frame.version = 1;
+                frame.validate().map_err(skill_guard_error)?;
+                tx.commit().map_err(map_database_error)?;
+                frame
+            };
+            let state_ref = put_skill_aggregate_state(
+                &store,
+                &request.workspace_id,
+                1,
+                &frame,
+                APP_FRAME_MEDIA_TYPE,
+            )?;
             let tx = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(map_database_error)?;
             authorize_owner(&tx, &request.workspace_id, &request.principal_id)?;
-            let request_digest = digest(canonical_json(&request.request_payload)?.as_slice());
             if let Some(replay) = find_receipt::<CommittedAppFrame>(
                 &tx,
                 &request.principal_id,
@@ -1439,33 +1729,19 @@ impl SqliteSkillStore {
                 tx.commit().map_err(map_database_error)?;
                 return Ok(replay);
             }
-            if load_aggregate::<McpAppFrameRecord>(
-                &tx,
-                &store,
-                &request.workspace_id,
-                APP_FRAME_ENTITY,
-                &request.frame.frame_id,
-            )?
-            .is_some()
-            {
-                return Err(StoreError::Conflict {
-                    expected: None,
-                    actual: None,
-                });
-            }
-            let mut frame = request.frame.clone();
-            frame.workspace_id = request.workspace_id.clone();
-            frame.version = 1;
-            frame.validate().map_err(skill_guard_error)?;
-            let state_ref = write_state(
-                &store,
+            require_aggregate_revision(
                 &tx,
                 &request.workspace_id,
                 APP_FRAME_ENTITY,
                 &frame.frame_id,
-                1,
-                &frame,
-                APP_FRAME_MEDIA_TYPE,
+                None,
+            )?;
+            insert_skill_aggregate_snapshot(
+                &tx,
+                &request.workspace_id,
+                APP_FRAME_ENTITY,
+                &frame.frame_id,
+                &state_ref,
                 &context.recorded_at,
             )?;
             let event = insert_domain_event(
@@ -1598,16 +1874,12 @@ fn elapsed_millis(started_at: &str, now: &str) -> u64 {
 /// Write the aggregate-state blob and its snapshot row for one aggregate.
 // Row identity, revision, payload and media type are distinct; a refactor would take a write struct.
 #[allow(clippy::too_many_arguments)]
-fn write_state<T: Serialize>(
+fn put_skill_aggregate_state<T: Serialize>(
     store: &SqliteWorkspaceStore,
-    tx: &Transaction<'_>,
     workspace_id: &str,
-    entity_type: &str,
-    entity_id: &str,
     revision: u64,
     value: &T,
     media_type: &str,
-    recorded_at: &str,
 ) -> Result<AggregateStateRef, StoreError> {
     let bytes = canonical_json(value)?;
     let blob = store.inner.blobs.put(
@@ -1626,24 +1898,71 @@ fn write_state<T: Serialize>(
             "Skill aggregate state failed blob verification".to_owned(),
         ));
     }
+    Ok(AggregateStateRef {
+        blob,
+        entity_revision: revision,
+        record_schema_version: 1,
+    })
+}
+
+fn insert_skill_aggregate_snapshot(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    entity_type: &str,
+    entity_id: &str,
+    state_ref: &AggregateStateRef,
+    recorded_at: &str,
+) -> Result<(), StoreError> {
     tx.execute(
         "INSERT INTO aggregate_snapshots(workspace_id,entity_type,entity_id,through_revision,projection_schema_version,state_digest,blob_ref_json,created_at) VALUES (?1,?2,?3,?4,1,?5,?6,?7)",
         params![
             workspace_id,
             entity_type,
             entity_id,
-            to_sql_i64(revision, "Skill aggregate revision")?,
-            blob.digest,
-            encode(&blob)?,
+            to_sql_i64(state_ref.entity_revision, "Skill aggregate revision")?,
+            state_ref.blob.digest,
+            encode(&state_ref.blob)?,
             recorded_at
         ],
     )
     .map_err(map_database_error)?;
-    Ok(AggregateStateRef {
-        blob,
-        entity_revision: revision,
-        record_schema_version: 1,
-    })
+    Ok(())
+}
+
+/// SQL-only current revision for CAS without BlobStore I/O under Immediate.
+fn current_aggregate_revision(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    entity_type: &str,
+    entity_id: &str,
+) -> Result<Option<u64>, StoreError> {
+    let revision: Option<i64> = tx
+        .query_row(
+            "SELECT MAX(through_revision) FROM aggregate_snapshots WHERE workspace_id=?1 AND entity_type=?2 AND entity_id=?3",
+            params![workspace_id, entity_type, entity_id],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    match revision {
+        None => Ok(None),
+        Some(value) => Ok(Some(u64::try_from(value).map_err(|_| {
+            StoreError::Integrity("Skill aggregate revision is invalid".to_owned())
+        })?)),
+    }
+}
+
+fn require_aggregate_revision(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    entity_type: &str,
+    entity_id: &str,
+    expected: Option<u64>,
+) -> Result<(), StoreError> {
+    let actual = current_aggregate_revision(tx, workspace_id, entity_type, entity_id)?;
+    if actual != expected {
+        return Err(StoreError::Conflict { expected, actual });
+    }
+    Ok(())
 }
 
 /// Load the current aggregate state of one entity.

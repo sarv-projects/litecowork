@@ -176,11 +176,67 @@ fn respond_transaction(
     blobs: &dyn BlobStore,
     command: RespondUserRequestCommit,
 ) -> Result<UserRequestResolutionReceipt, StoreError> {
+    let fingerprint = response_fingerprint(&command)?;
+    // Probe under Immediate for replay/auth/load only, then release before BlobStore I/O.
+    let prepared = {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_database_error)?;
+        authorize_owner(&tx, &command.workspace_id, &command.owner_principal_id)?;
+        if let Some(replay) = find_replay(
+            &tx,
+            &command.actor.principal_id,
+            &command.idempotency_key,
+            &fingerprint,
+        )? {
+            tx.commit().map_err(map_database_error)?;
+            return Ok(replay);
+        }
+        let current = load_request_for_mutation(&tx, &command.workspace_id, &command.request_id)?
+            .ok_or(StoreError::NotFound)?;
+        check_pending_and_version(
+            &current,
+            command.expected_version,
+            &command.event.recorded_at,
+        )?;
+        let response = resolve_response_input(&current, &command.input)?;
+        let resolved_bytes = canonical_json(&response)?;
+        if resolved_bytes.len() > USER_REQUEST_RESPONSE_MAX_BYTES {
+            return Err(invalid("USER_REQUEST_RESPONSE_TOO_LARGE"));
+        }
+        validate_json_value_depth(&response, 0)?;
+        validate_response(&current, &response)?;
+        validate_response_parent(&tx, &command.workspace_id, &current)?;
+        tx.commit().map_err(map_database_error)?;
+        (current, response)
+    };
+    let (_current, response) = prepared;
+    let response_bytes = canonical_json(&response)?;
+    let response_digest = digest(&response_bytes);
+    let version = command
+        .expected_version
+        .checked_add(1)
+        .ok_or_else(|| StoreError::Integrity("UserRequest version exhausted".to_owned()))?;
+    let state = UserRequestAggregateState {
+        request_id: command.request_id.clone(),
+        workspace_id: command.workspace_id.clone(),
+        status: "ANSWERED".to_owned(),
+        version,
+        resolved_at: command.event.recorded_at.clone(),
+        resolved_by: command.actor.clone(),
+        response_digest: Some(response_digest.clone()),
+        response: Some(response.clone()),
+    };
+    let state_ref = put_user_request_state(blobs, &command.workspace_id, &state, version)?;
+    let actor_json = canonical_json(&command.actor)?;
+    let actor_json = String::from_utf8(actor_json)
+        .map_err(|_| StoreError::Integrity("UserRequest actor encoding failed".to_owned()))?;
+    let response_json = String::from_utf8(response_bytes)
+        .map_err(|_| StoreError::Invalid("UserRequest response encoding failed".to_owned()))?;
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_database_error)?;
     authorize_owner(&tx, &command.workspace_id, &command.owner_principal_id)?;
-    let fingerprint = response_fingerprint(&command)?;
     if let Some(replay) = find_replay(
         &tx,
         &command.actor.principal_id,
@@ -190,7 +246,6 @@ fn respond_transaction(
         tx.commit().map_err(map_database_error)?;
         return Ok(replay);
     }
-
     let current = load_request_for_mutation(&tx, &command.workspace_id, &command.request_id)?
         .ok_or(StoreError::NotFound)?;
     check_pending_and_version(
@@ -198,22 +253,7 @@ fn respond_transaction(
         command.expected_version,
         &command.event.recorded_at,
     )?;
-    let response = resolve_response_input(&current, &command.input)?;
-    let resolved_bytes = canonical_json(&response)?;
-    if resolved_bytes.len() > USER_REQUEST_RESPONSE_MAX_BYTES {
-        return Err(invalid("USER_REQUEST_RESPONSE_TOO_LARGE"));
-    }
-    validate_json_value_depth(&response, 0)?;
-    validate_response(&current, &response)?;
     validate_response_parent(&tx, &command.workspace_id, &current)?;
-
-    let response_bytes = canonical_json(&response)?;
-    let response_digest = digest(&response_bytes);
-    let actor_json = canonical_json(&command.actor)?;
-    let actor_json = String::from_utf8(actor_json)
-        .map_err(|_| StoreError::Integrity("UserRequest actor encoding failed".to_owned()))?;
-    let response_json = String::from_utf8(response_bytes.clone())
-        .map_err(|_| StoreError::Invalid("UserRequest response encoding failed".to_owned()))?;
     tx.execute(
         "INSERT INTO user_request_responses(response_id, request_id, response_json,
             response_digest, responded_by_json, response_channel_binding_id,
@@ -229,11 +269,6 @@ fn respond_transaction(
         ],
     )
     .map_err(map_database_error)?;
-
-    let version = command
-        .expected_version
-        .checked_add(1)
-        .ok_or_else(|| StoreError::Integrity("UserRequest version exhausted".to_owned()))?;
     let updated = tx
         .execute(
             "UPDATE user_requests
@@ -257,18 +292,6 @@ fn respond_transaction(
             actual: None,
         });
     }
-
-    let state = UserRequestAggregateState {
-        request_id: command.request_id.clone(),
-        workspace_id: command.workspace_id.clone(),
-        status: "ANSWERED".to_owned(),
-        version,
-        resolved_at: command.event.recorded_at.clone(),
-        resolved_by: command.actor.clone(),
-        response_digest: Some(response_digest.clone()),
-        response: Some(response),
-    };
-    let state_ref = put_user_request_state(blobs, &command.workspace_id, &state, version)?;
     let event = make_resolution_event(
         &tx,
         command.event,
@@ -306,11 +329,53 @@ fn dismiss_transaction(
     blobs: &dyn BlobStore,
     command: DismissUserRequestCommit,
 ) -> Result<UserRequestResolutionReceipt, StoreError> {
+    let fingerprint = dismiss_fingerprint(&command)?;
+    {
+        let tx = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_database_error)?;
+        authorize_owner(&tx, &command.workspace_id, &command.owner_principal_id)?;
+        if let Some(replay) = find_replay(
+            &tx,
+            &command.actor.principal_id,
+            &command.idempotency_key,
+            &fingerprint,
+        )? {
+            tx.commit().map_err(map_database_error)?;
+            return Ok(replay);
+        }
+        let current = load_request_for_mutation(&tx, &command.workspace_id, &command.request_id)?
+            .ok_or(StoreError::NotFound)?;
+        check_pending_and_version(
+            &current,
+            command.expected_version,
+            &command.event.recorded_at,
+        )?;
+        validate_response_parent(&tx, &command.workspace_id, &current)?;
+        tx.commit().map_err(map_database_error)?;
+    }
+    let version = command
+        .expected_version
+        .checked_add(1)
+        .ok_or_else(|| StoreError::Integrity("UserRequest version exhausted".to_owned()))?;
+    let state = UserRequestAggregateState {
+        request_id: command.request_id.clone(),
+        workspace_id: command.workspace_id.clone(),
+        status: "DISMISSED".to_owned(),
+        version,
+        resolved_at: command.event.recorded_at.clone(),
+        resolved_by: command.actor.clone(),
+        response_digest: None,
+        response: None,
+    };
+    let state_ref = put_user_request_state(blobs, &command.workspace_id, &state, version)?;
+    let actor_json = canonical_json(&command.actor)?;
+    let actor_json = String::from_utf8(actor_json)
+        .map_err(|_| StoreError::Integrity("UserRequest actor encoding failed".to_owned()))?;
     let tx = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_database_error)?;
     authorize_owner(&tx, &command.workspace_id, &command.owner_principal_id)?;
-    let fingerprint = dismiss_fingerprint(&command)?;
     if let Some(replay) = find_replay(
         &tx,
         &command.actor.principal_id,
@@ -320,7 +385,6 @@ fn dismiss_transaction(
         tx.commit().map_err(map_database_error)?;
         return Ok(replay);
     }
-
     let current = load_request_for_mutation(&tx, &command.workspace_id, &command.request_id)?
         .ok_or(StoreError::NotFound)?;
     check_pending_and_version(
@@ -329,13 +393,6 @@ fn dismiss_transaction(
         &command.event.recorded_at,
     )?;
     validate_response_parent(&tx, &command.workspace_id, &current)?;
-    let version = command
-        .expected_version
-        .checked_add(1)
-        .ok_or_else(|| StoreError::Integrity("UserRequest version exhausted".to_owned()))?;
-    let actor_json = canonical_json(&command.actor)?;
-    let actor_json = String::from_utf8(actor_json)
-        .map_err(|_| StoreError::Integrity("UserRequest actor encoding failed".to_owned()))?;
     let updated = tx
         .execute(
             "UPDATE user_requests
@@ -357,17 +414,6 @@ fn dismiss_transaction(
             actual: None,
         });
     }
-    let state = UserRequestAggregateState {
-        request_id: command.request_id.clone(),
-        workspace_id: command.workspace_id.clone(),
-        status: "DISMISSED".to_owned(),
-        version,
-        resolved_at: command.event.recorded_at.clone(),
-        resolved_by: command.actor.clone(),
-        response_digest: None,
-        response: None,
-    };
-    let state_ref = put_user_request_state(blobs, &command.workspace_id, &state, version)?;
     let event = make_resolution_event(
         &tx,
         command.event,

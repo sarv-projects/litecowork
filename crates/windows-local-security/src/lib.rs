@@ -189,11 +189,20 @@ impl VerifiedDirectory {
 
     /// Opens an existing regular file beneath this handle without following reparse points.
     /// The returned handle is private Runtime state and must not be logged or serialized.
+    /// Requests DELETE so same-directory replacement rename can use the handle.
     pub fn open_regular_file_beneath(
         &self,
         relative_path: &std::path::Path,
     ) -> io::Result<std::fs::File> {
-        win32::open_regular_file_beneath(&self._handle, relative_path)
+        win32::open_regular_file_beneath(&self._handle, relative_path, true)
+    }
+
+    /// Opens an existing regular file for read/digest only (no DELETE access).
+    pub fn open_regular_file_beneath_for_observe(
+        &self,
+        relative_path: &std::path::Path,
+    ) -> io::Result<std::fs::File> {
+        win32::open_regular_file_beneath(&self._handle, relative_path, false)
     }
 
     /// Creates an empty, exclusive, same-directory replacement temp beneath this handle.
@@ -280,6 +289,16 @@ pub fn open_directory_path_without_reparse(
     path: &std::path::Path,
 ) -> io::Result<VerifiedDirectory> {
     win32::open_directory_path_without_reparse(path)
+}
+
+/// Opens an absolute local-drive directory without reparse traversal and requests
+/// `READ_CONTROL` for callers that must inspect its security descriptor. Ordinary
+/// directory selection keeps using the lower-rights opener above.
+#[cfg(windows)]
+pub fn open_directory_path_without_reparse_with_read_control(
+    path: &std::path::Path,
+) -> io::Result<VerifiedDirectory> {
+    win32::open_directory_path_without_reparse_with_read_control(path)
 }
 
 /// Reports whether an already-open local file has a protected DACL containing only
@@ -495,8 +514,10 @@ mod win32 {
     };
 
     const MAX_TOKEN_INFO_BYTES: usize = 64 * 1024;
-    const CHILD_WAIT_QUIESCENCE_TIMEOUT: Duration = Duration::from_secs(1);
-    const CHILD_WAIT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+    // Align with Operator IPC body/response scale: a 1s wait falsely times out
+    // healthy long-running contained children and then masks kill as success.
+    const CHILD_WAIT_QUIESCENCE_TIMEOUT: Duration = Duration::from_secs(60);
+    const CHILD_WAIT_CLEANUP_TIMEOUT: Duration = Duration::from_secs(10);
     const SID_HEADER_BYTES: usize = 8;
     const SE_GROUP_LOGON_ID: u32 = 0xC000_0000;
     const DRIVE_REMOVABLE: u32 = 2;
@@ -616,11 +637,15 @@ mod win32 {
         let information_end = information_start
             .checked_add(returned as usize)
             .ok_or_else(redacted_error)?;
-        if fetched == 0 || returned == 0 || returned > required {
+        if fetched == 0
+            || returned == 0
+            || returned > required
+            || (returned as usize) < size_of::<TOKEN_USER>()
+        {
             return Err(redacted_error());
         }
-        // SAFETY: `returned` includes the TOKEN_USER header, and the queried API
-        // returned that structure in this aligned buffer.
+        // SAFETY: `returned` includes at least the TOKEN_USER header, and the
+        // queried API returned that structure in this aligned buffer.
         let token_user = unsafe { ptr::read_unaligned(information.as_ptr().cast::<TOKEN_USER>()) };
         if token_user.User.Sid.is_null() || unsafe { IsValidSid(token_user.User.Sid) } == 0 {
             return Err(redacted_error());
@@ -682,6 +707,19 @@ mod win32 {
     pub(super) fn open_directory_path_without_reparse(
         path: &Path,
     ) -> io::Result<VerifiedDirectory> {
+        open_directory_path_without_reparse_impl(path, false)
+    }
+
+    pub(super) fn open_directory_path_without_reparse_with_read_control(
+        path: &Path,
+    ) -> io::Result<VerifiedDirectory> {
+        open_directory_path_without_reparse_impl(path, true)
+    }
+
+    fn open_directory_path_without_reparse_impl(
+        path: &Path,
+        include_read_control: bool,
+    ) -> io::Result<VerifiedDirectory> {
         let (drive_root, extended_drive_root, components) = split_local_drive_path(path)?;
         // SAFETY: `drive_root` is a validated, NUL-terminated UTF-16 drive-root string.
         let drive_type = unsafe { GetDriveTypeW(drive_root.as_ptr()) };
@@ -693,7 +731,13 @@ mod win32 {
         let root = unsafe {
             CreateFileW(
                 extended_drive_root.as_ptr(),
-                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                FILE_LIST_DIRECTORY
+                    | FILE_READ_ATTRIBUTES
+                    | if include_read_control {
+                        READ_CONTROL
+                    } else {
+                        0
+                    },
                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                 ptr::null(),
                 OPEN_EXISTING,
@@ -707,7 +751,7 @@ mod win32 {
         let mut current = OwnedHandle(root);
         validate_directory_handle(&current)?;
         for component in components {
-            let next = open_child_directory(&current, &component)?;
+            let next = open_child_directory(&current, &component, include_read_control)?;
             validate_directory_handle(&next)?;
             current = next;
         }
@@ -889,7 +933,11 @@ mod win32 {
         Ok((drive_root, extended_drive_root, components))
     }
 
-    fn open_child_directory(parent: &OwnedHandle, component: &[u16]) -> io::Result<OwnedHandle> {
+    fn open_child_directory(
+        parent: &OwnedHandle,
+        component: &[u16],
+        include_read_control: bool,
+    ) -> io::Result<OwnedHandle> {
         let byte_length = component
             .len()
             .checked_mul(size_of::<u16>())
@@ -917,7 +965,13 @@ mod win32 {
         let status = unsafe {
             NtCreateFile(
                 &mut handle,
-                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                FILE_LIST_DIRECTORY
+                    | FILE_READ_ATTRIBUTES
+                    | if include_read_control {
+                        READ_CONTROL
+                    } else {
+                        0
+                    },
                 &attributes,
                 &mut io_status,
                 ptr::null(),
@@ -965,13 +1019,14 @@ mod win32 {
     pub(super) fn open_regular_file_beneath(
         root: &OwnedHandle,
         path: &Path,
+        require_delete: bool,
     ) -> io::Result<std::fs::File> {
         let components = validate_relative_file_path(path)?;
         let mut current = root;
         let mut opened_directories = Vec::with_capacity(components.len().saturating_sub(1));
         for component in &components[..components.len() - 1] {
-            let next =
-                open_child_directory(current, component).map_err(|_| unsafe_target_error())?;
+            let next = open_child_directory(current, component, false)
+                .map_err(|_| unsafe_target_error())?;
             validate_directory_handle(&next).map_err(|_| unsafe_target_error())?;
             opened_directories.push(next);
             current = opened_directories.last().expect("just pushed directory");
@@ -979,11 +1034,16 @@ mod win32 {
         let file = open_child_regular_file(
             current,
             components.last().ok_or_else(invalid_relative_path_error)?,
+            require_delete,
         )?;
         Ok(into_std_file(file))
     }
 
-    fn open_child_regular_file(parent: &OwnedHandle, component: &[u16]) -> io::Result<OwnedHandle> {
+    fn open_child_regular_file(
+        parent: &OwnedHandle,
+        component: &[u16],
+        require_delete: bool,
+    ) -> io::Result<OwnedHandle> {
         let byte_length = component
             .len()
             .checked_mul(size_of::<u16>())
@@ -1005,17 +1065,27 @@ mod win32 {
         };
         let mut io_status = IO_STATUS_BLOCK::default();
         let mut handle: HANDLE = ptr::null_mut();
+        let desired_access = if require_delete {
+            GENERIC_READ | READ_CONTROL | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE
+        } else {
+            GENERIC_READ | READ_CONTROL | FILE_READ_ATTRIBUTES | SYNCHRONIZE
+        };
+        let share_mode = if require_delete {
+            FILE_SHARE_READ | FILE_SHARE_DELETE
+        } else {
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+        };
         // SAFETY: parent is a live directory handle, component is exactly one validated
         // UTF-16 component, and the output handles/status block are writable and aligned.
         let status = unsafe {
             NtCreateFile(
                 &mut handle,
-                GENERIC_READ | READ_CONTROL | FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE,
+                desired_access,
                 &attributes,
                 &mut io_status,
                 ptr::null(),
                 0,
-                FILE_SHARE_READ | FILE_SHARE_DELETE,
+                share_mode,
                 FILE_OPEN,
                 FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
                 ptr::null(),
@@ -1163,7 +1233,7 @@ mod win32 {
         let mut current = root;
         let mut opened_directories = Vec::with_capacity(components.len().saturating_sub(1));
         for component in &components[..components.len() - 1] {
-            let next = open_child_directory(current, component)?;
+            let next = open_child_directory(current, component, false)?;
             validate_directory_handle(&next)?;
             opened_directories.push(next);
             current = opened_directories.last().expect("just pushed directory");
@@ -1925,7 +1995,7 @@ mod win32 {
         let mut current = root;
         let mut opened_directories = Vec::with_capacity(components.len().saturating_sub(1));
         for component in &components[..components.len() - 1] {
-            let next = match open_child_directory(current, component) {
+            let next = match open_child_directory(current, component, false) {
                 Ok(directory) => directory,
                 Err(_) => create_child_directory(current, component)?,
             };
@@ -2158,11 +2228,11 @@ mod win32 {
             }
             let status = self.child.wait()?;
             self.exit_status = Some(status.clone());
+            // Killing the tree after a wait failure is cleanup, not success.
+            // Always surface the original error (including TimedOut) once the
+            // Job Object has been asked to terminate.
+            let _ = status;
             match self.wait_for_job_quiescence(CHILD_WAIT_CLEANUP_TIMEOUT) {
-                Ok(()) if error.kind() == io::ErrorKind::TimedOut => {
-                    self.finished = true;
-                    Ok(status)
-                }
                 Ok(()) => {
                     self.finished = true;
                     Err(error)

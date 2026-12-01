@@ -212,6 +212,27 @@ pub fn replace_approved_file(
     }
 }
 
+/// Independent confined digest observation for Effect reconciliation (005-T09).
+///
+/// Opens a fresh root-relative handle for `target` and digests its current
+/// contents. Must not reuse the writer process handle or trust a provider
+/// "ok" claim. Missing / escaped / non-regular targets fail closed.
+pub fn observe_file_digest(target: &WorkspaceConfinedPath) -> Result<ContentDigest, FileWriteError> {
+    #[cfg(target_os = "linux")]
+    {
+        return linux::observe(target);
+    }
+    #[cfg(windows)]
+    {
+        return windows::observe(target);
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = target;
+        Err(FileWriteError::IoUnavailable)
+    }
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use super::{
@@ -247,6 +268,31 @@ mod linux {
         new_content: &BoundedBlob,
     ) -> Result<ReplaceOutcome, FileWriteError> {
         replace_with_hook(target, base, new_content, || {})
+    }
+
+    pub(super) fn observe(target: &WorkspaceConfinedPath) -> Result<ContentDigest, FileWriteError> {
+        let RootHandle::Linux(root) = &target.root.0;
+        let (parent_path, leaf) = target
+            .relative_path
+            .rsplit_once('/')
+            .map_or((None, target.relative_path.as_str()), |(parent, leaf)| {
+                (Some(parent), leaf)
+            });
+        let opened_parent = parent_path
+            .map(|parent| {
+                openat2(
+                    root,
+                    parent,
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                    RESOLVE,
+                )
+                .map_err(map_resolution_error)
+            })
+            .transpose()?;
+        let parent = opened_parent.as_ref().unwrap_or(root);
+        let target_file = open_regular_file(parent, leaf)?;
+        digest_file(&target_file)
     }
 
     #[cfg(test)]
@@ -501,6 +547,15 @@ mod windows {
         replace_with_hook(target, base, new_content, || {})
     }
 
+    pub(super) fn observe(target: &WorkspaceConfinedPath) -> Result<ContentDigest, FileWriteError> {
+        let RootHandle::Windows(root) = &target.root.0;
+        let relative_path = Path::new(&target.relative_path);
+        let target_file = root
+            .open_regular_file_beneath_for_observe(relative_path)
+            .map_err(map_io_error)?;
+        digest_file(&target_file)
+    }
+
     #[cfg(test)]
     pub(super) fn replace_with_hook(
         target: &WorkspaceConfinedPath,
@@ -668,10 +723,27 @@ mod tests {
     #[cfg(any(target_os = "linux", windows))]
     use super::effect_temp_leaf;
     use super::{
-        BoundedBlob, ContentDigest, FileWriteError, digest, replace_approved_file, test_target,
+        BoundedBlob, ContentDigest, FileWriteError, digest, observe_file_digest,
+        replace_approved_file, test_target,
     };
     use std::{fs, path::Path};
     use tempfile::TempDir;
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn observe_file_digest_reads_current_bytes_through_a_fresh_confined_handle() {
+        let workspace = TempDir::new().expect("create test workspace");
+        fs::write(workspace.path().join("notes.txt"), b"observed-bytes").expect("write");
+        let target = test_target(workspace.path(), "notes.txt", "effect-observe-1");
+        let observed = observe_file_digest(&target).expect("observe");
+        assert_eq!(observed, digest(b"observed-bytes"));
+        assert!(observe_file_digest(&test_target(
+            workspace.path(),
+            "missing.txt",
+            "effect-observe-missing"
+        ))
+        .is_err());
+    }
 
     #[test]
     fn replaces_one_file_and_returns_the_digest_of_the_approved_bytes() {

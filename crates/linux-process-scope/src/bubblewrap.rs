@@ -582,14 +582,21 @@ fn validate_input_tree(root: &Path) -> Result<(), ScopeError> {
             }
             let path = entry.map_err(ScopeError::Io)?.path();
             let metadata = fs::symlink_metadata(&path).map_err(ScopeError::Io)?;
-            if metadata.file_type().is_symlink() || metadata.nlink() != 1 {
+            if metadata.file_type().is_symlink() {
                 return Err(ScopeError::InvalidInput(
                     "input tree contains a symlink or hard link",
                 ));
             }
             if metadata.is_dir() {
+                // Directories legitimately report nlink >= 2 (`.` + `..` + children).
                 pending.push(path);
-            } else if !metadata.is_file() {
+            } else if metadata.is_file() {
+                if metadata.nlink() != 1 {
+                    return Err(ScopeError::InvalidInput(
+                        "input tree contains a symlink or hard link",
+                    ));
+                }
+            } else {
                 return Err(ScopeError::InvalidInput(
                     "input tree contains a non-regular entry",
                 ));

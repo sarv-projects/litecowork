@@ -755,7 +755,8 @@ impl Rrule {
                         }
                     }
                 } else if let Some(days) = &self.by_day {
-                    let mut day = date;
+                    // Walk the whole month from day 1; never start at anchor day.
+                    let mut day = date.with_day(1).unwrap_or(date);
                     while day.month() == date.month() {
                         if days.contains(&day.weekday().num_days_from_sunday()) {
                             dates.push(day);
@@ -794,7 +795,7 @@ impl Rrule {
                             }
                         }
                     } else if let Some(days) = &self.by_day {
-                        let mut day = month_date;
+                        let mut day = month_date.with_day(1).unwrap_or(month_date);
                         while day.month() == month {
                             if days.contains(&day.weekday().num_days_from_sunday()) {
                                 dates.push(day);

@@ -53,3 +53,26 @@ fn credential_submission_recovery_receipts_are_excluded_from_workspace_backups()
             .any(|table| table.table == "agent_credential_submission_receipts")
     );
 }
+
+#[test]
+fn auth_attempts_are_excluded_from_workspace_backups() {
+    let connection = migrated_connection();
+
+    let count: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'auth_attempts'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("inspect the migrated auth_attempts table");
+    assert_eq!(count, 1, "v37 must create private auth_attempts");
+
+    validate_backup_table_map(&connection)
+        .expect("auth_attempts has an explicit backup classification");
+    assert!(storage_core::BACKUP_EXCLUDED_TABLES.contains(&"auth_attempts"));
+    assert!(
+        !storage_core::BACKUP_WORKSPACE_SCOPED_TABLES
+            .iter()
+            .any(|table| table.table == "auth_attempts")
+    );
+}

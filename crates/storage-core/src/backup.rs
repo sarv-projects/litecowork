@@ -91,6 +91,8 @@ pub const BACKUP_EXCLUDED_TABLES: &[&str] = &[
     "agent_control_descriptors",
     "agent_auth_observations",
     "agent_credential_submission_receipts",
+    // Runtime-local device-auth staging (opaque SecretRef IDs only; never Workspace truth).
+    "auth_attempts",
     "agent_installation_observations",
     "agent_lifecycle_operations",
     "agent_registry_cache",

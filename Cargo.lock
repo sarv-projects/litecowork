@@ -1404,6 +1404,7 @@ dependencies = [
  "base64 0.22.1",
  "comrak",
  "ctrlc",
+ "domain-effects",
  "domain-environment",
  "domain-presentation",
  "domain-rag",

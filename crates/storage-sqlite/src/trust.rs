@@ -2,7 +2,8 @@
 //!
 //! Approval resolution records an owner's one-time decision. It does not consume
 //! that decision, issue a CapabilityGrant or SecretLease, or admit an Effect.
-//! SecretStore writes return only opaque references and have no credential read path.
+//! SecretStore writes and removes return only opaque references. Credential byte
+//! resolution lives on [`SecretResolver`] for the daemon Connection broker only.
 
 use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -11,7 +12,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use storage_core::{
     ApprovalCursor, ApprovalDecision, ApprovalPage, ApprovalPageRequest, ApprovalRecord,
     ApprovalStore, CORE_FILE_REPLACE_CAPABILITY_DIGEST, CORE_FILE_REPLACE_CAPABILITY_ID,
@@ -70,10 +71,25 @@ impl SecretCredentialBackend for OsSecretCredentialBackend {
     }
 }
 
-/// Local OS-keychain SecretStore. This implementation intentionally supports
-/// write and opaque-ref creation only; it cannot return credential bytes.
+/// Whether the local OS credential store answered a non-secret probe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KeystoreAvailability {
+    Available,
+    Unavailable,
+}
+
+/// Local OS-keychain SecretStore. Public surface is write/remove and opaque refs.
+/// Byte resolution is only through [`SecretResolver`] for ConnectionSecretBroker.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsSecretStore;
+
+impl OsSecretStore {
+    /// Probes whether the OS credential store can be contacted. Does not write
+    /// durable credentials and never returns secret material.
+    pub fn probe_availability(&self) -> KeystoreAvailability {
+        probe_keystore_availability_with(&OsSecretCredentialBackend)
+    }
+}
 
 impl SecretStore for OsSecretStore {
     fn write(
@@ -104,6 +120,72 @@ impl SecretStore for OsSecretStore {
             secret_ref_id,
             secret_bytes,
         )
+    }
+
+    fn remove(
+        &self,
+        workspace_id: &str,
+        secret_kind: SecretKind,
+        secret_ref: &SecretRef,
+    ) -> Result<(), StoreError> {
+        remove_secret_with(
+            &OsSecretCredentialBackend,
+            workspace_id,
+            secret_kind,
+            secret_ref,
+        )
+    }
+}
+
+/// Daemon-private resolve port. Secret bytes exist only inside `with_secret` and
+/// are zeroized before return. Do not expose this trait through Operator or Tauri.
+/// Intentionally not dyn-compatible: keep generics so callers never need a
+/// byte-returning object-safe shim.
+pub trait SecretResolver: Send + Sync {
+    fn with_secret<T, F>(
+        &self,
+        workspace_id: &str,
+        secret_kind: SecretKind,
+        secret_ref: &SecretRef,
+        f: F,
+    ) -> Result<T, StoreError>
+    where
+        F: FnOnce(&[u8]) -> Result<T, StoreError>;
+}
+
+impl SecretResolver for OsSecretStore {
+    fn with_secret<T, F>(
+        &self,
+        workspace_id: &str,
+        secret_kind: SecretKind,
+        secret_ref: &SecretRef,
+        f: F,
+    ) -> Result<T, StoreError>
+    where
+        F: FnOnce(&[u8]) -> Result<T, StoreError>,
+    {
+        resolve_secret_with(
+            &OsSecretCredentialBackend,
+            workspace_id,
+            secret_kind,
+            secret_ref,
+            f,
+        )
+    }
+}
+
+impl<R: SecretResolver + ?Sized> SecretResolver for Arc<R> {
+    fn with_secret<T, F>(
+        &self,
+        workspace_id: &str,
+        secret_kind: SecretKind,
+        secret_ref: &SecretRef,
+        f: F,
+    ) -> Result<T, StoreError>
+    where
+        F: FnOnce(&[u8]) -> Result<T, StoreError>,
+    {
+        (**self).with_secret(workspace_id, secret_kind, secret_ref, f)
     }
 }
 
@@ -179,6 +261,76 @@ fn write_secret_at_with(
     })
 }
 
+fn remove_secret_with(
+    backend: &impl SecretCredentialBackend,
+    workspace_id: &str,
+    secret_kind: SecretKind,
+    secret_ref: &SecretRef,
+) -> Result<(), StoreError> {
+    let account = validated_secret_account(workspace_id, secret_kind, secret_ref)?;
+    backend.remove_secret(&account)
+}
+
+fn resolve_secret_with<T, F>(
+    backend: &impl SecretCredentialBackend,
+    workspace_id: &str,
+    secret_kind: SecretKind,
+    secret_ref: &SecretRef,
+    f: F,
+) -> Result<T, StoreError>
+where
+    F: FnOnce(&[u8]) -> Result<T, StoreError>,
+{
+    let account = validated_secret_account(workspace_id, secret_kind, secret_ref)?;
+    let encoded = backend.get_secret(&account)?.ok_or(StoreError::NotFound)?;
+    let mut decoded = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(encoded.as_bytes())
+            .map_err(|_| StoreError::Integrity("SecretRef keyring value is not valid".to_owned()))?,
+    );
+    let result = f(decoded.as_slice());
+    decoded.zeroize();
+    result
+}
+
+fn validated_secret_account(
+    workspace_id: &str,
+    secret_kind: SecretKind,
+    secret_ref: &SecretRef,
+) -> Result<String, StoreError> {
+    if workspace_id.trim().is_empty()
+        || workspace_id.len() > MAX_PRINCIPAL_ID_BYTES
+        || workspace_id.chars().any(char::is_control)
+    {
+        return Err(StoreError::Invalid(
+            "SecretStore workspace scope is invalid".to_owned(),
+        ));
+    }
+    storage_core::validate_secret_ref_id(&secret_ref.secret_ref_id)?;
+    if secret_ref.placement != SecretPlacement::LocalOnly {
+        return Err(StoreError::Invalid(
+            "only LOCAL_ONLY SecretRefs are managed by the OS SecretStore".to_owned(),
+        ));
+    }
+    let account_hash = secret_account_hash(workspace_id, secret_kind, &secret_ref.secret_ref_id);
+    let expected_provider_ref = format!("os-keyring:v1:{account_hash}");
+    if secret_ref.provider_ref != expected_provider_ref {
+        return Err(StoreError::Invalid(
+            "SecretRef provider_ref does not match workspace and kind scope".to_owned(),
+        ));
+    }
+    Ok(format!("v1:{account_hash}"))
+}
+
+fn probe_keystore_availability_with(
+    backend: &impl SecretCredentialBackend,
+) -> KeystoreAvailability {
+    match backend.get_secret("v1:litecowork-keystore-probe") {
+        Ok(_) => KeystoreAvailability::Available,
+        Err(_) => KeystoreAvailability::Unavailable,
+    }
+}
+
 fn validate_secret_scope(workspace_id: &str, secret_bytes: usize) -> Result<(), StoreError> {
     if workspace_id.trim().is_empty()
         || workspace_id.len() > MAX_PRINCIPAL_ID_BYTES
@@ -241,6 +393,58 @@ pub struct SqliteApprovalStore {
 impl SqliteApprovalStore {
     pub fn new(store: SqliteWorkspaceStore) -> Self {
         Self { store }
+    }
+
+    /// Needs You → golden-write settle: find an APPROVED Approval whose
+    /// `action_digest` exactly matches the broker digest for this Workspace.
+    /// Returns the approval_id only (never secret material).
+    pub fn find_approved_by_action_digest(
+        &self,
+        owner_principal_id: &str,
+        workspace_id: &str,
+        action_digest: &str,
+    ) -> Result<Option<String>, StoreError> {
+        for (name, value) in [
+            ("owner principal ID", owner_principal_id),
+            ("Workspace ID", workspace_id),
+            ("action digest", action_digest),
+        ] {
+            if value.trim().is_empty()
+                || value.len() > MAX_APPROVAL_ID_BYTES
+                || value.chars().any(char::is_control)
+            {
+                return Err(StoreError::Invalid(format!("{name} is malformed")));
+            }
+        }
+        if !valid_sha256(action_digest) {
+            return Err(StoreError::Invalid(
+                "action digest must be sha256:<64 lowercase hex>".to_owned(),
+            ));
+        }
+        let owner = owner_principal_id.to_owned();
+        let workspace = workspace_id.to_owned();
+        let digest = action_digest.to_owned();
+        self.run_trust(move |connection| {
+            let tx = connection.transaction().map_err(map_database_error)?;
+            authorize_owner(&tx, &workspace, &owner)?;
+            let approval_id: Option<String> = tx
+                .query_row(
+                    "SELECT a.approval_id
+                     FROM approvals a
+                     JOIN tasks t ON t.task_id = a.task_id
+                     WHERE t.workspace_id = ?1
+                       AND a.action_digest = ?2
+                       AND a.status = 'APPROVED'
+                     ORDER BY a.approval_id ASC
+                     LIMIT 1",
+                    params![workspace, digest],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(approval_id)
+        })
     }
 
     fn run_trust<T, F>(&self, operation: F) -> Result<T, StoreError>
@@ -1566,7 +1770,11 @@ fn prepare_attempt_file_write_grant(
                     AND lease.attempt_id=a.attempt_id AND lease.runtime_id=a.runtime_id
                     AND lease.runtime_incarnation_id=a.runtime_incarnation_id
                JOIN runtimes runtime ON runtime.runtime_id=a.runtime_id
-                    AND runtime.workspace_id=t.workspace_id
+               JOIN runtime_workspace_bindings runtime_binding
+                    ON runtime_binding.runtime_id=runtime.runtime_id
+                    AND runtime_binding.workspace_id=t.workspace_id
+                    AND runtime_binding.status='ACTIVE'
+                    AND runtime_binding.revoked_at IS NULL
                JOIN runtime_incarnations incarnation ON incarnation.runtime_id=runtime.runtime_id
                     AND incarnation.runtime_incarnation_id=a.runtime_incarnation_id
               WHERE a.attempt_id=?2 AND a.step_id=?3 AND a.status='RUNNING'
@@ -1989,7 +2197,7 @@ fn issue_capability_grant_transaction(
         CapabilityGrantScope::Conversation { .. } => unreachable!("validated above"),
         CapabilityGrantScope::TaskPlanning { task_id } => {
             let active: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tasks WHERE task_id=?1 AND workspace_id=?2 AND status IN ('OPEN','RUNNING','WAITING_USER','WAITING_DEPENDENCY'))",
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE task_id=?1 AND workspace_id=?2 AND status IN ('READY','RUNNING','WAITING_USER','BLOCKED','VERIFYING','NEEDS_USER','INCOMPLETE','PAUSE_REQUESTED','PAUSED'))",
                 params![task_id, command.workspace_id], |row| row.get(0),
             ).map_err(map_database_error)?;
             if !active {
@@ -2477,7 +2685,10 @@ fn issue_secret_lease_transaction(
            SELECT 1 FROM capability_grants g
            JOIN tasks t ON t.task_id=g.task_id AND t.workspace_id=?1
            JOIN attempts a ON a.attempt_id=g.attempt_id AND a.task_id=t.task_id
-           JOIN runtimes r ON r.runtime_id=a.runtime_id AND r.workspace_id=t.workspace_id
+           JOIN runtimes r ON r.runtime_id=a.runtime_id
+           JOIN runtime_workspace_bindings rwb ON rwb.runtime_id=r.runtime_id
+                AND rwb.workspace_id=t.workspace_id AND rwb.status='ACTIVE'
+                AND rwb.revoked_at IS NULL
            JOIN runtime_incarnations ri ON ri.runtime_id=r.runtime_id AND ri.runtime_incarnation_id=a.runtime_incarnation_id
            WHERE g.capability_grant_id IN (SELECT value FROM json_each(a.capability_grant_ids_json))
              AND g.scope_kind='ATTEMPT_EXECUTION' AND g.status='ACTIVE'
@@ -3528,7 +3739,15 @@ fn request_transaction(
     if !task_status.is_some_and(|status| {
         matches!(
             status.as_str(),
-            "OPEN" | "RUNNING" | "WAITING_USER" | "WAITING_DEPENDENCY"
+            "READY"
+                | "RUNNING"
+                | "WAITING_USER"
+                | "BLOCKED"
+                | "VERIFYING"
+                | "NEEDS_USER"
+                | "INCOMPLETE"
+                | "PAUSE_REQUESTED"
+                | "PAUSED"
         )
     }) {
         return Err(StoreError::Invalid(
@@ -4019,6 +4238,137 @@ mod tests {
     }
 
     #[test]
+    fn secret_store_remove_is_idempotent_and_rejects_mismatched_provider_refs() {
+        let backend = MemorySecretCredentialBackend::default();
+        let mut secret = b"remove-me-token".to_vec();
+        let secret_ref = write_secret_with(
+            &backend,
+            "workspace-secret-test",
+            SecretKind::Token,
+            &mut secret,
+        )
+        .expect("write succeeds");
+        assert_eq!(
+            backend
+                .values
+                .lock()
+                .expect("secret test backend lock")
+                .len(),
+            1
+        );
+
+        remove_secret_with(
+            &backend,
+            "workspace-secret-test",
+            SecretKind::Token,
+            &secret_ref,
+        )
+        .expect("first remove succeeds");
+        assert!(
+            backend
+                .values
+                .lock()
+                .expect("secret test backend lock")
+                .is_empty()
+        );
+        remove_secret_with(
+            &backend,
+            "workspace-secret-test",
+            SecretKind::Token,
+            &secret_ref,
+        )
+        .expect("second remove is idempotent");
+
+        let mut foreign = secret_ref.clone();
+        foreign.provider_ref = "os-keyring:v1:not-this-hash".to_owned();
+        assert!(matches!(
+            remove_secret_with(
+                &backend,
+                "workspace-secret-test",
+                SecretKind::Token,
+                &foreign,
+            ),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn secret_resolver_exposes_bytes_only_inside_the_closure_then_zeroizes() {
+        let backend = MemorySecretCredentialBackend::default();
+        let mut secret = b"broker-only-bytes".to_vec();
+        let secret_ref = write_secret_with(
+            &backend,
+            "workspace-secret-test",
+            SecretKind::ApiKey,
+            &mut secret,
+        )
+        .expect("write succeeds");
+
+        let observed = resolve_secret_with(
+            &backend,
+            "workspace-secret-test",
+            SecretKind::ApiKey,
+            &secret_ref,
+            |bytes| {
+                assert_eq!(bytes, b"broker-only-bytes");
+                Ok(bytes.len())
+            },
+        )
+        .expect("resolve succeeds");
+        assert_eq!(observed, "broker-only-bytes".len());
+
+        assert!(matches!(
+            resolve_secret_with(
+                &backend,
+                "workspace-secret-test",
+                SecretKind::Token,
+                &secret_ref,
+                |_| Ok(()),
+            ),
+            Err(StoreError::Invalid(_))
+        ));
+        assert!(matches!(
+            resolve_secret_with(
+                &backend,
+                "missing-workspace",
+                SecretKind::ApiKey,
+                &SecretRef {
+                    secret_ref_id: secret_ref.secret_ref_id.clone(),
+                    provider_ref: secret_ref.provider_ref.clone(),
+                    placement: SecretPlacement::LocalOnly,
+                },
+                |_| Ok(()),
+            ),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn secret_store_probe_reports_backend_errors_as_unavailable() {
+        #[derive(Default)]
+        struct FailingProbeBackend;
+        impl SecretCredentialBackend for FailingProbeBackend {
+            fn get_secret(&self, _account: &str) -> Result<Option<Zeroizing<String>>, StoreError> {
+                Err(StoreError::Blob("locked keystore".to_owned()))
+            }
+            fn set_secret(&self, _account: &str, _secret: &str) -> Result<(), StoreError> {
+                unreachable!("probe never writes")
+            }
+            fn remove_secret(&self, _account: &str) -> Result<(), StoreError> {
+                unreachable!("probe never removes")
+            }
+        }
+        assert_eq!(
+            probe_keystore_availability_with(&MemorySecretCredentialBackend::default()),
+            KeystoreAvailability::Available
+        );
+        assert_eq!(
+            probe_keystore_availability_with(&FailingProbeBackend),
+            KeystoreAvailability::Unavailable
+        );
+    }
+
+    #[test]
     fn approval_target_ref_accepts_only_the_canonical_typed_shape() {
         let canonical = target_ref();
         assert!(approval_target_ref_matches_contract(&canonical));
@@ -4101,7 +4451,8 @@ mod tests {
              CREATE TABLE resources(resource_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, current_revision_id TEXT, context_document_json TEXT);
              CREATE TABLE resource_revisions(resource_revision_id TEXT PRIMARY KEY, resource_id TEXT NOT NULL);
              CREATE TABLE attempts(attempt_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, status TEXT NOT NULL, runtime_id TEXT NOT NULL DEFAULT 'runtime-1', runtime_incarnation_id TEXT NOT NULL DEFAULT 'inc-1', capability_grant_ids_json TEXT NOT NULL DEFAULT '[]');
-             CREATE TABLE runtimes(runtime_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, availability TEXT NOT NULL, current_incarnation_id TEXT);
+             CREATE TABLE runtimes(runtime_id TEXT PRIMARY KEY, availability TEXT NOT NULL, current_incarnation_id TEXT);
+             CREATE TABLE runtime_workspace_bindings(runtime_workspace_binding_id TEXT PRIMARY KEY, runtime_id TEXT NOT NULL, workspace_id TEXT NOT NULL, status TEXT NOT NULL, revoked_at TEXT, roles_json TEXT NOT NULL);
              CREATE TABLE runtime_incarnations(runtime_id TEXT NOT NULL, runtime_incarnation_id TEXT NOT NULL, recovery_state TEXT NOT NULL, PRIMARY KEY(runtime_id,runtime_incarnation_id));
              CREATE TABLE capability_grants(capability_grant_id TEXT PRIMARY KEY, scope_kind TEXT NOT NULL, status TEXT NOT NULL, conversation_id TEXT, task_id TEXT, attempt_id TEXT, capability_ref_json TEXT NOT NULL, allowed_operations_json TEXT NOT NULL, resource_scope_json TEXT NOT NULL DEFAULT '{}', secret_refs_json TEXT NOT NULL, granted_by_json TEXT NOT NULL DEFAULT '{}', expires_at TEXT, created_at TEXT NOT NULL DEFAULT '2026-10-17T10:00:00Z', version INTEGER NOT NULL DEFAULT 1);
              CREATE TABLE secret_leases(secret_lease_id TEXT PRIMARY KEY, secret_ref_json TEXT NOT NULL, task_id TEXT NOT NULL, attempt_id TEXT, capability_ref_json TEXT, runtime_id TEXT NOT NULL, allowed_usage_json TEXT NOT NULL, status TEXT NOT NULL, issued_at TEXT NOT NULL, expires_at TEXT NOT NULL, version INTEGER NOT NULL);
@@ -4112,7 +4463,8 @@ mod tests {
              CREATE TABLE aggregate_snapshots(workspace_id TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, through_revision INTEGER NOT NULL, projection_schema_version INTEGER NOT NULL, state_digest TEXT NOT NULL, blob_ref_json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(workspace_id,entity_type,entity_id,through_revision));
              CREATE TABLE request_dedup(principal_id TEXT NOT NULL, request_id TEXT NOT NULL, request_digest TEXT NOT NULL, response_json TEXT, response_digest TEXT, created_at TEXT NOT NULL, expires_at TEXT, PRIMARY KEY(principal_id,request_id));
              CREATE TABLE audit_records(audit_record_id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, principal_json TEXT NOT NULL, action TEXT NOT NULL, resource_ref_json TEXT, decision TEXT NOT NULL, reason_code TEXT NOT NULL, correlation_id TEXT NOT NULL, occurred_at TEXT NOT NULL, payload_digest TEXT);
-             INSERT INTO runtimes VALUES ('runtime-1','ws-1','ONLINE','inc-1');
+             INSERT INTO runtimes VALUES ('runtime-1','ONLINE','inc-1');
+             INSERT INTO runtime_workspace_bindings VALUES ('rwb-1','runtime-1','ws-1','ACTIVE',NULL,'[\"EXECUTOR\"]');
              INSERT INTO runtime_incarnations VALUES ('runtime-1','inc-1','READY');
              INSERT INTO workspaces VALUES ('ws-1','owner-1','ACTIVE');
              INSERT INTO tasks VALUES ('task-1','ws-1','WAITING_USER');
@@ -5787,7 +6139,8 @@ mod attempt_file_write_grant_tests {
              CREATE TABLE steps(step_id TEXT PRIMARY KEY, task_id TEXT, plan_revision INTEGER, required_capabilities_json TEXT, status TEXT, current_attempt_id TEXT);
              CREATE TABLE attempts(attempt_id TEXT PRIMARY KEY, task_id TEXT, step_id TEXT, plan_revision INTEGER, agent_session_id TEXT, runtime_id TEXT, runtime_incarnation_id TEXT, execution_lease_id TEXT, status TEXT);
              CREATE TABLE agent_sessions(agent_session_id TEXT PRIMARY KEY, workspace_id TEXT, scope_kind TEXT, task_id TEXT, attempt_id TEXT, runtime_id TEXT, runtime_incarnation_id TEXT, status TEXT);
-             CREATE TABLE runtimes(runtime_id TEXT PRIMARY KEY, workspace_id TEXT, availability TEXT, current_incarnation_id TEXT);
+             CREATE TABLE runtimes(runtime_id TEXT PRIMARY KEY, availability TEXT, current_incarnation_id TEXT);
+             CREATE TABLE runtime_workspace_bindings(runtime_workspace_binding_id TEXT PRIMARY KEY, runtime_id TEXT, workspace_id TEXT, status TEXT, revoked_at TEXT, roles_json TEXT);
              CREATE TABLE runtime_incarnations(runtime_id TEXT, runtime_incarnation_id TEXT, recovery_state TEXT, PRIMARY KEY(runtime_id,runtime_incarnation_id));
              CREATE TABLE execution_leases(lease_id TEXT PRIMARY KEY, task_id TEXT, step_id TEXT, attempt_id TEXT, runtime_id TEXT, runtime_incarnation_id TEXT, fencing_token_digest TEXT, state TEXT, expires_at TEXT);
              CREATE TABLE workspace_roots(workspace_id TEXT, workspace_root_id TEXT, status TEXT, PRIMARY KEY(workspace_id,workspace_root_id));
@@ -5806,7 +6159,8 @@ mod attempt_file_write_grant_tests {
              INSERT INTO steps VALUES('step-1','task-1',1,'[{\"semantic_requirement\":\"workspace.file.replace\",\"operation_ids\":[\"workspace.file.replace\"],\"resource_scope\":{\"resource_refs\":[],\"operation_ids\":[\"workspace.file.replace\"],\"constraints\":{\"workspace_root_id\":\"root-1\",\"target_relative_path\":\"src/main.rs\",\"base_revision_digest\":\"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"max_bytes\":1048576}}}]','RUNNING','attempt-1');
              INSERT INTO attempts VALUES('attempt-1','task-1','step-1',1,'session-1','runtime-1','inc-1','lease-1','RUNNING');
              INSERT INTO agent_sessions VALUES('session-1','ws-1','ATTEMPT_EXECUTION','task-1','attempt-1','runtime-1','inc-1','ACTIVE');
-             INSERT INTO runtimes VALUES('runtime-1','ws-1','ONLINE','inc-1');
+             INSERT INTO runtimes VALUES('runtime-1','ONLINE','inc-1');
+             INSERT INTO runtime_workspace_bindings VALUES('rwb-1','runtime-1','ws-1','ACTIVE',NULL,'[\"EXECUTOR\"]');
              INSERT INTO runtime_incarnations VALUES('runtime-1','inc-1','READY');
              INSERT INTO execution_leases VALUES('lease-1','task-1','step-1','attempt-1','runtime-1','inc-1','sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd','ACTIVE','2099-01-01T00:00:00.000000000Z');
              INSERT INTO workspace_roots VALUES('ws-1','root-1','ACTIVE');

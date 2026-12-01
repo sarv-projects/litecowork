@@ -38,7 +38,7 @@ pub const HEADER_DEADLINE: Duration = Duration::from_secs(3);
 #[cfg(windows)]
 pub const BODY_DEADLINE: Duration = Duration::from_secs(30);
 #[cfg(windows)]
-pub const WRITE_DEADLINE: Duration = Duration::from_secs(3);
+pub const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 
 const ENDPOINT_DOMAIN: &[u8] = b"litecowork.local-operator-ipc.windows-endpoint.v1\0";
 const INSTANCE_CAPACITY: usize = 8;

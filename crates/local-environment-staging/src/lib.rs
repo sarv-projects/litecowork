@@ -14,7 +14,7 @@ mod output_budget;
 
 pub use file_replace::{
     BOUNDED_FILE_REPLACEMENT_MAX_BYTES, BoundedBlob, ContentDigest, FileWriteError, ReplaceOutcome,
-    WorkspaceConfinedPath, WorkspaceRootHandle, replace_approved_file,
+    WorkspaceConfinedPath, WorkspaceRootHandle, observe_file_digest, replace_approved_file,
 };
 pub use isolation_digest::{
     digest_of_canonical_json, digest_of_labels, digest_pinned_inputs, digest_root_set,
@@ -1614,6 +1614,18 @@ mod tests {
         assert_ne!(
             digest_of_canonical_json(&left),
             digest_of_canonical_json(&serde_json::json!({"a": 1, "b": 3}))
+        );
+    }
+
+    #[test]
+    fn canonical_json_digest_length_prefixes_strings_against_separator_collision() {
+        assert_ne!(
+            digest_of_canonical_json(&serde_json::json!(["a,sb"])),
+            digest_of_canonical_json(&serde_json::json!(["a", "b"]))
+        );
+        assert_ne!(
+            digest_of_canonical_json(&serde_json::json!("a,sb")),
+            digest_of_canonical_json(&serde_json::json!(["a", "b"]))
         );
     }
 

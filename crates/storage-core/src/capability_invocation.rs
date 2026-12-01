@@ -184,6 +184,47 @@ pub struct CommittedCapabilityDispatch {
     pub replayed: bool,
 }
 
+/// Internal Runtime request to CREATE an Effect-free connector READ Invocation.
+///
+/// Only CONVERSATION / TASK_PLANNING scopes are admitted. The writer resolves a
+/// live AgentSession + ACTIVE Activation that match the durable grant before
+/// INSERT; SQLite admission triggers remain the hard fence. Attempt-execution
+/// and Effect-bound writes must not use this path. No Operator route exposes
+/// this command as a free-standing public create API.
+#[derive(Clone, Debug)]
+pub struct CreateEffectFreeCapabilityInvocationCommit {
+    pub workspace_id: String,
+    pub runtime_id: String,
+    pub runtime_incarnation_id: String,
+    pub request_id: String,
+    pub invocation_id: String,
+    pub capability_grant_id: String,
+    pub scope_kind: String,
+    pub conversation_id: Option<String>,
+    pub task_id: Option<String>,
+    pub capability_ref: serde_json::Value,
+    pub operation: String,
+    pub request_digest: String,
+    pub execution_method: String,
+    pub event: CapabilityInvocationEventContext,
+}
+
+/// Internal Runtime request to DISPATCH an Effect-free connector READ Invocation.
+///
+/// Only CONVERSATION / TASK_PLANNING Invocations with `effect_id IS NULL` may use
+/// this path (sqlite-v38). Attempt-execution / Effect-bound writes must use
+/// `admit_capability_dispatch`. No Operator route exposes this command directly.
+#[derive(Clone, Debug)]
+pub struct AdmitEffectFreeInvocationDispatchCommit {
+    pub workspace_id: String,
+    pub runtime_id: String,
+    pub runtime_incarnation_id: String,
+    pub request_id: String,
+    pub invocation_id: String,
+    pub expected_invocation_version: u64,
+    pub event: CapabilityInvocationEventContext,
+}
+
 /// The combined Trust + ApprovalUse + Invocation + Effect admission writer.
 ///
 /// One authoritative transaction rechecks the live owner/lease, grant,
@@ -196,4 +237,24 @@ pub trait CapabilityDispatchStore: Send + Sync {
         &self,
         commit: AdmitCapabilityDispatchCommit,
     ) -> Result<CommittedCapabilityDispatch, StoreError>;
+
+    /// CREATE an Effect-free connector READ Invocation under live authority.
+    ///
+    /// Resolves ACTIVE AgentSession + Activation for the grant's Conversation
+    /// or Task-planning scope on this Runtime incarnation, then inserts
+    /// `CREATED` with `effect_id IS NULL`. Refuses Attempt-execution scope and
+    /// missing live authority before write.
+    fn create_effect_free_capability_invocation(
+        &self,
+        commit: CreateEffectFreeCapabilityInvocationCommit,
+    ) -> Result<CommittedCapabilityInvocation, StoreError>;
+
+    /// DISPATCH a connector READ Invocation that stays Effect-free.
+    ///
+    /// Refuses Attempt-execution scope and any row that already carries an
+    /// `effect_id`. Live-authority SQLite triggers still apply.
+    fn admit_effect_free_invocation_dispatch(
+        &self,
+        commit: AdmitEffectFreeInvocationDispatchCommit,
+    ) -> Result<CommittedCapabilityInvocation, StoreError>;
 }

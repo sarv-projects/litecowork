@@ -90,7 +90,8 @@ pub struct ExecutionEventContext {
     pub recorded_at: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct AttemptAdmissionEvents {
     pub attempt: ExecutionEventContext,
     pub lease: ExecutionEventContext,
@@ -223,6 +224,11 @@ pub struct AdmitStepAttempt {
     pub runtime_id: String,
     pub runtime_incarnation_id: String,
     pub environment_id: String,
+    /// When set with `endpoint_id`, lead admission commits ATTEMPT_PRIVATE Environment
+    /// metadata and a STARTING `ATTEMPT_EXECUTION` AgentSession in the same transaction.
+    /// When both are None, a pre-existing READY Environment is required (legacy CODE path).
+    pub agent_session_id: Option<String>,
+    pub endpoint_id: Option<String>,
     pub dependency_plan_digest: String,
     pub fencing_token_digest: String,
     pub issuer_key_version: u32,
@@ -232,7 +238,8 @@ pub struct AdmitStepAttempt {
     pub events: AttemptAdmissionEvents,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CommittedStepAttempt {
     pub task: TaskRecord,
     pub step: StepRecord,
@@ -412,6 +419,16 @@ pub trait StepAttemptStore: Send + Sync {
         &self,
         _command: AdmitStepAttempt,
     ) -> Result<CommittedStepAttempt, StoreError> {
+        Err(unsupported())
+    }
+    /// Bounded Task Attempt projection for Operator list. Absent Task → NotFound;
+    /// present Task with no Attempts → empty page. Never invents rows.
+    fn list_step_attempts(
+        &self,
+        _workspace_id: &str,
+        _task_id: &str,
+        _limit: usize,
+    ) -> Result<Vec<AttemptRecord>, StoreError> {
         Err(unsupported())
     }
     fn execution_lease_mutation_snapshot(
