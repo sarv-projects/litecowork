@@ -11,12 +11,23 @@ network, a credential service, or a compiled workspace.
 """
 
 import os
+import shlex
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _to_bash_path(path: Path) -> str:
+    posix = path.resolve().as_posix()
+    if os.name == "nt" and len(posix) >= 2 and posix[1] == ":":
+        bash_exe = shutil.which("bash") or ""
+        if "system32" in bash_exe.lower() or "windowsapps" in bash_exe.lower():
+            return f"/mnt/{posix[0].lower()}{posix[2:]}"
+    return posix
 
 # A uv stub that satisfies the pinned toolchain contract without doing any work:
 # it reports the pinned versions, reports an isolated interpreter, and treats
@@ -76,21 +87,35 @@ class CheckScriptBehaviourTests(unittest.TestCase):
             bin_directory.mkdir()
             for name, content in stubs.items():
                 executable = bin_directory / name
-                executable.write_text(f"#!/bin/sh\n{content}\n", encoding="utf-8")
+                executable.write_text(
+                    f"#!/bin/sh\n{content}\n", encoding="utf-8", newline="\n"
+                )
                 executable.chmod(0o755)
             marker = Path(temporary_directory) / "marker"
             environment_variables = os.environ.copy()
-            environment_variables["LITECOWORK_TEST_MARKER"] = str(marker)
-            if path is None:
-                environment_variables["PATH"] = (
-                    f"{bin_directory}:{environment_variables['PATH']}"
-                )
-            else:
-                environment_variables["PATH"] = path
+            environment_variables["LITECOWORK_TEST_MARKER"] = _to_bash_path(marker)
             if environment:
                 environment_variables.update(environment)
+            quoted_args = " ".join(shlex.quote(arg) for arg in arguments)
+            runner = Path(temporary_directory) / "_run_check.sh"
+            if path is None:
+                bash_bin = shlex.quote(_to_bash_path(bin_directory))
+                runner_body = (
+                    "#!/usr/bin/env bash\n"
+                    'tmpbin="$(mktemp -d)"\n'
+                    'trap \'rm -rf "$tmpbin"\' EXIT\n'
+                    f'cp -f {bash_bin}/* "$tmpbin/" 2>/dev/null || true\n'
+                    'chmod +x "$tmpbin"/* 2>/dev/null || true\n'
+                    f'PATH="$tmpbin:$PATH" bash scripts/check.sh {quoted_args}\n'
+                )
+            else:
+                runner_body = (
+                    "#!/usr/bin/env bash\n"
+                    f'PATH={shlex.quote(path)} bash scripts/check.sh {quoted_args}\n'
+                )
+            runner.write_text(runner_body, encoding="utf-8", newline="\n")
             result = subprocess.run(
-                ["bash", "scripts/check.sh", *arguments],
+                ["bash", _to_bash_path(runner)],
                 cwd=ROOT,
                 env=environment_variables,
                 capture_output=True,

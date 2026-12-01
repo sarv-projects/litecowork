@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://litecowork.dev/schemas/rich-presentation.schema.json",
   "title": "LiteCowork RichPresentationDocument",
-  "description": "A versioned, closed RichPresentation document. Rust and TypeScript owner validators reject non-finite numbers and integer-valued numbers with magnitude above 9007199254740991, including exponent notation. Generic JSON Schema number validation does not express this semantic constraint; clients must use the owner validator.",
+  "description": "Canonical declarative RichPresentation contract. JSON Schema shape validation is necessary but not sufficient: owner validators enforce exact source slices, renderer-version allowlists and cross-field bounds. Renderer contract version 1 is the five-kind semantic display profile. Renderer-v2 adds source-bound METRIC, CHART and SAFE_CALCULATOR with Rust/TypeScript validator parity and desktop CODE/UI, but is not provider-reachable: the current production publisher emits only exact TABLE/TEXT_SLICE after semantic settlement and no provider structured-intent ingress is wired. Citations, actions and host source references remain empty until a qualified owner binder is implemented. MCP Apps and host projections are separate owner objects, never RichPresentation blocks.",
   "type": "object",
   "required": [
     "schema_version",
@@ -47,17 +47,19 @@
     },
     "citations": {
       "type": "array",
-      "maxItems": 500,
+      "maxItems": 0,
       "items": {
         "$ref": "#/$defs/citation"
-      }
+      },
+      "description": "Reserved; non-empty values are rejected until a qualified owner binder exists."
     },
     "actions": {
       "type": "array",
-      "maxItems": 200,
+      "maxItems": 0,
       "items": {
         "$ref": "#/$defs/action"
-      }
+      },
+      "description": "Reserved; non-empty values are rejected until a qualified owner binder exists."
     },
     "accessibility_summary": {
       "type": "string",
@@ -607,281 +609,6 @@
           "type": "object",
           "required": [
             "kind",
-            "engine",
-            "source",
-            "accessible_summary"
-          ],
-          "properties": {
-            "kind": {
-              "const": "DIAGRAM"
-            },
-            "engine": {
-              "enum": [
-                "MERMAID",
-                "HOST_GRAPH"
-              ]
-            },
-            "source": {
-              "type": "string",
-              "maxLength": 50000
-            },
-            "accessible_summary": {
-              "type": "string",
-              "maxLength": 4000
-            },
-            "animation": {
-              "enum": [
-                "NONE",
-                "DRAW_ONCE",
-                "HIGHLIGHT_SEQUENCE"
-              ]
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "kind",
-            "resource_ref",
-            "media_kind",
-            "alt_text"
-          ],
-          "properties": {
-            "kind": {
-              "const": "MEDIA"
-            },
-            "resource_ref": {
-              "$ref": "#/$defs/resource_ref"
-            },
-            "media_kind": {
-              "enum": [
-                "IMAGE",
-                "ANIMATED_IMAGE",
-                "VIDEO"
-              ]
-            },
-            "alt_text": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 1000
-            },
-            "caption": {
-              "type": "string",
-              "maxLength": 1000
-            },
-            "autoplay": {
-              "const": false
-            },
-            "loop": {
-              "type": "boolean"
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "kind",
-            "items",
-            "state_persistence"
-          ],
-          "properties": {
-            "kind": {
-              "const": "CHECKLIST"
-            },
-            "items": {
-              "type": "array",
-              "maxItems": 100,
-              "items": {
-                "type": "object",
-                "required": [
-                  "id",
-                  "label"
-                ],
-                "properties": {
-                  "id": {
-                    "type": "string",
-                    "maxLength": 100
-                  },
-                  "label": {
-                    "type": "string",
-                    "maxLength": 500
-                  }
-                },
-                "additionalProperties": false
-              }
-            },
-            "state_persistence": {
-              "enum": [
-                "LOCAL_TRANSIENT",
-                "LOCAL_DURABLE"
-              ]
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "kind",
-            "items"
-          ],
-          "properties": {
-            "kind": {
-              "const": "DELIVERABLE_GROUP"
-            },
-            "title": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "items": {
-              "type": "array",
-              "maxItems": 50,
-              "items": {
-                "type": "object",
-                "required": [
-                  "artifact_ref",
-                  "title",
-                  "actions"
-                ],
-                "properties": {
-                  "artifact_ref": {
-                    "$ref": "#/$defs/artifact_ref"
-                  },
-                  "title": {
-                    "type": "string",
-                    "maxLength": 300
-                  },
-                  "subtitle": {
-                    "type": "string",
-                    "maxLength": 300
-                  },
-                  "actions": {
-                    "type": "array",
-                    "uniqueItems": true,
-                    "items": {
-                      "enum": [
-                        "OPEN",
-                        "PREVIEW",
-                        "DOWNLOAD",
-                        "OPEN_IN_WORKBENCH"
-                      ]
-                    }
-                  }
-                },
-                "additionalProperties": false
-              }
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "kind",
-            "artifact_refs"
-          ],
-          "properties": {
-            "kind": {
-              "const": "ARTIFACT_COLLECTION"
-            },
-            "title": {
-              "type": "string",
-              "maxLength": 300
-            },
-            "artifact_refs": {
-              "type": "array",
-              "maxItems": 2000,
-              "items": {
-                "$ref": "#/$defs/artifact_ref"
-              }
-            },
-            "initial_page_size": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 100
-            },
-            "bundle_artifact_ref": {
-              "$ref": "#/$defs/artifact_ref"
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "kind",
-            "projection_ref"
-          ],
-          "properties": {
-            "kind": {
-              "const": "HOST_PROJECTION"
-            },
-            "projection_ref": {
-              "type": "object",
-              "required": [
-                "projection_kind",
-                "source_id"
-              ],
-              "properties": {
-                "projection_kind": {
-                  "enum": [
-                    "TASK",
-                    "ATTEMPT",
-                    "USER_REQUEST",
-                    "APPROVAL",
-                    "ARTIFACT",
-                    "VERIFICATION",
-                    "EFFECT",
-                    "RUNTIME_STATUS",
-                    "COST",
-                    "QUOTA"
-                  ]
-                },
-                "source_id": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "kind",
-            "invocation_id",
-            "capability_ref",
-            "resource_ref",
-            "content_digest"
-          ],
-          "properties": {
-            "kind": {
-              "const": "MCP_APP"
-            },
-            "invocation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "capability_ref": {
-              "type": "object"
-            },
-            "resource_ref": {
-              "$ref": "#/$defs/resource_ref"
-            },
-            "content_digest": {
-              "$ref": "#/$defs/digest"
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "kind",
             "inputs",
             "formula_ast",
             "result_binding",
@@ -942,10 +669,17 @@
             },
             "output_format": {
               "type": "object",
-              "required": ["style"],
+              "required": [
+                "style"
+              ],
               "properties": {
                 "style": {
-                  "enum": ["NUMBER", "INTEGER", "PERCENTAGE", "CURRENCY"]
+                  "enum": [
+                    "NUMBER",
+                    "INTEGER",
+                    "PERCENTAGE",
+                    "CURRENCY"
+                  ]
                 },
                 "currency_code": {
                   "type": "string",
@@ -956,11 +690,27 @@
               "allOf": [
                 {
                   "if": {
-                    "properties": {"style": {"const": "CURRENCY"}},
-                    "required": ["style"]
+                    "properties": {
+                      "style": {
+                        "const": "CURRENCY"
+                      }
+                    },
+                    "required": [
+                      "style"
+                    ]
                   },
-                  "then": {"required": ["currency_code"]},
-                  "else": {"not": {"required": ["currency_code"]}}
+                  "then": {
+                    "required": [
+                      "currency_code"
+                    ]
+                  },
+                  "else": {
+                    "not": {
+                      "required": [
+                        "currency_code"
+                      ]
+                    }
+                  }
                 }
               ]
             },
@@ -971,7 +721,7 @@
             }
           },
           "additionalProperties": false,
-            "description": "Renderer-v2 only. Inputs are view-local, initialized from exact numeric semantic table cells, constrained to declared finite bounds and never persisted or submitted by this component. The Rust validator validates the bounded AST and evaluates it at the exact initial inputs; result_binding must point to the matching finite numeric result in the semantic table within the documented binary64 tolerance. The UI must display the registered formula expression and keep fallback_text as semantic text. PERCENTAGE formatting and explicit three-letter CURRENCY formatting are presentation only; currency_code must appear in the answer. Unsupported formatting shows fallback_text."
+          "description": "Renderer-v2 only. Inputs are view-local, initialized from exact numeric semantic table cells, constrained to declared finite bounds and never persisted or submitted by this component. The Rust validator validates the bounded AST and evaluates it at the exact initial inputs; result_binding must point to the matching finite numeric result in the semantic table within the documented binary64 tolerance. The UI must display the registered formula expression and keep fallback_text as semantic text. PERCENTAGE formatting and explicit three-letter CURRENCY formatting are presentation only; currency_code must appear in the answer. Unsupported formatting shows fallback_text."
         }
       ]
     },
@@ -994,54 +744,47 @@
         "origin": {
           "enum": [
             "SEMANTIC_MESSAGE",
-            "MODEL_INTENT",
-            "TOOL_RESULT_TEMPLATE",
-            "ARTIFACT_BINDING",
-            "RESOURCE_BINDING",
-            "CORE_PROJECTION",
-            "MCP_APP"
-          ]
-        },
-        "agent_session_id": {
-          "type": "string",
-          "minLength": 1
-        },
-        "invocation_id": {
-          "type": "string",
-          "minLength": 1
+            "MODEL_INTENT"
+          ],
+          "description": "Only semantic message and validated model-intent provenance are admitted by renderer-v1/v2."
         },
         "resource_refs": {
           "type": "array",
-          "maxItems": 100,
+          "maxItems": 0,
           "items": {
             "$ref": "#/$defs/resource_ref"
-          }
+          },
+          "description": "Must be empty until a qualified source/evidence binder is implemented."
         },
         "artifact_refs": {
           "type": "array",
-          "maxItems": 100,
+          "maxItems": 0,
           "items": {
             "$ref": "#/$defs/artifact_ref"
-          }
+          },
+          "description": "Must be empty until a qualified source/evidence binder is implemented."
         },
         "evidence_refs": {
           "type": "array",
-          "maxItems": 100,
+          "maxItems": 0,
           "items": {
             "type": "string",
             "minLength": 1
-          }
+          },
+          "description": "Must be empty until a qualified source/evidence binder is implemented."
         },
         "verification_refs": {
           "type": "array",
-          "maxItems": 100,
+          "maxItems": 0,
           "items": {
             "type": "string",
             "minLength": 1
-          }
+          },
+          "description": "Must be empty until a qualified source/evidence binder is implemented."
         }
       },
-      "additionalProperties": false
+      "additionalProperties": false,
+      "description": "Per-block provenance is limited to semantic/message or validated model-intent origins. Host projections and MCP Apps are separate owner objects, not RichPresentation blocks."
     },
     "locator": {
       "oneOf": [
@@ -1235,6 +978,5 @@
       "additionalProperties": false,
       "description": "Exact cell in a committed semantic Markdown table. row_index is zero-based among data rows, excluding the header and separator; column_index is zero-based including the header column. Host validation checks the exact table and numeric cell."
     }
-  },
-  "description": "Canonical declarative RichPresentation contract. JSON Schema shape validation is necessary but not sufficient: owner validators enforce exact source slices, renderer-version allowlists and cross-field bounds. Renderer contract version 1 is the served profile. Renderer-v2 has Rust/TypeScript contract-parity CODE but remains USER-DIRECTED TARGET and unavailable until renderers, fallback and a production publisher are implemented and enabled together."
+  }
 }

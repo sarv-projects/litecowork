@@ -31,20 +31,64 @@
   "$defs": {
     "subscribe": {
       "type": "object",
-      "required": ["workspace_id", "projection_types"],
+      "required": [
+        "workspace_id",
+        "projection_types"
+      ],
       "properties": {
-        "workspace_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "conversation_ids": {"type": "array", "maxItems": 20, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
-        "task_ids": {"type": "array", "maxItems": 20, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
-        "runtime_ids": {"type": "array", "maxItems": 8, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 256}},
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "conversation_ids": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "task_ids": {
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "runtime_ids": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
         "projection_types": {
           "type": "array",
           "minItems": 1,
           "maxItems": 3,
           "uniqueItems": true,
-          "items": {"enum": ["conversation_presentation", "task_presentation", "runtime_inventory"]}
+          "items": {
+            "enum": [
+              "conversation_presentation",
+              "task_presentation",
+              "runtime_inventory"
+            ]
+          }
         },
-        "resume_cursor": {"type": "string", "minLength": 1, "maxLength": 14336}
+        "resume_cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 14336
+        }
       },
       "additionalProperties": false
     },
@@ -193,10 +237,19 @@
     },
     "runtime_inventory_notification": {
       "type": "object",
-      "required": ["runtime_id", "change_kind"],
+      "required": [
+        "runtime_id",
+        "change_kind"
+      ],
       "properties": {
-        "runtime_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "change_kind": {"const": "OFFERS_CHANGED"}
+        "runtime_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "change_kind": {
+          "const": "OFFERS_CHANGED"
+        }
       },
       "additionalProperties": false
     },
@@ -211,81 +264,225 @@
         "items"
       ],
       "properties": {
-        "workspace_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "task_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "origin_sequence": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,18})$"},
-        "computed_at": {"type": "string", "minLength": 1, "maxLength": 64, "format": "date-time"},
-        "freshness": {"enum": ["CURRENT", "STALE", "UNKNOWN"]},
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "origin_sequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18})$"
+        },
+        "computed_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "format": "date-time"
+        },
+        "freshness": {
+          "enum": [
+            "CURRENT",
+            "STALE",
+            "UNKNOWN"
+          ]
+        },
         "items": {
           "type": "array",
           "maxItems": 301,
-          "items": {"$ref": "#/$defs/task_presentation_item"}
+          "items": {
+            "$ref": "#/$defs/task_presentation_item"
+          }
         }
       },
       "additionalProperties": false
     },
     "task_presentation_item": {
       "type": "object",
-      "required": ["item_key", "kind", "payload_version", "source_refs", "order_key", "status", "payload", "freshness"],
+      "required": [
+        "item_key",
+        "kind",
+        "payload_version",
+        "source_refs",
+        "order_key",
+        "status",
+        "payload",
+        "freshness"
+      ],
       "properties": {
-        "item_key": {"type": "string", "minLength": 1, "maxLength": 256},
-        "kind": {"enum": ["TASK_CARD", "ACTIVITY", "ARTIFACT"]},
-        "payload_version": {"type": "integer", "const": 1},
+        "item_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "kind": {
+          "enum": [
+            "TASK_CARD",
+            "ACTIVITY",
+            "ARTIFACT"
+          ]
+        },
+        "payload_version": {
+          "type": "integer",
+          "const": 1
+        },
         "source_refs": {
           "type": "array",
           "maxItems": 4,
           "items": {
             "type": "object",
-            "required": ["kind", "id"],
+            "required": [
+              "kind",
+              "id"
+            ],
             "properties": {
-              "kind": {"enum": ["TASK", "STEP", "ARTIFACT_VERSION", "RESOURCE_REVISION"]},
-              "id": {"type": "string", "minLength": 1, "maxLength": 256},
-              "revision": {"type": "string", "maxLength": 128}
+              "kind": {
+                "enum": [
+                  "TASK",
+                  "STEP",
+                  "ARTIFACT_VERSION",
+                  "RESOURCE_REVISION"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "revision": {
+                "type": "string",
+                "maxLength": 128
+              }
             },
             "additionalProperties": false
           }
         },
-        "occurred_at": {"type": ["string", "null"], "maxLength": 64, "format": "date-time"},
-        "order_key": {"type": "string", "minLength": 1, "maxLength": 512},
-        "status": {"enum": ["IN_PROGRESS", "WAITING", "NEEDS_USER", "COMPLETE", "INCOMPLETE", "FAILED", "UNAVAILABLE", "UNKNOWN"]},
-        "label": {"type": ["string", "null"], "maxLength": 512},
+        "occurred_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "format": "date-time"
+        },
+        "order_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "status": {
+          "enum": [
+            "IN_PROGRESS",
+            "WAITING",
+            "NEEDS_USER",
+            "COMPLETE",
+            "INCOMPLETE",
+            "FAILED",
+            "UNAVAILABLE",
+            "UNKNOWN"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
         "payload": {
           "oneOf": [
             {
               "type": "object",
-              "required": ["task_id", "objective", "status"],
+              "required": [
+                "task_id",
+                "objective",
+                "status"
+              ],
               "properties": {
-                "task_id": {"type": "string", "minLength": 1, "maxLength": 256},
-                "objective": {"type": "string", "maxLength": 32768},
-                "status": {"type": "string", "maxLength": 64},
-                "step_summary": {"type": "string", "maxLength": 2048}
+                "task_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "objective": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "status": {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                "step_summary": {
+                  "type": "string",
+                  "maxLength": 2048
+                }
               },
               "additionalProperties": false
             },
             {
               "type": "object",
-              "required": ["summary"],
+              "required": [
+                "summary"
+              ],
               "properties": {
-                "summary": {"type": "string", "maxLength": 2048},
-                "detail": {"type": "string", "maxLength": 8192}
+                "summary": {
+                  "type": "string",
+                  "maxLength": 2048
+                },
+                "detail": {
+                  "type": "string",
+                  "maxLength": 8192
+                }
               },
               "additionalProperties": false
             },
             {
               "type": "object",
-              "required": ["artifact_id", "version", "display_name", "artifact_kind"],
+              "required": [
+                "artifact_id",
+                "version",
+                "display_name",
+                "artifact_kind"
+              ],
               "properties": {
-                "artifact_id": {"type": "string", "minLength": 1, "maxLength": 256},
-                "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-                "display_name": {"type": "string", "maxLength": 512},
-                "artifact_kind": {"type": "string", "maxLength": 128},
-                "verification_status": {"type": "string", "maxLength": 64}
+                "artifact_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "version": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "display_name": {
+                  "type": "string",
+                  "maxLength": 512
+                },
+                "artifact_kind": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "verification_status": {
+                  "type": "string",
+                  "maxLength": 64
+                }
               },
               "additionalProperties": false
             }
           ]
         },
-        "freshness": {"enum": ["CURRENT", "STALE", "UNKNOWN"]}
+        "freshness": {
+          "enum": [
+            "CURRENT",
+            "STALE",
+            "UNKNOWN"
+          ]
+        }
       },
       "additionalProperties": false
     },
@@ -302,31 +499,62 @@
         "activity_turn"
       ],
       "properties": {
-        "conversation_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "stream_cursor": {"type": "string", "minLength": 1, "maxLength": 2048},
-        "origin_sequence": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,18})$"},
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "stream_cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "origin_sequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18})$"
+        },
         "items": {
           "type": "array",
           "maxItems": 100,
-          "items": {"$ref": "#/$defs/conversation_presentation_message"}
+          "items": {
+            "$ref": "#/$defs/conversation_presentation_message"
+          }
         },
-        "next_cursor": {"type": ["string", "null"], "maxLength": 256},
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
         "active_turn": {
           "oneOf": [
-            {"$ref": "#/$defs/conversation_turn"},
-            {"type": "null"}
+            {
+              "$ref": "#/$defs/conversation_turn"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "retryable_turn": {
           "oneOf": [
-            {"$ref": "#/$defs/conversation_retryable_turn"},
-            {"type": "null"}
+            {
+              "$ref": "#/$defs/conversation_retryable_turn"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "activity_turn": {
           "oneOf": [
-            {"$ref": "#/$defs/conversation_activity_turn"},
-            {"type": "null"}
+            {
+              "$ref": "#/$defs/conversation_activity_turn"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -334,34 +562,78 @@
     },
     "conversation_projection_upsert": {
       "type": "object",
-      "required": ["conversation_id", "stream_cursor", "origin_sequence", "item"],
+      "required": [
+        "conversation_id",
+        "stream_cursor",
+        "origin_sequence",
+        "item"
+      ],
       "properties": {
-        "conversation_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "stream_cursor": {"type": "string", "minLength": 1, "maxLength": 2048},
-        "origin_sequence": {"type": "string", "pattern": "^(0|[1-9][0-9]{0,18})$"},
-        "item": {"$ref": "#/$defs/conversation_presentation_message"}
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "stream_cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "origin_sequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]{0,18})$"
+        },
+        "item": {
+          "$ref": "#/$defs/conversation_presentation_message"
+        }
       },
       "additionalProperties": false
     },
     "conversation_presentation_message": {
       "type": "object",
-      "required": ["message", "rich_presentation", "linked_items", "turn_status"],
+      "required": [
+        "message",
+        "rich_presentation",
+        "linked_items",
+        "turn_status"
+      ],
       "properties": {
-        "message": {"$ref": "#/$defs/conversation_message"},
+        "message": {
+          "$ref": "#/$defs/conversation_message"
+        },
         "rich_presentation": {
           "oneOf": [
-            {"$ref": "#/$defs/rich_presentation_ref"},
-            {"type": "null"}
+            {
+              "$ref": "#/$defs/rich_presentation_ref"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "linked_items": {
           "type": "array",
           "maxItems": 200,
-          "items": {"$ref": "#/$defs/presentation_item"}
+          "items": {
+            "$ref": "#/$defs/presentation_item"
+          }
         },
         "turn_status": {
-          "type": ["string", "null"],
-          "enum": ["OPEN", "RUNNING", "WAITING_USER", "WAITING_DEPENDENCY", "CANCEL_REQUESTED", "COMPLETED", "FAILED", "CANCELLED", null],
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "OPEN",
+            "RUNNING",
+            "WAITING_USER",
+            "WAITING_DEPENDENCY",
+            "CANCEL_REQUESTED",
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED",
+            null
+          ],
           "description": "Canonical status of the exact owning Conversation turn from the same SQLite snapshot; null when this message has no exact same-Conversation turn. Read-only lineage metadata, never command authority."
         }
       },
@@ -369,23 +641,78 @@
     },
     "conversation_message": {
       "type": "object",
-      "required": ["message_id", "conversation_id", "author", "role", "content", "created_at"],
+      "required": [
+        "message_id",
+        "conversation_id",
+        "author",
+        "role",
+        "content",
+        "created_at"
+      ],
       "properties": {
-        "message_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "conversation_id": {"type": "string", "minLength": 1, "maxLength": 256},
+        "message_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "author": {
           "type": "object",
-          "required": ["principal_id", "kind"],
+          "required": [
+            "principal_id",
+            "kind"
+          ],
           "properties": {
-            "principal_id": {"type": "string", "minLength": 1, "maxLength": 256},
-            "kind": {"enum": ["USER", "SERVICE", "RUNTIME", "AGENT", "CHANNEL_IDENTITY"]}
+            "principal_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "kind": {
+              "enum": [
+                "USER",
+                "SERVICE",
+                "RUNTIME",
+                "AGENT",
+                "CHANNEL_IDENTITY"
+              ]
+            }
           },
           "additionalProperties": false
         },
-        "role": {"enum": ["USER", "AGENT", "SYSTEM_NOTICE", "CHANNEL"]},
-        "agent_session_id": {"type": ["string", "null"], "maxLength": 256},
-        "agent_binding_id": {"type": ["string", "null"], "maxLength": 256},
-        "turn_id": {"type": ["string", "null"], "maxLength": 256},
+        "role": {
+          "enum": [
+            "USER",
+            "AGENT",
+            "SYSTEM_NOTICE",
+            "CHANNEL"
+          ]
+        },
+        "agent_session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "agent_binding_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "turn_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
         "content": {
           "type": "array",
           "maxItems": 128,
@@ -393,17 +720,41 @@
             "oneOf": [
               {
                 "type": "object",
-                "required": ["kind", "text"],
-                "properties": {"kind": {"const": "TEXT"}, "text": {"type": "string", "maxLength": 262144}},
+                "required": [
+                  "kind",
+                  "text"
+                ],
+                "properties": {
+                  "kind": {
+                    "const": "TEXT"
+                  },
+                  "text": {
+                    "type": "string",
+                    "maxLength": 262144
+                  }
+                },
                 "additionalProperties": false
               },
               {
                 "type": "object",
-                "required": ["kind", "resource_ref"],
+                "required": [
+                  "kind",
+                  "resource_ref"
+                ],
                 "properties": {
-                  "kind": {"const": "RESOURCE"},
-                  "resource_ref": {"$ref": "#/$defs/resource_ref"},
-                  "display_name": {"type": ["string", "null"], "maxLength": 512}
+                  "kind": {
+                    "const": "RESOURCE"
+                  },
+                  "resource_ref": {
+                    "$ref": "#/$defs/resource_ref"
+                  },
+                  "display_name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 512
+                  }
                 },
                 "additionalProperties": false
               }
@@ -413,97 +764,340 @@
         "resource_refs": {
           "type": "array",
           "maxItems": 128,
-          "items": {"$ref": "#/$defs/resource_ref"}
+          "items": {
+            "$ref": "#/$defs/resource_ref"
+          }
         },
-        "created_at": {"type": "string", "minLength": 1, "maxLength": 64}
+        "created_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        }
       },
       "additionalProperties": false
     },
     "resource_ref": {
       "type": "object",
-      "required": ["workspace_id", "resource_id"],
+      "required": [
+        "workspace_id",
+        "resource_id"
+      ],
       "properties": {
-        "workspace_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "resource_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "revision_id": {"type": ["string", "null"], "maxLength": 256}
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "resource_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        }
       },
       "additionalProperties": false
     },
     "rich_presentation_ref": {
       "type": "object",
-      "required": ["presentation_id", "message_id", "schema_version", "renderer_contract_version", "semantic_content_digest", "document_digest", "document_size_bytes", "availability"],
+      "required": [
+        "presentation_id",
+        "message_id",
+        "schema_version",
+        "renderer_contract_version",
+        "semantic_content_digest",
+        "document_digest",
+        "document_size_bytes",
+        "availability"
+      ],
       "properties": {
-        "presentation_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "message_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "schema_version": {"type": "integer", "const": 1},
-        "renderer_contract_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-        "semantic_content_digest": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
-        "document_digest": {"type": "string", "pattern": "^sha256:[a-f0-9]{64}$"},
-        "document_size_bytes": {"type": "integer", "minimum": 1, "maximum": 524288},
-        "availability": {"enum": ["AVAILABLE", "FETCHING", "UNAVAILABLE", "POLICY_OMITTED", "UNSUPPORTED_VERSION", "INTEGRITY_FAILED"]}
+        "presentation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "message_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "schema_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "renderer_contract_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "semantic_content_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "document_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "document_size_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 524288
+        },
+        "availability": {
+          "enum": [
+            "AVAILABLE",
+            "FETCHING",
+            "UNAVAILABLE",
+            "POLICY_OMITTED",
+            "UNSUPPORTED_VERSION",
+            "INTEGRITY_FAILED"
+          ]
+        }
       },
       "additionalProperties": false
     },
     "conversation_turn": {
       "type": "object",
-      "required": ["turn_id", "version", "status", "retry_ordinal", "presentation_preference"],
+      "required": [
+        "turn_id",
+        "version",
+        "status",
+        "retry_ordinal",
+        "presentation_preference"
+      ],
       "properties": {
-        "turn_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-        "status": {"enum": ["OPEN", "RUNNING", "WAITING_USER", "WAITING_DEPENDENCY", "CANCEL_REQUESTED"]},
-        "retry_ordinal": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "presentation_preference": {"enum": ["AUTO", "SIMPLE", "RICH"]}
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "OPEN",
+            "RUNNING",
+            "WAITING_USER",
+            "WAITING_DEPENDENCY",
+            "CANCEL_REQUESTED"
+          ]
+        },
+        "retry_ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "presentation_preference": {
+          "enum": [
+            "AUTO",
+            "SIMPLE",
+            "RICH"
+          ]
+        }
       },
       "additionalProperties": false
     },
     "conversation_retryable_turn": {
       "type": "object",
-      "required": ["turn_id", "version", "retry_ordinal", "reason_code"],
+      "required": [
+        "turn_id",
+        "version",
+        "retry_ordinal",
+        "reason_code"
+      ],
       "properties": {
-        "turn_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
-        "retry_ordinal": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "reason_code": {"type": ["string", "null"], "maxLength": 128}
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "retry_ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        }
       },
       "additionalProperties": false
     },
     "conversation_activity_turn": {
       "type": "object",
-      "required": ["turn_id", "retry_ordinal", "status"],
+      "required": [
+        "turn_id",
+        "retry_ordinal",
+        "status"
+      ],
       "properties": {
-        "turn_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "retry_ordinal": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
-        "status": {"enum": ["OPEN", "RUNNING", "WAITING_USER", "WAITING_DEPENDENCY", "CANCEL_REQUESTED", "COMPLETED", "FAILED", "CANCELLED"]}
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "retry_ordinal": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "enum": [
+            "OPEN",
+            "RUNNING",
+            "WAITING_USER",
+            "WAITING_DEPENDENCY",
+            "CANCEL_REQUESTED",
+            "COMPLETED",
+            "FAILED",
+            "CANCELLED"
+          ]
+        }
       },
       "additionalProperties": false
     },
     "presentation_item": {
       "type": "object",
-      "required": ["item_key", "kind", "payload_version", "source_refs", "order_key", "freshness", "payload"],
+      "required": [
+        "item_key",
+        "kind",
+        "payload_version",
+        "source_refs",
+        "order_key",
+        "freshness",
+        "payload"
+      ],
       "properties": {
-        "item_key": {"type": "string", "minLength": 1, "maxLength": 256},
-        "kind": {"enum": ["TEXT", "ACTIVITY", "TASK_CARD", "USER_REQUEST", "APPROVAL", "ARTIFACT", "CITATION", "CODE", "DIFF", "TABLE", "CHART", "IMAGE", "BROWSER", "TERMINAL", "MCP_APP", "ERROR", "UNSUPPORTED"]},
-        "payload_version": {"type": "integer", "minimum": 1, "maximum": 9007199254740991},
+        "item_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "kind": {
+          "enum": [
+            "TEXT",
+            "ACTIVITY",
+            "TASK_CARD",
+            "USER_REQUEST",
+            "APPROVAL",
+            "ARTIFACT",
+            "CITATION",
+            "CODE",
+            "DIFF",
+            "TABLE",
+            "CHART",
+            "IMAGE",
+            "BROWSER",
+            "TERMINAL",
+            "MCP_APP",
+            "ERROR",
+            "UNSUPPORTED"
+          ]
+        },
+        "payload_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
         "source_refs": {
           "type": "array",
           "maxItems": 64,
           "items": {
             "type": "object",
-            "required": ["kind", "id"],
+            "required": [
+              "kind",
+              "id"
+            ],
             "properties": {
-              "kind": {"enum": ["MESSAGE", "TASK", "STEP", "RESOURCE_REVISION", "ARTIFACT_VERSION", "USER_REQUEST", "APPROVAL", "INVOCATION"]},
-              "id": {"type": "string", "minLength": 1, "maxLength": 256},
-              "revision": {"type": "string", "maxLength": 128}
+              "kind": {
+                "enum": [
+                  "MESSAGE",
+                  "TASK",
+                  "STEP",
+                  "RESOURCE_REVISION",
+                  "ARTIFACT_VERSION",
+                  "USER_REQUEST",
+                  "APPROVAL",
+                  "INVOCATION"
+                ]
+              },
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "revision": {
+                "type": "string",
+                "maxLength": 128
+              }
             },
             "additionalProperties": false
           }
         },
-        "occurred_at": {"type": ["string", "null"], "maxLength": 64, "format": "date-time"},
-        "order_key": {"type": "string", "minLength": 1, "maxLength": 256},
-        "status": {"type": ["string", "null"], "enum": ["IN_PROGRESS", "WAITING", "NEEDS_USER", "COMPLETE", "INCOMPLETE", "FAILED", "UNAVAILABLE", "UNKNOWN", null]},
-        "label": {"type": ["string", "null"], "maxLength": 512},
-        "freshness": {"enum": ["CURRENT", "STALE", "UNKNOWN"]},
-        "payload": {"type": "object", "maxProperties": 64}
+        "occurred_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64,
+          "format": "date-time"
+        },
+        "order_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "IN_PROGRESS",
+            "WAITING",
+            "NEEDS_USER",
+            "COMPLETE",
+            "INCOMPLETE",
+            "FAILED",
+            "UNAVAILABLE",
+            "UNKNOWN",
+            null
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "freshness": {
+          "enum": [
+            "CURRENT",
+            "STALE",
+            "UNKNOWN"
+          ]
+        },
+        "payload": {
+          "type": "object",
+          "maxProperties": 64
+        }
       },
       "additionalProperties": false
     },
@@ -555,38 +1149,175 @@
     },
     "turn_activity": {
       "type": "object",
-      "required": ["type", "workspace_id", "conversation_id", "turn_id", "retry_ordinal", "sequence", "kind", "status", "call_ref", "label"],
+      "required": [
+        "type",
+        "workspace_id",
+        "conversation_id",
+        "turn_id",
+        "retry_ordinal",
+        "sequence",
+        "kind",
+        "status",
+        "call_ref",
+        "label"
+      ],
       "properties": {
-        "type": {"const": "turn.activity"},
-        "workspace_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "conversation_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "turn_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "retry_ordinal": {"type": "integer", "minimum": 0},
-        "sequence": {"type": "integer", "minimum": 1, "maximum": 200},
-        "kind": {"enum": ["TOOL", "FILE", "PERMISSION", "TODO", "STEP", "CONTEXT"]},
-        "status": {"enum": ["STARTED", "PROGRESS", "SUCCEEDED", "FAILED", "ASKED", "UPDATED", "ENDED", "REDUCED"]},
-        "call_ref": {"type": ["string", "null"], "maxLength": 128},
-        "label": {"type": ["string", "null"], "maxLength": 128}
+        "type": {
+          "const": "turn.activity"
+        },
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "retry_ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "kind": {
+          "enum": [
+            "TOOL",
+            "FILE",
+            "PERMISSION",
+            "TODO",
+            "STEP",
+            "CONTEXT"
+          ]
+        },
+        "status": {
+          "enum": [
+            "STARTED",
+            "PROGRESS",
+            "SUCCEEDED",
+            "FAILED",
+            "ASKED",
+            "UPDATED",
+            "ENDED",
+            "REDUCED"
+          ]
+        },
+        "call_ref": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        }
       },
       "additionalProperties": false
     },
     "turn_permission": {
       "type": "object",
-      "required": ["type", "workspace_id", "conversation_id", "turn_id", "retry_ordinal", "sequence", "prompt_token", "state", "action", "resource_count", "resources"],
+      "required": [
+        "type",
+        "workspace_id",
+        "conversation_id",
+        "turn_id",
+        "retry_ordinal",
+        "sequence",
+        "prompt_token",
+        "state",
+        "action",
+        "resource_count",
+        "resources"
+      ],
       "properties": {
-        "type": {"const": "turn.permission"},
-        "workspace_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "conversation_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "turn_id": {"type": "string", "minLength": 1, "maxLength": 256},
-        "retry_ordinal": {"type": "integer", "minimum": 0},
-        "sequence": {"type": "integer", "minimum": 1, "maximum": 4096},
-        "prompt_token": {"type": "string", "minLength": 32, "maxLength": 128},
-        "state": {"enum": ["PENDING", "REPLYING", "ANSWERED", "OUTCOME_UNKNOWN", "SESSION_ENDED"]},
-        "action": {"type": "string", "minLength": 1, "maxLength": 128},
-        "explanation": {"type": ["string", "null"], "maxLength": 512},
-        "resource_count": {"type": "integer", "minimum": 0, "maximum": 64},
-        "resources": {"type": "array", "maxItems": 16, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
-        "decision": {"enum": ["ALLOW_ONCE", "REJECT_SESSION_PENDING", null]}
+        "type": {
+          "const": "turn.permission"
+        },
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "retry_ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "prompt_token": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128
+        },
+        "state": {
+          "enum": [
+            "PENDING",
+            "REPLYING",
+            "ANSWERED",
+            "OUTCOME_UNKNOWN",
+            "SESSION_ENDED"
+          ]
+        },
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "explanation": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "resource_count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "resources": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "decision": {
+          "enum": [
+            "ALLOW_ONCE",
+            "REJECT_SESSION_PENDING",
+            null
+          ]
+        }
       },
       "additionalProperties": false
     },
@@ -630,15 +1361,71 @@
       },
       "additionalProperties": false
     },
-    "draft_event": {
-      "oneOf": [
+    "draft_envelope": {
+      "type": "object",
+      "required": [
+        "type",
+        "workspace_id",
+        "conversation_id",
+        "turn_id",
+        "retry_ordinal",
+        "agent_session_id",
+        "draft_id",
+        "sequence"
+      ],
+      "properties": {
+        "type": {
+          "const": "rich.draft"
+        },
+        "workspace_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "conversation_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "turn_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "retry_ordinal": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "agent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "draft_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      }
+    },
+    "rich_draft": {
+      "allOf": [
         {
-          "allOf": [
-            {
-              "$ref": "#/$defs/draft_envelope"
-            },
+          "$ref": "#/$defs/draft_envelope"
+        },
+        {
+          "oneOf": [
             {
               "type": "object",
+              "required": [
+                "event",
+                "payload"
+              ],
               "properties": {
                 "event": {
                   "const": "DRAFT_STARTED"
@@ -647,22 +1434,14 @@
                   "type": "object",
                   "maxProperties": 0
                 }
-              },
+              }
+            },
+            {
+              "type": "object",
               "required": [
                 "event",
                 "payload"
               ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/draft_envelope"
-            },
-            {
-              "type": "object",
               "properties": {
                 "event": {
                   "const": "BLOCK_OPENED"
@@ -698,33 +1477,22 @@
                         "CARD",
                         "CALLOUT",
                         "TABLE",
+                        "METRIC",
                         "CHART",
-                        "DIAGRAM",
-                        "MEDIA",
-                        "CHECKLIST",
-                        "DELIVERABLE_GROUP",
-                        "ARTIFACT_COLLECTION"
+                        "SAFE_CALCULATOR"
                       ]
                     }
                   },
                   "additionalProperties": false
                 }
-              },
+              }
+            },
+            {
+              "type": "object",
               "required": [
                 "event",
                 "payload"
               ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/draft_envelope"
-            },
-            {
-              "type": "object",
               "properties": {
                 "event": {
                   "const": "TEXT_APPENDED"
@@ -748,22 +1516,14 @@
                   },
                   "additionalProperties": false
                 }
-              },
+              }
+            },
+            {
+              "type": "object",
               "required": [
                 "event",
                 "payload"
               ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/draft_envelope"
-            },
-            {
-              "type": "object",
               "properties": {
                 "event": {
                   "const": "BLOCK_REPLACED"
@@ -786,22 +1546,14 @@
                   },
                   "additionalProperties": false
                 }
-              },
+              }
+            },
+            {
+              "type": "object",
               "required": [
                 "event",
                 "payload"
               ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/draft_envelope"
-            },
-            {
-              "type": "object",
               "properties": {
                 "event": {
                   "const": "BLOCK_CLOSED"
@@ -820,22 +1572,14 @@
                   },
                   "additionalProperties": false
                 }
-              },
+              }
+            },
+            {
+              "type": "object",
               "required": [
                 "event",
                 "payload"
               ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/draft_envelope"
-            },
-            {
-              "type": "object",
               "properties": {
                 "event": {
                   "const": "DRAFT_FINALIZING"
@@ -844,22 +1588,14 @@
                   "type": "object",
                   "maxProperties": 0
                 }
-              },
+              }
+            },
+            {
+              "type": "object",
               "required": [
                 "event",
                 "payload"
               ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/draft_envelope"
-            },
-            {
-              "type": "object",
               "properties": {
                 "event": {
                   "const": "DRAFT_PUBLISHED"
@@ -872,27 +1608,20 @@
                   "properties": {
                     "presentation_id": {
                       "type": "string",
-                      "minLength": 1
+                      "minLength": 1,
+                      "maxLength": 256
                     }
                   },
                   "additionalProperties": false
                 }
-              },
+              }
+            },
+            {
+              "type": "object",
               "required": [
                 "event",
                 "payload"
               ],
-              "additionalProperties": false
-            }
-          ]
-        },
-        {
-          "allOf": [
-            {
-              "$ref": "#/$defs/draft_envelope"
-            },
-            {
-              "type": "object",
               "properties": {
                 "event": {
                   "const": "DRAFT_FAILED"
@@ -916,570 +1645,12 @@
                   },
                   "additionalProperties": false
                 }
-              },
-              "required": [
-                "event",
-                "payload"
-              ],
-              "additionalProperties": false
+              }
             }
           ]
         }
-      ]
-    },
-    "rich_draft": {
-      "oneOf": [
-        {
-          "type": "object",
-          "required": [
-            "type",
-            "workspace_id",
-            "conversation_id",
-            "turn_id",
-            "retry_ordinal",
-            "agent_session_id",
-            "draft_id",
-            "sequence",
-            "event",
-            "payload"
-          ],
-          "properties": {
-            "type": {
-              "const": "rich.draft"
-            },
-            "workspace_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "conversation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "turn_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retry_ordinal": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "agent_session_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "draft_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sequence": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "event": {
-              "const": "DRAFT_STARTED"
-            },
-            "payload": {
-              "type": "object",
-              "maxProperties": 0
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "type",
-            "workspace_id",
-            "conversation_id",
-            "turn_id",
-            "retry_ordinal",
-            "agent_session_id",
-            "draft_id",
-            "sequence",
-            "event",
-            "payload"
-          ],
-          "properties": {
-            "type": {
-              "const": "rich.draft"
-            },
-            "workspace_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "conversation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "turn_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retry_ordinal": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "agent_session_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "draft_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sequence": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "event": {
-              "const": "BLOCK_OPENED"
-            },
-            "payload": {
-              "type": "object",
-              "required": [
-                "block_id",
-                "index",
-                "block_kind"
-              ],
-              "properties": {
-                "block_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "parent_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "index": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 199
-                },
-                "block_kind": {
-                  "type": "string",
-                  "enum": [
-                    "TEXT_SLICE",
-                    "LAYOUT",
-                    "CARD",
-                    "CALLOUT",
-                    "TABLE",
-                    "CHART",
-                    "DIAGRAM",
-                    "MEDIA",
-                    "CHECKLIST",
-                    "DELIVERABLE_GROUP",
-                    "ARTIFACT_COLLECTION"
-                  ]
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "type",
-            "workspace_id",
-            "conversation_id",
-            "turn_id",
-            "retry_ordinal",
-            "agent_session_id",
-            "draft_id",
-            "sequence",
-            "event",
-            "payload"
-          ],
-          "properties": {
-            "type": {
-              "const": "rich.draft"
-            },
-            "workspace_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "conversation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "turn_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retry_ordinal": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "agent_session_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "draft_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sequence": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "event": {
-              "const": "TEXT_APPENDED"
-            },
-            "payload": {
-              "type": "object",
-              "required": [
-                "block_id",
-                "text"
-              ],
-              "properties": {
-                "block_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "text": {
-                  "type": "string",
-                  "maxLength": 16384
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "type",
-            "workspace_id",
-            "conversation_id",
-            "turn_id",
-            "retry_ordinal",
-            "agent_session_id",
-            "draft_id",
-            "sequence",
-            "event",
-            "payload"
-          ],
-          "properties": {
-            "type": {
-              "const": "rich.draft"
-            },
-            "workspace_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "conversation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "turn_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retry_ordinal": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "agent_session_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "draft_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sequence": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "event": {
-              "const": "BLOCK_REPLACED"
-            },
-            "payload": {
-              "type": "object",
-              "required": [
-                "block_id",
-                "block"
-              ],
-              "properties": {
-                "block_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                },
-                "block": {
-                  "type": "object",
-                  "maxProperties": 32
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "type",
-            "workspace_id",
-            "conversation_id",
-            "turn_id",
-            "retry_ordinal",
-            "agent_session_id",
-            "draft_id",
-            "sequence",
-            "event",
-            "payload"
-          ],
-          "properties": {
-            "type": {
-              "const": "rich.draft"
-            },
-            "workspace_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "conversation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "turn_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retry_ordinal": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "agent_session_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "draft_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sequence": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "event": {
-              "const": "BLOCK_CLOSED"
-            },
-            "payload": {
-              "type": "object",
-              "required": [
-                "block_id"
-              ],
-              "properties": {
-                "block_id": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 128
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "type",
-            "workspace_id",
-            "conversation_id",
-            "turn_id",
-            "retry_ordinal",
-            "agent_session_id",
-            "draft_id",
-            "sequence",
-            "event",
-            "payload"
-          ],
-          "properties": {
-            "type": {
-              "const": "rich.draft"
-            },
-            "workspace_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "conversation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "turn_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retry_ordinal": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "agent_session_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "draft_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sequence": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "event": {
-              "const": "DRAFT_FINALIZING"
-            },
-            "payload": {
-              "type": "object",
-              "maxProperties": 0
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "type",
-            "workspace_id",
-            "conversation_id",
-            "turn_id",
-            "retry_ordinal",
-            "agent_session_id",
-            "draft_id",
-            "sequence",
-            "event",
-            "payload"
-          ],
-          "properties": {
-            "type": {
-              "const": "rich.draft"
-            },
-            "workspace_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "conversation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "turn_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retry_ordinal": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "agent_session_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "draft_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sequence": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "event": {
-              "const": "DRAFT_PUBLISHED"
-            },
-            "payload": {
-              "type": "object",
-              "required": [
-                "presentation_id"
-              ],
-              "properties": {
-                "presentation_id": {
-                  "type": "string",
-                  "minLength": 1
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": [
-            "type",
-            "workspace_id",
-            "conversation_id",
-            "turn_id",
-            "retry_ordinal",
-            "agent_session_id",
-            "draft_id",
-            "sequence",
-            "event",
-            "payload"
-          ],
-          "properties": {
-            "type": {
-              "const": "rich.draft"
-            },
-            "workspace_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "conversation_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "turn_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "retry_ordinal": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "agent_session_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "draft_id": {
-              "type": "string",
-              "minLength": 1
-            },
-            "sequence": {
-              "type": "integer",
-              "minimum": 1
-            },
-            "event": {
-              "const": "DRAFT_FAILED"
-            },
-            "payload": {
-              "type": "object",
-              "required": [
-                "reason_class"
-              ],
-              "properties": {
-                "reason_class": {
-                  "type": "string",
-                  "enum": [
-                    "INVALID_INTENT",
-                    "LIMIT_EXCEEDED",
-                    "UNSUPPORTED",
-                    "COMPILER_FAILURE",
-                    "CANCELLED"
-                  ]
-                }
-              },
-              "additionalProperties": false
-            }
-          },
-          "additionalProperties": false
-        }
-      ]
+      ],
+      "unevaluatedProperties": false
     },
     "resync_required": {
       "type": "object",

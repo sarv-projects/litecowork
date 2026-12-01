@@ -172,6 +172,27 @@
     },
     {
       "method": "GET",
+      "path": "/v1/connections",
+      "openapi_path": "/connections",
+      "operation_id": "listConnections",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/connections/device-authorization/availability",
+      "openapi_path": "/connections/device-authorization/availability",
+      "operation_id": "getConnectionDeviceAuthorizationAvailability",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/connections/{connection_id}",
+      "openapi_path": "/connections/{connectionId}",
+      "operation_id": "getConnection",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "GET",
       "path": "/v1/conversation-permissions",
       "openapi_path": "/conversation-permissions",
       "operation_id": "listWorkspaceLiveConversationPermissions",
@@ -529,6 +550,20 @@
     },
     {
       "method": "GET",
+      "path": "/v1/tasks/{task_id}/attempts",
+      "openapi_path": "/tasks/{taskId}/attempts",
+      "operation_id": "listTaskAttempts",
+      "source": "apps/litecoworkd/src/task_attempt_operator.rs"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/effects",
+      "openapi_path": "/tasks/{taskId}/effects",
+      "operation_id": "listTaskEffects",
+      "source": "apps/litecoworkd/src/task_attempt_operator.rs"
+    },
+    {
+      "method": "GET",
       "path": "/v1/tasks/{task_id}/invocations",
       "openapi_path": "/tasks/{taskId}/invocations",
       "operation_id": "listTaskCapabilityInvocations",
@@ -561,6 +596,13 @@
       "openapi_path": "/tasks/{taskId}/progress",
       "operation_id": "getTaskProgress",
       "source": "apps/litecoworkd/src/presentation_operator.rs"
+    },
+    {
+      "method": "GET",
+      "path": "/v1/tasks/{task_id}/proposed-plan",
+      "openapi_path": "/tasks/{taskId}/proposed-plan",
+      "operation_id": "getTaskProposedPlan",
+      "source": "apps/litecoworkd/src/operator.rs"
     },
     {
       "method": "GET",
@@ -855,6 +897,55 @@
       "openapi_path": "/capability-grants/{grantId}/revoke",
       "operation_id": "revokeCapabilityGrant",
       "source": "apps/litecoworkd/src/trust_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connections/device-authorization",
+      "openapi_path": "/connections/device-authorization",
+      "operation_id": "beginConnectionDeviceAuthorization",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connections/device-authorization/{auth_attempt_id}/cancel",
+      "openapi_path": "/connections/device-authorization/{authAttemptId}/cancel",
+      "operation_id": "cancelConnectionDeviceAuthorization",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connections/device-authorization/{auth_attempt_id}/poll",
+      "openapi_path": "/connections/device-authorization/{authAttemptId}/poll",
+      "operation_id": "pollConnectionDeviceAuthorization",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connections/{connection_id}/disconnect",
+      "openapi_path": "/connections/{connectionId}/disconnect",
+      "operation_id": "disconnectConnection",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connections/{connection_id}/golden-read",
+      "openapi_path": "/connections/{connectionId}/golden-read",
+      "operation_id": "requestGoldenRead",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connections/{connection_id}/golden-write",
+      "openapi_path": "/connections/{connectionId}/golden-write",
+      "operation_id": "requestGoldenWrite",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/connections/{connection_id}/grants",
+      "openapi_path": "/connections/{connectionId}/grants",
+      "operation_id": "issueConnectorReadGrant",
+      "source": "apps/litecoworkd/src/connection_operator.rs"
     },
     {
       "method": "POST",
@@ -1166,6 +1257,27 @@
     },
     {
       "method": "POST",
+      "path": "/v1/tasks/{task_id}/attempts",
+      "openapi_path": "/tasks/{taskId}/attempts",
+      "operation_id": "admitTaskAttempt",
+      "source": "apps/litecoworkd/src/task_attempt_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/attempts/prepare-isolation",
+      "openapi_path": "/tasks/{taskId}/attempts/prepare-isolation",
+      "operation_id": "prepareTaskAttemptIsolation",
+      "source": "apps/litecoworkd/src/task_attempt_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/cancel",
+      "openapi_path": "/tasks/{taskId}/cancel",
+      "operation_id": "cancelTask",
+      "source": "apps/litecoworkd/src/task_attempt_operator.rs"
+    },
+    {
+      "method": "POST",
       "path": "/v1/tasks/{task_id}/lead-agent",
       "openapi_path": "/tasks/{taskId}/lead-agent",
       "operation_id": "changeTaskLeadAgent",
@@ -1173,10 +1285,24 @@
     },
     {
       "method": "POST",
+      "path": "/v1/tasks/{task_id}/plan-revisions",
+      "openapi_path": "/tasks/{taskId}/plan-revisions",
+      "operation_id": "submitTaskPlan",
+      "source": "apps/litecoworkd/src/operator.rs"
+    },
+    {
+      "method": "POST",
       "path": "/v1/tasks/{task_id}/spec-revisions",
       "openapi_path": "/tasks/{taskId}/spec-revisions",
       "operation_id": "reviseTaskSpec",
       "source": "apps/litecoworkd/src/operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/steps/{step_id}/recover",
+      "openapi_path": "/tasks/{taskId}/steps/{stepId}/recover",
+      "operation_id": "recoverTaskStep",
+      "source": "apps/litecoworkd/src/task_attempt_operator.rs"
     },
     {
       "method": "POST",
@@ -1326,16 +1452,6 @@
     },
     {
       "method": "GET",
-      "path": "/connections",
-      "operation_id": "listConnections"
-    },
-    {
-      "method": "GET",
-      "path": "/connections/{connectionId}",
-      "operation_id": "getConnection"
-    },
-    {
-      "method": "GET",
       "path": "/conversations/{conversationId}/messages",
       "operation_id": "listConversationMessages"
     },
@@ -1353,16 +1469,6 @@
       "method": "GET",
       "path": "/runtimes/{runtimeId}/incarnations",
       "operation_id": "listRuntimeIncarnations"
-    },
-    {
-      "method": "GET",
-      "path": "/tasks/{taskId}/attempts",
-      "operation_id": "listTaskAttempts"
-    },
-    {
-      "method": "GET",
-      "path": "/tasks/{taskId}/effects",
-      "operation_id": "listTaskEffects"
     },
     {
       "method": "GET",
@@ -1441,11 +1547,6 @@
     },
     {
       "method": "POST",
-      "path": "/connections/{connectionId}/disconnect",
-      "operation_id": "disconnectConnection"
-    },
-    {
-      "method": "POST",
       "path": "/conversations/{conversationId}/messages",
       "operation_id": "appendConversationMessage"
     },
@@ -1471,11 +1572,6 @@
     },
     {
       "method": "POST",
-      "path": "/tasks/{taskId}/attempts",
-      "operation_id": "admitTaskAttempt"
-    },
-    {
-      "method": "POST",
       "path": "/tasks/{taskId}/attempts/{attemptId}/return-control",
       "operation_id": "returnEnvironmentControl"
     },
@@ -1486,18 +1582,8 @@
     },
     {
       "method": "POST",
-      "path": "/tasks/{taskId}/cancel",
-      "operation_id": "cancelTask"
-    },
-    {
-      "method": "POST",
       "path": "/tasks/{taskId}/pause",
       "operation_id": "pauseTask"
-    },
-    {
-      "method": "POST",
-      "path": "/tasks/{taskId}/plan-revisions",
-      "operation_id": "submitTaskPlan"
     },
     {
       "method": "POST",
@@ -1508,11 +1594,6 @@
       "method": "POST",
       "path": "/tasks/{taskId}/steer",
       "operation_id": "steerTask"
-    },
-    {
-      "method": "POST",
-      "path": "/tasks/{taskId}/steps/{stepId}/recover",
-      "operation_id": "recoverTaskStep"
     },
     {
       "method": "POST",

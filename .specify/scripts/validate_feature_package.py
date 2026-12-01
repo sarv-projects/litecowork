@@ -41,7 +41,7 @@ SECTIONS = {
     "traceability": r"Traceability",
 }
 
-MD_LINK = re.compile(r"(?<!)\[[^\]]+\]\(([^)]+)\)")
+MD_LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 TASK_ID = re.compile(r"\b(\d{3}-T\d{2})\b")
 AC_ID = re.compile(r"\b(AC-\d{3})\b")
 TASK_HEADING = re.compile(r"(?m)^##\s+(\d{3}-T\d{2})\b")
@@ -53,6 +53,81 @@ EDGE = re.compile(
     re.M,
 )
 DEPENDENCIES = re.compile(r"(?m)^-\s*\*\*Depends on:\*\*\s*(.+?)\s*$")
+
+
+def task_heading_ids(tasks: str) -> list[str]:
+    """Return local task definitions, excluding IDs mentioned in prose or dependencies."""
+    return TASK_HEADING.findall(tasks)
+
+
+def _expand_task_reference(feature_id: str, expression: str) -> set[str]:
+    """Expand T01, T01-T03 and T01/T03 references for one feature ID."""
+    numbers: set[int] = set()
+    remaining = expression
+    for match in list(re.finditer(r"(?<!\w)T(\d{2})\s*[-–]\s*T?(\d{2})(?!\d)", remaining)):
+        start = int(match.group(1))
+        end = int(match.group(2))
+        if end < start:
+            continue
+        numbers.update(range(start, end + 1))
+        remaining = remaining.replace(match.group(0), " ", 1)
+    numbers.update(int(number) for number in re.findall(r"(?<!\w)T(\d{2})(?!\d)", remaining))
+    return {f"{feature_id}-T{number:02d}" for number in numbers}
+
+
+def parse_task_dependencies(dep_text: str, local_feature_id: str) -> tuple[set[str], set[str]]:
+    """Split a dependency expression into local graph edges and explicit foreign refs."""
+    local: set[str] = set()
+    external: set[str] = set()
+    remaining = dep_text
+
+    # Human-readable references such as "Feature 008 T29" or
+    # "Feature 005 T16/T17/T18" are explicit cross-package references.
+    task_sequence = r"T\d{2}(?:(?:\s*[-–]\s*T?\d{2})|(?:\s*(?:[/,]|\band\b)\s*T\d{2}))*"
+    feature_clause = re.compile(
+        rf"\bFeature\s+(\d{{3}})(?:\s*-\s*)?\s*({task_sequence})",
+        re.I,
+    )
+    for match in list(feature_clause.finditer(remaining)):
+        external.update(_expand_task_reference(match.group(1), match.group(2)))
+        remaining = remaining.replace(match.group(0), " ", 1)
+
+    # Canonical references carry their feature ID and cannot accidentally become
+    # a local Txx edge when another feature happens to use the same number.
+    canonical = re.compile(rf"(?<![\w-])(\d{{3}})-({task_sequence})(?!\d)", re.I)
+    for match in list(canonical.finditer(remaining)):
+        feature_id = match.group(1)
+        values = _expand_task_reference(feature_id, match.group(2))
+        if feature_id == local_feature_id:
+            local.update(values)
+        else:
+            external.update(values)
+        remaining = remaining.replace(match.group(0), " ", 1)
+
+    # Remaining unqualified references belong to the package whose TASKS file
+    # contains the dependency line. Expand local ranges and slash lists without
+    # treating the Txx portion of a canonical foreign ID as local.
+    local_ranges = re.compile(r"(?<![\w-])T(\d{2})\s*[-–]\s*T?(\d{2})(?!\d)")
+    for match in list(local_ranges.finditer(remaining)):
+        local.update(_expand_task_reference(local_feature_id, match.group(0)))
+        remaining = remaining.replace(match.group(0), " ", 1)
+    for match in re.finditer(r"(?<![\w-])T(\d{2})(?!\d)", remaining):
+        local.add(f"{local_feature_id}-T{match.group(1)}")
+
+    return local, external
+
+
+def all_task_heading_ids() -> set[str]:
+    """Read current package task headings for explicit cross-package validation."""
+    known: set[str] = set()
+    if not SPECS.is_dir():
+        return known
+    for path in sorted(SPECS.glob("[0-9][0-9][0-9]-*/TASKS.md")):
+        try:
+            known.update(task_heading_ids(path.read_text(encoding="utf-8")))
+        except OSError:
+            continue
+    return known
 
 
 def check_links(folder: Path) -> list[str]:
@@ -83,6 +158,7 @@ def check_task_graph(folder: Path, tasks: str) -> list[str]:
         return [f"{folder.name}: TASKS has no stable task headings"]
 
     graph: dict[str, set[str]] = {}
+    known_global = all_task_heading_ids()
     for index, match in enumerate(matches):
         task_id = match.group(1)
         start = match.start()
@@ -109,17 +185,14 @@ def check_task_graph(folder: Path, tasks: str) -> list[str]:
         dep_text = dep_match.group(1).strip().rstrip('.')
         deps: set[str] = set()
         if dep_text.upper() != "NONE":
-            tokens = re.findall(r"\bT(\d{2})(?:-T(\d{2}))?\b", dep_text)
-            if not tokens:
-                errors.append(f"{folder.name}: {task_id} has unparseable dependencies: {dep_text}")
-            for first, last in tokens:
-                begin = int(first)
-                finish = int(last or first)
-                if finish < begin:
+            for first, last in re.findall(r"(?<!\w)T(\d{2})\s*[-–]\s*T?(\d{2})(?!\d)", dep_text):
+                if int(last) < int(first):
                     errors.append(f"{folder.name}: {task_id} has descending dependency range {dep_text}")
-                    continue
-                for number in range(begin, finish + 1):
-                    deps.add(f"{prefix}-T{number:02d}")
+            deps, external_deps = parse_task_dependencies(dep_text, prefix)
+            if not deps and not external_deps:
+                errors.append(f"{folder.name}: {task_id} has unparseable dependencies: {dep_text}")
+            for dep in sorted(external_deps - known_global):
+                errors.append(f"{folder.name}: {task_id} depends on missing cross-package task {dep}")
         graph[task_id] = deps
 
     known = set(graph)
@@ -186,13 +259,16 @@ def check_feature(folder: Path) -> list[str]:
     if spec.count(bash_fence) != 1:
         errors.append(f"{folder.name}: SPEC must identify exactly one canonical fenced bash acceptance command")
 
-    task_ids = TASK_ID.findall(tasks)
+    task_ids = task_heading_ids(tasks)
     if not task_ids:
         errors.append(f"{folder.name}: TASKS has no stable task IDs")
     if len(task_ids) != len(set(task_ids)):
         errors.append(f"{folder.name}: duplicate task IDs")
 
-    spec_task_ids = set(TASK_ID.findall(spec))
+    spec_task_ids = {
+        task_id for task_id in TASK_ID.findall(spec)
+        if task_id.startswith(f"{folder.name[:3]}-")
+    }
     for task_id in sorted(spec_task_ids - set(task_ids)):
         errors.append(f"{folder.name}: SPEC references missing task {task_id}")
 

@@ -51,7 +51,7 @@ class BundleTool(unittest.TestCase):
         )
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.out = self.dir / "owner"

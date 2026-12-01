@@ -37,7 +37,7 @@ class DebConfig(unittest.TestCase):
 )
 class SignedChecksums(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(dir="/tmp")
+        self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name) / "gnupg"
         self.home.mkdir(mode=0o700)
@@ -85,15 +85,37 @@ class SignedChecksums(unittest.TestCase):
 
 
 class QualifyScript(unittest.TestCase):
+    @staticmethod
+    def _to_bash_path(path: Path) -> str:
+        posix = path.resolve().as_posix()
+        if os.name == "nt" and len(posix) >= 2 and posix[1] == ":":
+            bash_exe = shutil.which("bash") or ""
+            if "system32" in bash_exe.lower() or "windowsapps" in bash_exe.lower():
+                return f"/mnt/{posix[0].lower()}{posix[2:]}"
+        return posix
+
     def test_missing_deb_fails_and_missing_tool_is_blocked_not_pass(self):
+        qualify = self._to_bash_path(QUALIFY)
         result = subprocess.run(
-            ["bash", str(QUALIFY), "inspect", "/nonexistent.deb"], capture_output=True, text=True
+            ["bash", qualify, "inspect", "/nonexistent.deb"], capture_output=True, text=True
         )
         self.assertEqual(result.returncode, 1)
-        if not shutil.which("dpkg-deb"):
-            with tempfile.NamedTemporaryFile(suffix=".deb") as f:
+        has_dpkg_deb = (
+            subprocess.run(
+                ["bash", "-c", "command -v dpkg-deb >/dev/null 2>&1"],
+                capture_output=True,
+                check=False,
+            ).returncode
+            == 0
+        )
+        if not has_dpkg_deb:
+            with tempfile.TemporaryDirectory() as tmp:
+                fake_deb = Path(tmp) / "fake.deb"
+                fake_deb.write_bytes(b"")
                 result = subprocess.run(
-                    ["bash", str(QUALIFY), "inspect", f.name], capture_output=True, text=True
+                    ["bash", qualify, "inspect", self._to_bash_path(fake_deb)],
+                    capture_output=True,
+                    text=True,
                 )
             self.assertEqual(result.returncode, 3)
             self.assertIn("BLOCKED", result.stderr)

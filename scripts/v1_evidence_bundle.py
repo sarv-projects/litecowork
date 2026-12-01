@@ -159,9 +159,19 @@ def collect_facts(row_id: str, agent_version: str | None) -> dict[str, Any]:
     return facts
 
 
-def parse_attachment(spec: str) -> dict[str, str]:
-    path, _, rest = spec.partition(":")
+def split_attachment_spec(spec: str) -> tuple[str, str, str]:
+    search_from = 2 if len(spec) >= 2 and spec[0].isalpha() and spec[1] == ":" else 0
+    first_colon = spec.find(":", search_from)
+    if first_colon == -1:
+        return spec, "", ""
+    path = spec[:first_colon]
+    rest = spec[first_colon + 1 :]
     kind, _, storage_ref = rest.partition(":")
+    return path, kind, storage_ref
+
+
+def parse_attachment(spec: str) -> dict[str, str]:
+    path, kind, storage_ref = split_attachment_spec(spec)
     if not path or not kind or not storage_ref:
         raise BundleError(f"attachment must be PATH:KIND:STORAGE_REF, got {spec!r}")
     file_path = Path(path)
@@ -200,7 +210,7 @@ def assemble(arguments: argparse.Namespace) -> int:
     attachments_dir = None
     problems = validate_bundle(document, None, attachments_dir)
     for spec in arguments.attachment:
-        problems += [f"secret scan: {finding}" for finding in secret_findings([Path(spec.partition(':')[0])])]
+        problems += [f"secret scan: {finding}" for finding in secret_findings([Path(split_attachment_spec(spec)[0])])]
     if problems:
         print("bundle rejected:", file=sys.stderr)
         for problem in problems:

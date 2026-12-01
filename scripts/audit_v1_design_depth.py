@@ -51,6 +51,24 @@ def active_markdown():
                 files.append(path)
     return sorted(files)
 
+
+def feature_package_ids(root: Path = ROOT) -> tuple[set[str], set[str]]:
+    """Return active package IDs and IDs registered in specs/README.md."""
+    specs = root / "specs"
+    active = {
+        path.name[:3]
+        for path in specs.glob("[0-9][0-9][0-9]-*")
+        if path.is_dir()
+    }
+    manifest_path = specs / "README.md"
+    if not manifest_path.is_file():
+        return active, set()
+    manifest = {
+        match.group(1)
+        for match in re.finditer(r"(?m)^\|\s*(\d{3})\s*\|", manifest_path.read_text(encoding="utf-8-sig"))
+    }
+    return active, manifest
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--write", action="store_true")
@@ -92,7 +110,8 @@ def main() -> int:
     tables = set(re.findall(
         r"(?im)^CREATE TABLE(?: IF NOT EXISTS)?\s+([A-Za-z_]\w*)", migration
     ))
-    package_count = len(list((ROOT / "specs").glob("[0-9][0-9][0-9]-*")))
+    package_ids, manifest_package_ids = feature_package_ids()
+    package_count = len(package_ids)
     ui = read("docs/V1-UI-SCREEN-CONTRACT.md")
     ui_sections = re.findall(r"(?m)^## \d+\. (.+)$", ui)
     coverage = read("docs/V1-DESIGN-INDEX.md")
@@ -102,17 +121,22 @@ def main() -> int:
         for rel in owner_files:
             if not (ROOT / rel).is_file():
                 errors.append(f"{area}: missing owner document {rel}")
-    if package_count != 20:
-        errors.append(f"Expected 20 feature packages, found {package_count}")
+    if package_ids != manifest_package_ids:
+        missing_from_manifest = sorted(package_ids - manifest_package_ids)
+        missing_directories = sorted(manifest_package_ids - package_ids)
+        errors.append(
+            "Feature package directories and specs/README.md manifest differ: "
+            f"unregistered directories={missing_from_manifest}, missing directories={missing_directories}"
+        )
     if openapi_count != served_count + target_count:
         errors.append(
             f"OpenAPI/served inventory mismatch: {openapi_count} != {served_count}+{target_count}"
         )
     # Four routes are served outside OpenAPI until the Feature 014 Conversation contracts and
     # the pre-existing POST /v1/stream are promoted into operator-api.openapi.yaml.
-    if (served_count, outside_count, target_count) != (184, 4, 52):
+    if (served_count, outside_count, target_count) != (202, 4, 43):
         errors.append(
-            f"Composed route count drift: {(served_count, outside_count, target_count)}, expected (184, 4, 52)"
+            f"Composed route count drift: {(served_count, outside_count, target_count)}, expected (202, 4, 43)"
         )
     for required in ("Conversation", "Task", "Coworker", "Automation", "Discover",
                      "Library", "Workbench", "Settings"):

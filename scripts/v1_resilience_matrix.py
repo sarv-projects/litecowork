@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
+SCHEMA_DIRECTORY = REPOSITORY_ROOT / "docs" / "schemas"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import v1_store_probe as probe  # noqa: E402

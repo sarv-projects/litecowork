@@ -1,11 +1,21 @@
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+
+def _to_bash_path(path: Path) -> str:
+    posix = path.resolve().as_posix()
+    if os.name == "nt" and len(posix) >= 2 and posix[1] == ":":
+        bash_exe = shutil.which("bash") or ""
+        if "system32" in bash_exe.lower() or "windowsapps" in bash_exe.lower():
+            return f"/mnt/{posix[0].lower()}{posix[2:]}"
+    return posix
 
 import yaml
 
@@ -65,13 +75,25 @@ class CheckScriptToolchainTests(unittest.TestCase):
             for executable_name, content in executables.items():
                 executable = bin_directory / executable_name
                 executable.write_text(
-                    f"#!/bin/sh\n{content}\n", encoding="utf-8"
+                    f"#!/bin/sh\n{content}\n", encoding="utf-8", newline="\n"
                 )
                 executable.chmod(0o755)
             environment = os.environ.copy()
-            environment["PATH"] = f"{bin_directory}:{environment['PATH']}"
+            bash_bin = shlex.quote(_to_bash_path(bin_directory))
+            runner = Path(temporary_directory) / "_run_check.sh"
+            runner.write_text(
+                "#!/usr/bin/env bash\n"
+                'tmpbin="$(mktemp -d)"\n'
+                'trap \'rm -rf "$tmpbin"\' EXIT\n'
+                f'cp -f {bash_bin}/* "$tmpbin/" 2>/dev/null || true\n'
+                'rm -f "$tmpbin/_run_check.sh"\n'
+                'chmod +x "$tmpbin"/* 2>/dev/null || true\n'
+                'PATH="$tmpbin:$PATH" bash scripts/check.sh\n',
+                encoding="utf-8",
+                newline="\n",
+            )
             return subprocess.run(
-                ["bash", "scripts/check.sh"],
+                ["bash", _to_bash_path(runner)],
                 cwd=Path(__file__).resolve().parents[1],
                 env=environment,
                 capture_output=True,
@@ -86,7 +108,12 @@ class CheckScriptToolchainTests(unittest.TestCase):
         self.assertIn("Expected uv 0.12.23, found 0.0.0", result.stderr)
 
     def test_wrong_rust_version_fails_before_build(self):
-        result = self.run_with_stub("rustc", 'printf "rustc 0.0.0 (stub)\\n"')
+        result = self.run_with_stubs(
+            {
+                "uv": 'printf "uv 0.12.23\\n"',
+                "rustc": 'printf "rustc 0.0.0 (stub)\\n"',
+            }
+        )
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Expected Rust 1.98.1, found 0.0.0", result.stderr)
@@ -94,6 +121,7 @@ class CheckScriptToolchainTests(unittest.TestCase):
     def test_wrong_cargo_version_fails_before_uv_sync(self):
         result = self.run_with_stubs(
             {
+                "rustc": 'printf "rustc 1.98.1 (stub)\\n"',
                 "cargo": 'if [ "$1" = "--version" ]; then '
                 'printf "cargo 0.0.0 (stub)\\n"; else '
                 'printf "cargo unexpectedly invoked\\n" >&2; exit 99; fi',
@@ -108,12 +136,15 @@ class CheckScriptToolchainTests(unittest.TestCase):
         self.assertNotIn("uv unexpectedly invoked", result.stderr)
 
     def test_wrong_python_version_fails_before_checks(self):
-        result = self.run_with_stub(
-            "uv",
-            'if [ "$1" = "--version" ]; then echo "uv 0.12.23"; '
-            'elif [ "$1" = "sync" ]; then exit 0; '
-            'elif [ "$1" = "run" ]; then echo "Python 3.12.0"; '
-            'else exit 1; fi',
+        result = self.run_with_stubs(
+            {
+                "rustc": 'printf "rustc 1.98.1 (stub)\\n"',
+                "cargo": 'printf "cargo 1.98.1 (stub)\\n"',
+                "uv": 'if [ "$1" = "--version" ]; then echo "uv 0.12.23"; '
+                'elif [ "$1" = "sync" ]; then exit 0; '
+                'elif [ "$1" = "run" ]; then echo "Python 3.12.0"; '
+                'else exit 1; fi',
+            }
         )
 
         self.assertNotEqual(result.returncode, 0)
@@ -415,9 +446,9 @@ class CICoverageContractTests(unittest.TestCase):
                 encoding="utf-8"
             )
         self.assertIn("not semantic or runtime qualification", report)
-        self.assertIn("OpenAPI operations: 236", report)
-        self.assertIn("Composed Operator OpenAPI registrations: 184", report)
-        self.assertIn("OpenAPI target-only operations: 52", report)
+        self.assertIn("OpenAPI operations: 245", report)
+        self.assertIn("Composed Operator OpenAPI registrations: 202", report)
+        self.assertIn("OpenAPI target-only operations: 43", report)
         self.assertNotIn("Actual OpenAPI?", report)
 
     def test_freshness_helper_detects_stale_output_and_restores_snapshot(self):
@@ -429,33 +460,38 @@ class CICoverageContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary = Path(temporary_directory)
             output = temporary / "generated.txt"
-            output.write_text("reviewed\n", encoding="utf-8")
+            output.write_text("reviewed\n", encoding="utf-8", newline="\n")
             same_output = temporary / "same-output.sh"
-            same_output.write_text("printf 'reviewed\\n' > generated.txt\n", encoding="utf-8")
+            same_output.write_text(
+                "printf 'reviewed\\n' > generated.txt\n", encoding="utf-8", newline="\n"
+            )
             stale_output = temporary / "stale-output.sh"
-            stale_output.write_text("printf 'stale\\n' > generated.txt\n", encoding="utf-8")
+            stale_output.write_text(
+                "printf 'stale\\n' > generated.txt\n", encoding="utf-8", newline="\n"
+            )
             driver = temporary / "driver.sh"
             driver.write_text(
                 "\n".join(
                     (
                         "#!/usr/bin/env bash",
                         "set -Eeuo pipefail",
-                        f"cd {shlex.quote(str(temporary))}",
+                        f"cd {shlex.quote(_to_bash_path(temporary))}",
                         function,
                         "run_freshness_check generated.txt -- bash "
-                        + shlex.quote(str(same_output)),
+                        + shlex.quote(_to_bash_path(same_output)),
                         "if run_freshness_check generated.txt -- bash "
-                        + shlex.quote(str(stale_output))
+                        + shlex.quote(_to_bash_path(stale_output))
                         + "; then exit 1; fi",
                         "[[ \"$(<generated.txt)\" == reviewed ]]",
                     )
                 )
                 + "\n",
                 encoding="utf-8",
+                newline="\n",
             )
 
             result = subprocess.run(
-                ["bash", str(driver)], capture_output=True, text=True, check=False
+                ["bash", _to_bash_path(driver)], capture_output=True, text=True, check=False
             )
 
         self.assertEqual(result.returncode, 0, result.stderr)

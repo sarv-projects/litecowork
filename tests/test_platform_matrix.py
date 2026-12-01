@@ -166,7 +166,7 @@ class NativeHost(unittest.TestCase):
         self.assertEqual(cell(matrix, LINUX, "E2E-01")["state"], "STALE")
 
     def test_invalid_bundle_on_disk_is_ignored(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             good, bad = bundle(), bundle(journey="E2E-02")
             del bad["reviewer"]
             (Path(tmp) / "good.json").write_text(json.dumps(good))
@@ -221,7 +221,7 @@ class Declared(unittest.TestCase):
     def test_three_rows_rejected(self):
         document = copy.deepcopy(ROWS)
         document["rows"].append(copy.deepcopy(document["rows"][0]))
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "rows.json"
             path.write_text(json.dumps(document))
             with self.assertRaises(ValueError):

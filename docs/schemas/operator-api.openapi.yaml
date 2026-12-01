@@ -976,6 +976,26 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ApiError'}
         default: {$ref: '#/components/responses/Error'}
+  /tasks/{taskId}/proposed-plan:
+    get:
+      tags: [tasks]
+      operationId: getTaskProposedPlan
+      description: >-
+        Owner-facing Runtime-local pending plan proposal staged by a planning
+        session for Accept. Missing or expired rows return an empty items list.
+        This projection never invents steps and never implies an accepted
+        PlanRevision.
+      parameters: [{$ref: '#/components/parameters/TaskId'}]
+      responses:
+        '200':
+          description: Pending proposed plan steps (may be empty)
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProposedPlanResponse'}
+        default: {$ref: '#/components/responses/Error'}
   /tasks/{taskId}/plan-revisions:
     get:
       tags: [tasks]
@@ -1038,6 +1058,33 @@ paths:
                 type: array
                 items: {$ref: '#/components/schemas/Step'}
         default: {$ref: '#/components/responses/Error'}
+  /tasks/{taskId}/attempts/prepare-isolation:
+    post:
+      tags: [tasks]
+      operationId: prepareTaskAttemptIsolation
+      description: >-
+        Authenticated route plans an Attempt-private CandidateLaunchPlan, writes a
+        Runtime-local preparation journal intent, starts a held Bubblewrap Environment
+        scope when host prerequisites are Ready, and persists a Runtime-local
+        IsolationAttestation from observed held-scope dimensions. Network enforcement
+        remains UNKNOWN until a positive network probe exists; Attempt admission still
+        fails closed until every required dimension is ENFORCED. This route does not
+        admit an Attempt or start a native harness.
+      parameters:
+      - {$ref: '#/components/parameters/TaskId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: Held-scope IsolationAttestation persisted for later Attempt admission
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AttemptIsolationPreparationReceipt'}
+        '503':
+          description: Live held Environment scope, observation, or Runtime-local stores are unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        default: {$ref: '#/components/responses/Error'}
   /tasks/{taskId}/attempts:
     get:
       tags: [tasks]
@@ -1056,19 +1103,19 @@ paths:
       tags: [tasks]
       operationId: admitTaskAttempt
       description: >-
-        TARGET ONLY; no Operator handler is currently mounted. Admission is owner-authorized
-        only after a fresh ATTEMPT_PRIVATE Environment is prepared and attested outside
-        SQLite by a trusted idle supervisor holding the exact probed scope. Runtime writes
-        a private recovery intent before provider creation; no native harness, tool server,
-        credential or user code may start before admission. In one transaction recheck
-        Workspace, Task version/status, accepted plan, READY Step, current Runtime
-        incarnation and replay identity, then persist the public Environment identity,
-        Attempt, Step binding, lease, STARTING AgentSession and receipt. Resolve the exact
-        receipt, then use a one-time private handoff to start the native provider inside the
-        held scope. The service selects the current lead;
-        request data cannot assert Runtime, AgentBinding, Environment, attestation, grant,
-        lease, provider handle or transcript. If storage admission fails after preparation,
-        destroy or quarantine the unbound Environment before retry.
+        Authenticated route is mounted and fail-closes with DEPENDENCY_UNAVAILABLE until a
+        current-incarnation IsolationAttestation from a held ATTEMPT_PRIVATE Environment is
+        available to the Runtime-local store. Full admission remains owner-authorized only
+        after that attestation: Runtime writes a private recovery intent before provider
+        creation; no native harness, tool server, credential or user code may start before
+        admission. In one transaction recheck Workspace, Task version/status, accepted plan,
+        READY Step, current Runtime incarnation and replay identity, then persist the public
+        Environment identity, Attempt, Step binding, lease, STARTING AgentSession and receipt.
+        Resolve the exact receipt, then use a one-time private handoff to start the native
+        provider inside the held scope. The service selects the current lead; request data
+        cannot assert Runtime, AgentBinding, Environment, attestation, grant, lease, provider
+        handle or transcript. If storage admission fails after preparation, destroy or
+        quarantine the unbound Environment before retry.
       parameters:
       - {$ref: '#/components/parameters/TaskId'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -2903,7 +2950,7 @@ paths:
       parameters:
       - name: status
         in: query
-        schema: {type: string, enum: [CONNECTING, CONNECTED, DEGRADED, REAUTH_REQUIRED, DISCONNECTED]}
+        schema: {type: string, enum: [CONNECTING, CONNECTED, DEGRADED, REAUTH_REQUIRED, DISCONNECTED, REVOKED]}
       - {$ref: '#/components/parameters/Cursor'}
       - {$ref: '#/components/parameters/Limit'}
       responses:
@@ -2912,6 +2959,92 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ConnectionPage'}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/device-authorization:
+    post:
+      tags: [connections]
+      operationId: beginConnectionDeviceAuthorization
+      summary: Begin GitHub App device authorization (no browser callback)
+      description: >
+        Starts a Workspace-scoped AuthAttempt for GitHub App user-to-server device
+        flow. Returns only the user-visible verification URI and user code to the
+        authenticated settings surface. Device codes and token bytes never enter
+        this response, events, or logs. Target until ConnectionService is mounted.
+      parameters:
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BeginConnectionDeviceAuthorization'}
+      responses:
+        '201':
+          description: Device authorization pending
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeviceAuthorizationView'}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/device-authorization/availability:
+    get:
+      tags: [connections]
+      operationId: getConnectionDeviceAuthorizationAvailability
+      summary: Probe Connect GitHub readiness without starting an AuthAttempt
+      description: >
+        Returns whether a GitHub App client ID is configured and whether the OS
+        keystore answered a non-secret availability probe. Never returns client
+        IDs, tokens, device codes, or SecretRef locators.
+      responses:
+        '200':
+          description: Non-secret Connect readiness
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeviceAuthorizationAvailability'}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/device-authorization/{authAttemptId}/poll:
+    post:
+      tags: [connections]
+      operationId: pollConnectionDeviceAuthorization
+      summary: Poll a pending device authorization AuthAttempt
+      parameters:
+      - name: authAttemptId
+        in: path
+        required: true
+        schema: {type: string}
+      - {$ref: '#/components/parameters/IfMatch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: Current device authorization state without secrets
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeviceAuthorizationStateView'}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/device-authorization/{authAttemptId}/cancel:
+    post:
+      tags: [connections]
+      operationId: cancelConnectionDeviceAuthorization
+      summary: Cancel a pending device authorization AuthAttempt
+      parameters:
+      - name: authAttemptId
+        in: path
+        required: true
+        schema: {type: string}
+      - {$ref: '#/components/parameters/IfMatch'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      responses:
+        '200':
+          description: AuthAttempt cancelled; no usable Connection was created
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DeviceAuthorizationStateView'}
         default: {$ref: '#/components/responses/Error'}
   /connections/{connectionId}:
     get:
@@ -2946,6 +3079,94 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Connection'}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/{connectionId}/grants:
+    post:
+      tags: [connections]
+      operationId: issueConnectorReadGrant
+      description: >
+        Owner-issue an ACTIVE connector read grant for github.issues.read scoped to an
+        exact Connection and repository under a Conversation. Requires a CONNECTED
+        Connection. CONNECTED status alone never invents a grant. Responses never include
+        tokens or SecretRef IDs.
+      parameters:
+      - name: connectionId
+        in: path
+        required: true
+        schema: {type: string}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/IssueConnectorReadGrantRequest'}
+      responses:
+        '201':
+          description: Connector read grant committed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorReadGrant'}
+        '200':
+          description: Exact idempotent replay of the prior grant
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ConnectorReadGrant'}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/{connectionId}/golden-read:
+    post:
+      tags: [connections]
+      operationId: requestGoldenRead
+      description: >
+        Request the golden GitHub issues read through the Capability Broker. Requires a
+        CONNECTED Connection, an explicit connector read grant, and Invocation admission.
+        CONNECTED status alone is never sufficient. Responses never include tokens or
+        SecretRef IDs. Until grant load and Invocation admission are wired, the Operator
+        fails closed.
+      parameters:
+      - name: connectionId
+        in: path
+        required: true
+        schema: {type: string}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GoldenReadRequest'}
+      responses:
+        '200':
+          description: Bounded golden-read projection without credentials
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GoldenReadResult'}
+        default: {$ref: '#/components/responses/Error'}
+  /connections/{connectionId}/golden-write:
+    post:
+      tags: [connections]
+      operationId: requestGoldenWrite
+      description: >
+        Request the golden GitHub issue-comment write through the Capability Broker.
+        Requires CONNECTED Connection, exact Approval for the action digest, Invocation
+        admission and token broker resolution. CONNECTED status alone never dispatches.
+        Responses never include tokens or SecretRef IDs. Until Approval and admission are
+        wired, the Operator fails closed.
+      parameters:
+      - name: connectionId
+        in: path
+        required: true
+        schema: {type: string}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GoldenWriteRequest'}
+      responses:
+        '200':
+          description: Bounded golden-write receipt without credentials
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GoldenWriteResult'}
         default: {$ref: '#/components/responses/Error'}
   /channel-bindings:
     get:
@@ -4411,18 +4632,24 @@ paths:
       tags: [capabilities]
       operationId: issueMcpAppFrame
       description: >-
-        Issues one host-owned MCP App frame and its sandbox contract. The
-        App's server identity, resource URI, and content digest are resolved
-        from the MCP capability host this Runtime already observes, never from
-        the request body, so a client cannot claim another server's identity.
-        The frame origin is host-assigned, the iframe sandbox never carries
-        allow-same-origin, forms, popups, downloads, or top navigation, and the
-        Content-Security-Policy applies default-src 'none' with only the exact
-        declared domains. An absent or invalid declaration blocks every
-        external connection and resource; the host never invents a fallback
-        domain. The response carries the host-issued per-frame nonce that the
-        desktop injects into the isolated frame. This route issues the frame
-        contract only: it fetches no App bytes and dispatches no tool call.
+        Issues a host-owned MCP App frame descriptor only after its server
+        identity, resource URI and content digest have been resolved from the
+        Runtime-observed MCP capability host named by `host_instance_id`
+        (`RuntimeCapabilityRef::McpSkill`); callers cannot choose those
+        identities in the request body. This is observed-host plumbing, not a
+        Connection/Invocation grant check and not proof that a live MCP
+        Connection or CapabilityInvocation exists. This operation does not
+        fetch App bytes, dispatch a tool call, or by itself prove that the
+        desktop WebView is an isolated, protocol-conformant host. The desktop
+        MUST select the host profile defined by the pinned MCP Apps revision: a
+        web host uses its distinct-origin sandbox proxy and restricted inner
+        frame; a desktop/native host uses its separately specified direct-frame
+        path only when the native host boundary is proven. The frame MUST NOT
+        share LiteCowork's privileged host origin. Do not infer a safe sandbox
+        from a particular allow-same-origin flag alone. The response carries a
+        host-issued per-frame nonce used by later message validation against
+        that frame; this route alone does not make App support available on any
+        platform and does not forward tool calls through CapabilityInvocation.
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
       requestBody:
         required: true
@@ -4444,13 +4671,16 @@ paths:
       operationId: validateMcpAppMessage
       description: >-
         Validates one App bridge message against the host-issued frame. The
-        frame identity, the exact origin, the host-issued nonce, the bridge
-        method allowlist, the payload size bound, and the credential check are
-        all enforced before anything is accepted. A forged message, a CORS
-        escape, a replayed nonce, an unknown method, or a payload that carries
-        a credential is refused. The route validates and normalizes the message
-        only; a tool call is dispatched solely through the CapabilityInvocation
-        path with its own grant, Effect, and audit.
+        frame identity, the exact origin, equality with the host-issued
+        per-frame nonce, the bridge method allowlist, the payload size bound,
+        and the credential check are all enforced before anything is accepted.
+        A forged message, a CORS escape, a wrong or missing nonce, an unknown
+        method, or a payload that carries a credential is refused. This route
+        does not maintain a single-use replay ledger for the nonce: a matching
+        nonce remains acceptable until the frame expires. The route validates
+        and normalizes the message only; a tool call is dispatched solely
+        through the CapabilityInvocation path with its own grant, Effect, and
+        audit when that owner path exists.
       requestBody:
         required: true
         content:
@@ -5126,16 +5356,119 @@ components:
         restored_at: {type: string, format: date-time}
     Connection:
       type: object
-      required: [connection_id, workspace_id, external_provider_ref, status, created_at, updated_at, version]
+      required: [connection_id, workspace_id, external_provider_ref, status, remote_revocation, created_at, updated_at, version]
       properties:
         connection_id: {type: string}
         workspace_id: {type: string}
         external_provider_ref: {type: string}
         account_ref: {type: [string, 'null']}
-        status: {type: string, enum: [CONNECTING, CONNECTED, DEGRADED, REAUTH_REQUIRED, DISCONNECTED]}
+        status: {type: string, enum: [CONNECTING, CONNECTED, DEGRADED, REAUTH_REQUIRED, DISCONNECTED, REVOKED]}
+        remote_revocation: {type: string, enum: [CONFIRMED, OWNER_ACTION_REQUIRED, NOT_ATTEMPTED]}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         version: {type: integer, minimum: 1}
+    IssueConnectorReadGrantRequest:
+      type: object
+      additionalProperties: false
+      required: [conversation_id, repository_owner, repository_name]
+      properties:
+        conversation_id: {type: string, minLength: 1}
+        repository_owner: {type: string, minLength: 1}
+        repository_name: {type: string, minLength: 1}
+        expires_at: {type: [string, 'null'], format: date-time}
+    ConnectorReadGrant:
+      type: object
+      additionalProperties: false
+      required: [capability_grant_id, connection_id, conversation_id, operation_id, repository_owner, repository_name, expires_at]
+      properties:
+        capability_grant_id: {type: string, minLength: 1}
+        connection_id: {type: string, minLength: 1}
+        conversation_id: {type: [string, 'null']}
+        operation_id: {type: string, const: github.issues.read}
+        repository_owner: {type: string, minLength: 1}
+        repository_name: {type: string, minLength: 1}
+        expires_at: {type: string, format: date-time}
+    GoldenReadRequest:
+      type: object
+      additionalProperties: false
+      required: [repository_owner, repository_name]
+      properties:
+        repository_owner: {type: string, minLength: 1, maxLength: 100}
+        repository_name: {type: string, minLength: 1, maxLength: 100}
+    GoldenReadResult:
+      type: object
+      additionalProperties: false
+      required: [connection_id, repository, operation_id, http_status, body_bytes, truncated]
+      properties:
+        connection_id: {type: string, minLength: 1}
+        repository: {type: string, minLength: 1}
+        operation_id: {type: string, const: github.issues.read}
+        http_status: {type: integer, minimum: 100, maximum: 599}
+        body_bytes: {type: integer, minimum: 0}
+        truncated: {type: boolean}
+    GoldenWriteRequest:
+      type: object
+      additionalProperties: false
+      required: [repository_owner, repository_name, issue_number, body]
+      properties:
+        repository_owner: {type: string, minLength: 1, maxLength: 100}
+        repository_name: {type: string, minLength: 1, maxLength: 100}
+        issue_number: {type: integer, minimum: 1}
+        body: {type: string, maxLength: 65536}
+    GoldenWriteResult:
+      type: object
+      additionalProperties: false
+      required: [connection_id, repository, issue_number, operation_id, http_status]
+      properties:
+        connection_id: {type: string, minLength: 1}
+        repository: {type: string, minLength: 1}
+        issue_number: {type: integer, minimum: 1}
+        operation_id: {type: string, const: github.issues.comment.create}
+        http_status: {type: integer, minimum: 100, maximum: 599}
+    BeginConnectionDeviceAuthorization:
+      type: object
+      required: [workspace_id]
+      additionalProperties: false
+      properties:
+        workspace_id: {type: string}
+        provider_ref:
+          type: string
+          description: Fixed GitHub App provider identity for this golden Connection
+          default: github.app
+    DeviceAuthorizationView:
+      type: object
+      required: [auth_attempt_id, version, state, verification_uri, user_code, expires_at, poll_interval_seconds, requested_permissions]
+      additionalProperties: false
+      properties:
+        auth_attempt_id: {type: string}
+        version: {type: integer, minimum: 1}
+        state: {type: string, enum: [PENDING]}
+        verification_uri:
+          type: string
+          const: https://github.com/login/device
+        user_code: {type: string, minLength: 1, maxLength: 32}
+        expires_at: {type: string, format: date-time}
+        poll_interval_seconds: {type: integer, minimum: 1}
+        requested_permissions:
+          type: array
+          items: {type: string}
+          description: Provider App permission summary (Issues write); not a LiteCowork grant
+    DeviceAuthorizationAvailability:
+      type: object
+      required: [app_client_configured, keystore]
+      additionalProperties: false
+      properties:
+        app_client_configured: {type: boolean}
+        keystore: {type: string, enum: [AVAILABLE, UNAVAILABLE, UNKNOWN]}
+    DeviceAuthorizationStateView:
+      type: object
+      required: [auth_attempt_id, version, state]
+      additionalProperties: false
+      properties:
+        auth_attempt_id: {type: string}
+        version: {type: integer, minimum: 1}
+        state: {type: string, enum: [PENDING, AUTHORIZED, CANCELLED, DENIED, EXPIRED]}
+        connection_id: {type: [string, 'null']}
     ConnectionPage:
       type: object
       required: [items]
@@ -6190,6 +6523,27 @@ components:
         acceptance_criteria:
           type: array
           items: {$ref: '#/components/schemas/AcceptanceCriterion'}
+    ProposedPlanStep:
+      type: object
+      additionalProperties: false
+      required: [title, objective, dependencies]
+      properties:
+        title: {type: string, minLength: 1, maxLength: 512}
+        objective: {type: string, minLength: 1, maxLength: 16384}
+        logical_key: {type: [string, 'null'], maxLength: 128}
+        dependencies:
+          type: array
+          items: {type: string, maxLength: 128}
+    ProposedPlanResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/ProposedPlanStep'}
+        task_spec_revision: {type: [integer, 'null'], minimum: 1}
+        agent_session_id: {type: [string, 'null']}
     PlanRevision:
       type: object
       required: [task_id, revision, task_spec_revision, produced_by_agent_session_id, steps, created_at]
@@ -6421,6 +6775,50 @@ components:
       properties:
         attempt: {$ref: '#/components/schemas/Attempt'}
         receipt: {$ref: '#/components/schemas/CommandReceipt'}
+    AttemptIsolationPreparationReceipt:
+      type: object
+      additionalProperties: false
+      required:
+      - attempt_id
+      - environment_id
+      - workspace_id
+      - task_id
+      - runtime_id
+      - runtime_incarnation_id
+      - normalized_policy_digest
+      - pinned_input_set_digest
+      - readable_root_set_digest
+      - writable_root_set_digest
+      - filesystem_enforcement
+      - process_tree_enforcement
+      - network_enforcement
+      - resource_limit_enforcement
+      - observed_at_ms
+      - expires_at_ms
+      - idempotency_key
+      - request_digest
+      description: >-
+        Runtime-local IsolationAttestation summary returned after a held Bubblewrap scope
+        was observed. Not an Attempt admission receipt and not a capability grant.
+      properties:
+        attempt_id: {type: string, minLength: 1, maxLength: 200}
+        environment_id: {type: string, minLength: 1, maxLength: 200}
+        workspace_id: {type: string, minLength: 1, maxLength: 200}
+        task_id: {type: string, minLength: 1, maxLength: 200}
+        runtime_id: {type: string, minLength: 1, maxLength: 200}
+        runtime_incarnation_id: {type: string, minLength: 1, maxLength: 200}
+        normalized_policy_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        pinned_input_set_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        readable_root_set_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        writable_root_set_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
+        filesystem_enforcement: {type: string, enum: [ENFORCED, NOT_ENFORCED, UNKNOWN]}
+        process_tree_enforcement: {type: string, enum: [ENFORCED, NOT_ENFORCED, UNKNOWN]}
+        network_enforcement: {type: string, enum: [ENFORCED, NOT_ENFORCED, UNKNOWN]}
+        resource_limit_enforcement: {type: string, enum: [ENFORCED, NOT_ENFORCED, UNKNOWN]}
+        observed_at_ms: {type: integer}
+        expires_at_ms: {type: integer}
+        idempotency_key: {type: string, minLength: 1}
+        request_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
     RuntimeIncarnation:
       type: object
       required: [runtime_incarnation_id, runtime_id, process_started_at, litecowork_version, recovered_from_unclean_shutdown, recovery_state, version]
@@ -7669,12 +8067,58 @@ components:
         approval_id: {type: [string, 'null']}
         created_at: {type: string, format: date-time}
     SteerTaskRequest:
+      oneOf:
+      - {$ref: '#/components/schemas/SteerTaskTextRequest'}
+      - {$ref: '#/components/schemas/SteerTaskReviewBatchRequest'}
+      description: >-
+        Text steering or a revision-bound diff-comment batch. Review batches are
+        CHAT_ONLY and cannot approve, mutate TaskSpec, or write Effects. The server
+        enforces a 65,536-byte canonical request limit, including UTF-8 comment bodies.
+    SteerTaskTextRequest:
       type: object
       additionalProperties: false
-      required: [message]
+      required: [message, classification]
       properties:
-        message: {type: string, minLength: 1}
+        message: {type: string, minLength: 1, maxLength: 16000}
         classification: {type: string, enum: [CHAT_ONLY, TASK_SPEC_CHANGE, PLAN_HINT, URGENT_INTERRUPT, CANCEL]}
+        expected_task_spec_revision: {type: integer, minimum: 1}
+      allOf:
+      - if:
+          properties: {classification: {const: TASK_SPEC_CHANGE}}
+          required: [classification]
+        then: {required: [expected_task_spec_revision]}
+    SteerTaskReviewBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [classification, expected_task_spec_revision, review_comment_batch]
+      properties:
+        classification: {type: string, const: CHAT_ONLY}
+        expected_task_spec_revision: {type: integer, minimum: 1}
+        review_comment_batch: {$ref: '#/components/schemas/TaskReviewCommentBatch'}
+    TaskReviewCommentBatch:
+      type: object
+      additionalProperties: false
+      required: [base_revision, result_revision, diff_digest, comments]
+      properties:
+        base_revision: {type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$', description: Exact immutable Git object or owner-issued source snapshot identity for the displayed base.}
+        result_revision: {type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$', description: Exact immutable Git object or owner-issued source snapshot identity for the displayed result.}
+        diff_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$', description: SHA-256 of the canonical bounded diff bytes bound to the two source revisions.}
+        comments:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items: {$ref: '#/components/schemas/TaskReviewComment'}
+    TaskReviewComment:
+      type: object
+      additionalProperties: false
+      required: [path, side, start_line, end_line, selected_lines_digest, body]
+      properties:
+        path: {type: string, minLength: 1, maxLength: 1024, description: Normalized Workspace-relative POSIX path. Server rejects absolute/drive/UNC paths, empty or dot/dot-dot segments, backslashes, control characters, and any symlink/path resolution escaping the exact reviewed root.}
+        side: {type: string, enum: [BASE, RESULT]}
+        start_line: {type: integer, minimum: 1}
+        end_line: {type: integer, minimum: 1}
+        selected_lines_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$', description: SHA-256 of the exact selected line bytes together with the bound source revision and path.}
+        body: {type: string, minLength: 1, maxLength: 8192, description: User-authored comment. Server also enforces the total UTF-8 request byte bound.}
     ChangeLeadAgentRequest:
       type: object
       additionalProperties: false

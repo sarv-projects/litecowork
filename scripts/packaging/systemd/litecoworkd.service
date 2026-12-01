@@ -24,7 +24,7 @@ StateDirectoryMode=0700
 UMask=0077
 Restart=on-failure
 RestartSec=5
-TimeoutStopSec=60
+TimeoutStopSec=90
 KillSignal=SIGTERM
 
 # Hardening. ProtectSystem=full (not strict) is deliberate: Workspace roots

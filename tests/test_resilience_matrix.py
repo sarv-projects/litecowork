@@ -18,7 +18,7 @@ class ResilienceRunner(unittest.TestCase):
         original = module.fcntl
         module.fcntl = None
         try:
-            with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            with tempfile.TemporaryDirectory() as tmp:
                 state, observation = module.case_stale_lock(Path(tmp))
         finally:
             module.fcntl = original
@@ -32,7 +32,7 @@ class ResilienceRunner(unittest.TestCase):
         self.assertNotIn("import signal", top_level)
 
     def test_local_cases_pass_on_this_host(self):
-        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             state, _ = module.case_restart_mid_write(Path(tmp))
         self.assertEqual(state, "PASSED")
 

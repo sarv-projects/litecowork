@@ -1498,12 +1498,12 @@ def check_storage() -> None:
         for migration in migrations:
             number = int(re.search(r"sqlite-v(\d+)\.sql$", migration.name).group(1))
             if number > 1:
-                if number in (4, 6):
-                    # v4/v6 rebuild tables while immutable earlier triggers still
+                if number in (4, 6, 37):
+                    # v4/v6/v37 rebuild tables while immutable earlier triggers still
                     # reference those names. Match the migration-runner PRAGMAs.
                     db.executescript("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;")
                 db.executescript(migration.read_text(encoding="utf-8"))
-                if number in (4, 6):
+                if number in (4, 6, 37):
                     db.executescript("PRAGMA legacy_alter_table = OFF;")
         db.execute("PRAGMA foreign_keys = ON")
         problems = db.execute("PRAGMA foreign_key_check").fetchall()
