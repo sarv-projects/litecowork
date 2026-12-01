@@ -381,17 +381,37 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 - **Evidence:** native-Windows storage tests passed: create/read/history/receipt/aggregate-blob **1/1**; Coworker-default/override source, exact worker-profile policy and stale Coworker version **2/2**; explicit revision with Coworker source preserved and Workspace-head race **2/2**; v34 null preservation/backfill, foreign-profile rollback and v28-v34 replay **3/3**. Tauri projection **2/2**, Work provenance UI **2/2**, TypeScript, API generation and 20-package structural validation passed. The 2026-11-26 UI test-harness follow-up for the exact policy snapshot/legacy-null rendering file passed **2/2** on Node 24.21.0 in 101,473 ms after moving cleanup before imports and setting the Vite module-runner fetch timeout locally. This is harness CODE only. Exact run records are in `CURRENT-RUN.md`. This does not qualify Task execution or heterogeneous delegation.
 - **Stop:** a caller can supply snapshot authority, a mutable head is silently reread without revisioning, BlobStore work moves inside SQLite, old history is rewritten from current settings, or an Attempt loses its prior pin.
 
+## 015-T23 - Admit revision-bound Workbench review comments as typed Task steering (A-127)
+
+- **Status:** USER-DELEGATED TARGET / IN_REVIEW (2026-11-26); schema and contract direction recorded, source not started. Feature 008 owns comment authoring and preview; this task owns the Task steering request and durable receipt.
+- **Depends on:** T05 typed steering contract, T12/T13 control UI and request owner path; Feature 008-T28 revision-bound comment authoring; Feature 005-T21 exact Attempt worktree/diff identity.
+- **Cross-package prerequisites:** use the existing OpenAPI `POST /v1/tasks/{taskId}/steer` path and correct the accepted-target Rust/API contract to match it. Preserve the text body `message` and `classification`; add a closed typed review-batch variant in canonical OpenAPI and regenerate TypeScript types. Feature 005's live Attempt/lease admission and Feature 008's exact VCS diff remain runtime prerequisites; without them, the batch action stays unavailable.
+- **Owner:** Task Control, Conversation, Workbench, Storage, Operator/API, Security.
+- **Allowed paths:** crates/domain-task/src/; crates/storage-core/src/; crates/storage-sqlite/src/; apps/litecoworkd/src/; apps/litecowork-ui/src/tasks/; apps/litecowork-ui/src/workbench/ only through Feature 008-T28; docs/schemas/operator-api.openapi.yaml; generated operator types; this Feature 015 package; Feature 008 contracts; docs/CONTRADICTION-AND-ALIGNMENT-REGISTER.md; docs/IMPLEMENTATION-MASTER-PLAN.md; docs/V1-UI-ACTION-STATE-LEDGER.md; docs/SPEC-TASK-TRACEABILITY.md; adjacent focused tests; CURRENT-RUN.md.
+- **Contract:** Feature 015 SPEC §7/§14, TASK-RUNTIME Steering, canonical OpenAPI `steerTask`, Feature 008-T28, A-127.
+- **Change intent:** bind every batch to exact immutable base/result source revisions, canonical diff digest, normalized Workspace-relative paths, side, line range and selected-line digest. Revalidate the active Attempt, live lease, current diff and anchors at admission. Persist bounded comment bodies and canonical request digest in the existing v43 Task control-request record; events and ordinary logs contain identifiers, class, digest and outcome only. The exact user-approved content may be passed to the current selected agent only through that AgentModule's supported steering/input path; it remains the provider's private transcript, is never fetched back into LiteCowork projections, and is never forwarded to another agent. Reject stale anchors and require explicit re-anchor/review. This does not change TaskSpecRevision, create a patch or bypass file-write approval. Feature 008 shows the exact bundle and destination before submit. Cmd/Ctrl+Enter may activate only the focused, visible final confirmation after preview; it is never a global or background send shortcut. If typed steering is unavailable, Feature 008 keeps comments as a visible ordinary Conversation draft until the current single-flight turn settles and the user explicitly sends.
+- **Acceptance:**
+  - [ ] The request union has one canonical text form and one exact-diff comment-batch form; `classification` is CHAT_ONLY for comment batches and current Task/spec revisions are required.
+  - [ ] The service checks Task version, TaskSpec revision, active Attempt, lease epoch, base/result revisions, diff digest, normalized path and each selected-line digest before writing the durable request.
+  - [ ] Changed Task, Attempt, lease, diff or line anchor rejects atomically with no steering receipt; a user must re-anchor or discard.
+  - [ ] Exact idempotent replay returns the original receipt; event/log payloads never contain comment bodies, the user-approved batch is delivered only to its selected agent through the declared path, and private provider transcript data is never read back or shared.
+  - [ ] The accepted command cannot settle an Approval, grant, Effect or file write, and cannot mutate TaskSpecRevision.
+  - [ ] UI displays the full comment batch and destination before submit; keyboard submit is local to that final focused confirmation and accessible.
+- **Command:** focused schema/type generation, storage replay/race tests, stale-anchor denial tests, steering authorization tests and rendered Workbench review-flow tests.
+- **Evidence:** canonical schema, exact Task/Attempt/diff binding, replay/denial results and source revision in CURRENT-RUN.md.
+- **Stop:** a comment can be applied to a changed diff without user re-review, or its submit path bypasses typed steering/Conversation single-flight.
+
 ## 015-T21 - Package VERIFIED for V1
 
 - **Status:** NOT STARTED
-- **Depends on:** T01-T20, T22
+- **Depends on:** T01-T20, T22, T23
 - **Cross-package prerequisites:** Feature 019 release evidence bundle accepted.
 - **Owner:** Product, repository owner.
 - **Allowed paths:** `specs/015-task-control-delegation/`.
-- **Contract:** SPECIFICATION-STANDARD lifecycle; AC-001 to AC-022.
+- **Contract:** SPECIFICATION-STANDARD lifecycle; AC-001 to AC-024.
 - **Change intent:** assemble the evidence bundle (per-task revision, command, result, OS, harness, reviewer); move status ACCEPTED/LOCKED to IMPLEMENTING when T02 starts and to VERIFIED when every task closes and the owner signs off.
 - **Acceptance:**
-  - [ ] Every AC has a passing test reference on the Linux row; Windows row is either qualified or recorded UNAVAILABLE with B-35 open.
+  - [ ] Every AC-001..AC-024 has a passing test reference on the Linux row; Windows row is either qualified or recorded UNAVAILABLE with B-35 open.
   - [ ] Owner sign-off recorded.
 - **Command:** `python3 .specify/scripts/validate_feature_package.py` and `cargo test -p litecoworkd --test task_control_delegation --locked -- --nocapture`
 - **Evidence:** Completion evidence table below.
@@ -399,7 +419,7 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 
 ## Dependency order
 
-T01 -> T02 -> T03 -> (T04, T05 in parallel) -> T06 and T07 (both after T04) -> T08 (after T02, T03) -> T09 and T10 (after T08) -> T11 (after T04-T10) -> (T12, T13, T14 in parallel) -> T15 (after T04-T10) -> T16 (after T11-T15) -> T17 -> T18 (blocked on B-35) and T19. (T13, T16) -> T20 (Mission Control canvas, P-14). (T18, T19, T20) -> T21 (VERIFIED).
+T01 -> T02 -> T03 -> (T04, T05 in parallel) -> T06 and T07 (both after T04) -> T08 (after T02, T03) -> T09 and T10 (after T08) -> T11 (after T04-T10) -> (T12, T13, T14 in parallel) -> T15 (after T04-T10) -> T16 (after T11-T15) -> T17 -> T18 (blocked on B-35) and T19. (T13, T16) -> T20 (Mission Control canvas, P-14). (Feature 005-T21, Feature 008-T28, T05/T12/T13) -> T23 (revision-bound review comments). (T18, T19, T20, T22, T23) -> T21 (VERIFIED).
 
 ## Cross-package dependencies
 

@@ -18,11 +18,11 @@ Behavior, not pixels. Screen inventory: [V1-UI-SCREEN-CONTRACT.md](../../../docs
 ## Current implementation crosswalk (not the target)
 
 - DiscoverPage currently provides Explore, Installed/native, Managed and Connections tabs. Explore lists Workspace-local skills and says public package discovery is unavailable. Installed/native shows only bounded Runtime-reported capability hosts, not a complete native inventory.
-- Managed explicitly says LiteSPM install/adopt/repair/update/unmanage flows are not qualified. Connections explicitly says account Connections cannot be read. No account sign-in or Connection details surface is rendered.
+- Managed explicitly says LiteSPM install/adopt/repair/update/unmanage flows are not qualified.
+- Connections tab mounts `ConnectionsPanel` on `connections-state` + authenticated Connection Operator routes (list, availability probe, begin/poll/cancel, disconnect). Connect GitHub stays fail-closed when keystore or App client is unavailable; the shell opens only `https://github.com/login/device`. Golden read/write detail actions and grant authoring are still not mounted.
 - Discover row action buttons are disabled: `connectActionOutcome()` returns `allowed=false` even for otherwise available rows. Workspace-local skill Open/Run is unavailable, and package Connect/Use is unavailable pending LiteSPM contract qualification.
 - The backend connect-or-install route returns 503; its test route returns UNKNOWN without contacting a provider. UI does not simulate a successful connection or grant.
 - Needs You ApprovalDetail is real: it loads an owner-scoped Approval, shows exact action/target/risk/expiry, requires exact digest on APPROVE, preserves the same idempotent decision request after uncertain response and refreshes state. Its copy correctly says approval does not execute the action or create a reusable grant.
-- No connected account list/detail, device-authorization begin/poll/cancel UI, permission review, connection revoke, provider read/write picker, CapabilityGrant authoring for a connector, or actual Invocation dispatch/reconciliation UI exists.
 
 ## Revision 1.1 user-delegated V1 additions (TARGET; owner ratification pending)
 

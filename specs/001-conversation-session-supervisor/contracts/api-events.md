@@ -26,6 +26,36 @@ Existing routes also include:
 
 Exact retry uses the same key and byte-equivalent canonical payload and returns the same Conversation and turn receipt without a second message, event or intent. A changed payload under that key is a conflict. Refusals leave no Conversation, USER message, turn, event or receipt. After commit, the route hands the admitted turn to the existing coordinator; a lost response is safe to replay from the private Tauri journal. The existing `POST /v1/conversations` remains create-only.
 
+### Linked Side Conversation admission (A-127 TARGET; 001-T35)
+
+`POST /v1/conversations/first-turn` may accept an optional closed `side_origin` object only
+for an explicit user-created Side Conversation. It identifies the same-Workspace source
+Conversation, exact committed source Message IDs and content digests selected for visible
+quoting, exact ResourceRefs, and a canonical digest of that origin selection. The request's
+ordinary USER `content[]` contains the visible quoted text and the user's question; the origin
+object is lineage and never an invisible prompt field. The server re-reads and reauthorizes each
+source at admission, validates exact committed revisions and quote digests, then commits the
+child Conversation, `SideConversationOrigin`, USER message, OPEN turn, dispatch intent, event
+and composite receipt atomically. Exact replay is checked before mutable source reads. No
+source binding/session, provider transcript, hidden reasoning, credential or native handle is
+transferred.
+
+The read-only Conversation presentation gains a nullable `linked_origin` projection with the
+child/source identities, selected source IDs/digests, origin digest, creation time and a
+source-availability state. It contains no source content and grants no future read access.
+The origin fact emits `conversation.side_origin.created.v1`; the event carries only child/source
+Conversation IDs, origin digest and selected-reference digests/counts, not quoted text or
+Resource content. The global event schema and OpenAPI/presentation schemas must be promoted in
+the same T35 change. The Artifact `ConversationOrigin` remains a different Feature 007 type.
+
+After the ordinary first-turn receipt commits, native dispatch uses the child's own
+Conversation/turn/session fences. If the exact AgentModule proves concurrent independent
+sessions, dispatch may proceed while the source turn runs. Otherwise the committed intent stays
+queued until the parent turn settles if the module supports a fresh sequential session; it
+never cancels or steers the parent. When no safe separate session or no-tools mode is available,
+the UI retains the draft and exposes the exact unavailable reason. Side-view close never deletes
+the child or cancels a queued child turn.
+
 ## 2. Admission request and receipt
 
 - Authentication supplies principal identity; client body cannot select another owner.

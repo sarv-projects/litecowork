@@ -323,20 +323,23 @@ Rechecked against source and contracts on 2026-11-24. Served: ACP Registry and l
 
 ## 002-T17 - Define the native-agent adapter as an ACP client (P-11)
 
-- **Status:** PARTIAL 2026-11-10 (CODE, commit bf9b8e0; source-comment correction 2026-11-15). `agents/acp_client.rs` implements a bounded-framing ACP client (initialize, session/new, session/prompt, session/update, session/cancel, request_permission, fs and terminal routing to the Client owner, foreign-session traffic ignored, one cancel, fail-closed faults) with tests `acp_client_adapter_*` (6). `AcpPermissionDecision::Defer` is returned as an explicit ACP `cancelled` outcome; it is not a timeout or a harness default. Open: the ACP SDK package version and protocol revision are still not pinned in RESEARCH.md, so that acceptance box is unmet; the module is not wired to any dispatch path.
+- **Status:** PARTIAL (2026-11-29 CODE update). `agents/acp_client.rs` is a hand-written bounded-framing ACP JSON-RPC v1 client (initialize, session/new, session/prompt, session/update, session/cancel, request_permission, fs and terminal routing to the Client owner, foreign-session traffic ignored, one cancel, fail-closed faults) with 10 fixture tests. Initialization requests and accepts only the pinned v1 wire version; `session/new` and `session/prompt` now fail closed with `NotInitialized` until that negotiation succeeds. With a `CancelSignal`, the prompt loop polls idle reads (`WouldBlock`) so a silent peer cannot defer the cancel notification; retained `session/update` payloads are capped by count and agent-message bytes (`TurnBudgetExceeded`). The candidate bridge table selects the official `claude-agent-acp` and `codex-acp` executable identities exactly; it does not resolve, install, authenticate, launch, or qualify either bridge. `session/new` currently supplies `mcpServers: []`; the client has no production dispatch caller. `AcpPermissionDecision::Defer` is returned as an explicit ACP `cancelled` outcome; it is not a timeout or a harness default. The protocol/schema revision and line-ending-independent canonical-LF client digest are pinned. ACP v2 Preview is rejected by the client.
 - **Depends on:** T03
 - **Cross-package prerequisites:** Feature 001 adapter-trait task (Feature 001 T04) is the Conversation-side integration point; this package's Adapter 1.0 registry task T03 is the local integration point.
 - **Owner:** Agent Runtime.
 - **Allowed paths:** `apps/litecoworkd/src/agents/acp/` (new), `apps/litecoworkd/src/agents/adapter.rs`, `apps/litecoworkd/src/agents/module_registry.rs`, `apps/litecoworkd/src/agents/modules/`, `specs/002-native-agent-install-auth-binding/RESEARCH.md`, adjacent tests.
 - **Contract:** SPEC §5, §7.1; AC-013, AC-018; AGENT-CONTROL; register A-54.
-- **Change intent:** define the native-agent adapter as an ACP client covering `initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, and the client-side `request_permission`, filesystem read/write and terminal `create`/`output`/`kill`/`release` surfaces, with a per-provider launch catalog. Keep the OpenCode v2 HTTP path (Feature 001 T04 adapter) as one non-ACP adapter until OpenCode's own ACP route qualifies. Pin the ACP SDK version in RESEARCH.md. ACP agents stay native subprocesses that own reasoning and auth; LiteCowork stays the Client that owns permission, files, terminals and evidence (no invariant is weakened).
+- **Change intent:** define the native-agent adapter as a protocol-v1 ACP client covering `initialize`, `session/new`, `session/prompt`, `session/update`, `session/cancel`, and the client-side `request_permission`, filesystem read/write and terminal `create`/`output`/`kill`/`release` surfaces, with an exact per-provider launch catalog. Keep OpenCode v2 HTTP as a distinct non-ACP adapter until its separate route qualifies. Pin the ACP schema/spec revision and the source digest of the handwritten client in RESEARCH.md; do not add an SDK solely to satisfy a documentation checkbox. Keep each native provider's AgentModule responsible for auth, launch, descriptor, options, concurrency, continuation and recovery. LiteCowork remains the ACP Client for its declared file/terminal/permission callbacks; native harnesses own their reasoning and private state.
 - **Acceptance:**
-  - [ ] The ACP client completes `initialize`/`session/new`/`session/prompt`/`session/update`/`session/cancel` against a fixture agent and routes `request_permission`, fs and terminal calls to the Client owner (AC-018).
-  - [ ] The per-provider launch catalog selects a provider by exact identity, never a brand match; OpenCode v2 HTTP remains a distinct non-ACP adapter (AC-013).
-  - [ ] The pinned ACP SDK version is recorded in RESEARCH.md with its source.
-  - [ ] Negative: an uncorrelated or foreign session update cannot mutate another session's state.
-- **Command:** `cargo test -p litecoworkd --locked acp_client_adapter` (filter to be added by this task)
-- **Evidence:** fixture test output; pinned SDK version in RESEARCH.md recorded in Completion evidence.
+  - [x] The ACP client completes `initialize`/`session/new`/`session/prompt`/`session/update`/`session/cancel` against a fixture agent and routes `request_permission`, fs and terminal calls to the Client owner (AC-018). Fixture coverage is CODE only; the production callback owner is not wired.
+  - [x] The candidate bridge table selects by exact bridge identity, never a brand match; OpenCode v2 HTTP remains a distinct non-ACP adapter (AC-013). This is not process launch or a supported-provider claim.
+  - [x] ACP v1 schema/spec source revision, protocol integer and handwritten client source digest are pinned in RESEARCH.md and `apps/litecoworkd/src/agents/acp/v1-pin.json`; `acp_v1_contract_pin_matches_the_handwritten_client_source` enforces the local and upstream digests. The workspace has no ACP SDK dependency. This is source-pin evidence, not fixture/TCK completion or provider integration.
+  - [x] ACP v2 Preview is not negotiated or advertised as supported by the V1 client; mismatched and missing server wire versions fail closed.
+  - [x] Negative: an uncorrelated or foreign session update cannot mutate another session's state.
+- **Command:** `cargo test -j 1 -p litecoworkd --locked acp_client_adapter -- --nocapture`; `cargo test -j 1 -p litecoworkd --locked agents::adapter::tests:: -- --nocapture`
+- **Evidence (2026-11-26):** `cargo test -j 1 -p litecoworkd --locked acp_client_adapter -- --nocapture` — 7 passed; `cargo test -j 1 -p litecoworkd --locked agents::adapter::tests:: -- --nocapture` — 6 passed, including the exact bridge identity table and pinned-source regression. The source pin hashes canonical LF bytes to remain stable across Windows/Linux checkout line endings. Full upstream schema/meta digests and the local client digest are in RESEARCH.md and `apps/litecoworkd/src/agents/acp/v1-pin.json`. Existing unrelated compiler warnings remain. T17 remains PARTIAL: installed artifact resolution, launch/auth, production callback integration, provider conformance, applicable TCK coverage, dispatch and provider integration are not established by these fixture tests.
+- **Evidence (2026-11-29):** `cargo test -j 1 -p litecoworkd --locked acp_client_adapter -- --nocapture` — **10 passed / 0 failed**, including initialize-before-dispatch, cancel-while-silent, and retained-update budget regressions. Pin digest refreshed with the client source. Still CODE only; no production ACP dispatch caller or provider qualification.
+- **Evidence (2026-11-30):** `AcpTransportAdapter` AgentAdapter phases on fixture peer; `cargo test -j 1 -p litecoworkd --locked acp_client_adapter` **11/11**. Still not a production Conversation factory.
 - **Stop:** stop if an ACP surface would let a native tool action be recorded as a LiteCowork Effect.
 
 ## 002-T18 - Agent Matchmaker ranking for a job (P-12)
@@ -359,7 +362,7 @@ Rechecked against source and contracts on 2026-11-24. Served: ACP Registry and l
 ## 002-T19 - Package VERIFIED for V1
 
 - **Status:** NOT STARTED
-- **Depends on:** T01-T18
+- **Depends on:** T01-T18, T20
 - **Cross-package prerequisites:** Feature 001 and Feature 004 qualification records for the shared E2E rows.
 - **Owner:** Product (owner sign-off), Agent Runtime.
 - **Allowed paths:** this package (status lines), `CURRENT-RUN.md`.
@@ -372,9 +375,28 @@ Rechecked against source and contracts on 2026-11-24. Served: ACP Registry and l
 - **Evidence:** evidence bundle index in CURRENT-RUN.md.
 - **Stop:** stop if any release-matrix row lacks USER evidence; the package stays IMPLEMENTING.
 
+## 002-T20 - Wire exact AgentModules to adapter factories and provider conformance (A-127/A-128)
+
+- **Status:** PARTIAL (2026-11-30 CODE) - Claude/Codex ACP `AgentModule` manifests registered; exact provider keys select ACP `TurnDispatchKind` + factory kinds; production gate refuses before STARTING; OpenCode HTTP/SSE remains the only production Conversation factory; `AcpTransportAdapter` fixture AgentAdapter; `provider_conformance.rs` matrix records per-dimension CODE/UNPROVEN and gates production dispatch. Still open: live INTEGRATED/QUALIFIED provider rows; production ACP spawn.
+- **Depends on:** T03, T05, T06, T07, T12, T17; Feature 001-T33 consumes the result.
+- **Cross-package prerequisites:** Feature 001-T33 dispatcher and normalizer contract; Feature 005 Environment only for Task/Attempt dispatch (ordinary Conversation must not be mislabeled as an Attempt Environment); exact provider protocol/auth evidence for each enabled module.
+- **Owner:** Agent Runtime, Conversation, Security.
+- **Allowed paths:** `apps/litecoworkd/src/agents/adapter.rs`, `apps/litecoworkd/src/agents/module_registry.rs`, `apps/litecoworkd/src/agents/modules/`, `apps/litecoworkd/src/agents/acp_client.rs`, `apps/litecoworkd/src/agents/supervisor.rs` (dispatch integration only), this feature package, Feature 001 package (cross-reference only), adjacent tests, `docs/AGENT-FABRIC.md`, `docs/AGENT-CONTROL.md`, `docs/CONTRADICTION-AND-ALIGNMENT-REGISTER.md`, `docs/IMPLEMENTATION-MASTER-PLAN.md`, `docs/IMPLEMENTATION-STATUS.md`, `CURRENT-RUN.md`.
+- **Contract:** SPEC §5/§7.1; AgentModule, AgentAdapter and `AgentControlDescriptor`; Feature 001-T33; A-127/A-128.
+- **Change intent:** make registry resolution produce an exact versioned module adapter factory for a fresh enabled binding, with no provider-brand conditionals in Core. Preserve the current non-ACP OpenCode HTTP adapter as one module route; add the ACP client as a transport implementation only for exact ACP provider modules. Each route retains its own launch/auth/session lifecycle and exact fresh descriptor. Build a provider conformance matrix covering protocol/version, OS/build, launch identity, auth, model/options/commands, inputs/outputs, permission allow/deny/defer, cancellation/quiescence, concurrency, continuation, restart/reconnect and private-state boundaries. Codex App Server is a distinct protocol/module, not an ACP flavor. A catalog entry or ACP handshake is not a dispatch qualification. Keep unproven controls disabled, and ensure ordinary Conversation execution is not represented as Task Environment mediation.
+- **Acceptance:**
+  - [ ] A binding resolves only to one exact enabled module/version and a fresh descriptor digest; stale, missing or ambiguous identity fails closed.
+  - [ ] OpenCode HTTP, each ACP provider module, and Codex App Server (when separately implemented) use independent adapter selection and conformance rows; no brand substring selects transport.
+  - [ ] The renderer shows only exact descriptor-declared controls, then revalidates selected option IDs/revision at admission; it never fabricates parity controls from ACP common fields.
+  - [ ] Denial, foreign session, duplicate replay, concurrent send, timeout-after-dispatch, cancellation race, process exit, restart and reconnect cases retain canonical turn and host identity.
+  - [ ] Unit/conformance fixture success is recorded as CODE only; real provider integration and packaged Windows/Linux USER qualification remain separate.
+- **Command:** `cargo test -p litecoworkd --locked agents::` (narrow filters recorded when implementing); exact provider fixture and conformance commands in RESEARCH.md.
+- **Evidence:** per-provider conformance row, exact protocol/build/auth tuple, commands/results and evidence level in CURRENT-RUN.md.
+- **Stop:** any module cannot prove a capability, identity or recovery property; leave only that operation unavailable without disabling unrelated supported descriptor-backed controls.
+
 ## Dependency order
 
-T01 and T02 start in parallel (T01 is the first code change). T02 -> T03 -> T04. T01 + T04 -> T05. T05 -> T06, T07, T08. T05 + T06 -> T09. T05 + T07 -> T10. T03 -> T11. T03 + T05 + T07 -> T12. T05-T08 -> T13. T09 + T10 + T13 -> T14. T12 + T14 -> T15 -> T16. T03 -> T17 (ACP client, P-11); T05 + T17 -> T18 (Matchmaker, P-12). T16 + T18 -> T19 (VERIFIED).
+T01 and T02 start in parallel (T01 is the first code change). T02 -> T03 -> T04. T01 + T04 -> T05. T05 -> T06, T07, T08. T05 + T06 -> T09. T05 + T07 -> T10. T03 -> T11. T03 + T05 + T07 -> T12. T05-T08 -> T13. T09 + T10 + T13 -> T14. T12 + T14 -> T15 -> T16. T03 -> T17 (ACP v1 client, P-11); T05 + T17 -> T18 (Matchmaker, P-12). T03 + T05 + T06 + T07 + T12 + T17 -> T20 (registry adapter factory/conformance). T16 + T18 + T20 -> T19 (VERIFIED). Feature 001-T33 consumes T20.
 
 ## Cross-package dependencies
 

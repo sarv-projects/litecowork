@@ -2,7 +2,25 @@ feature_id: "011"
 status: "ACCEPTED/LOCKED"
 nodes:
   - id: "workspace-shell-ui"
-    owner: App navigation, recent chat list and Workspace-backed Projects directory
+    owner: App navigation, T25 owner-backed Recents and Workspace-backed Projects directory
+    kind: component
+  - id: "navigation-directory"
+    owner: A-126 target labels, grouped secondary navigation and New action menu; no permission authority
+    kind: component
+  - id: "new-action-menu"
+    owner: New Chat is the default local route action; New Task invokes only the explicit existing Task flow
+    kind: component
+  - id: "more-hub-directory"
+    owner: Four stable local hub groups plus distinct Work route; Notifications is an internal alias to Needs You > Delivery & updates; no route grouping has domain authority
+    kind: component
+  - id: "recents-composer"
+    owner: T25 CODE/UI read-only composition of current-Workspace owner projections; no durable feed or shared owner query
+    kind: component
+  - id: "needs-you-composer"
+    owner: T26 CODE/UI tabs over separate existing decision and delivery owner projections; no composite action authority or count
+    kind: component
+  - id: "quick-access-composer"
+    owner: A-126 target fan-out to served owner search operations only
     kind: component
   - id: "conversation-ui"
     owner: Feature 001 Conversation page and local selection projection
@@ -25,6 +43,9 @@ nodes:
   - id: "local-preferences"
     owner: App-owned validated localStorage preferences; settings/local-preferences.ts
     kind: store
+  - id: "navigation-preferences"
+    owner: Device-local pinned More groups; display-only validated preference, at most two
+    kind: store
   - id: "usage"
     owner: Observability UsageIngestor/projections (target only)
     kind: service
@@ -42,6 +63,54 @@ edges:
     from: "workspace-shell-ui"
     to: "ipc"
     kind: existing-authenticated-list-workspaces-projection-read
+  - id: "e-navigation-directory"
+    from: "workspace-shell-ui"
+    to: "navigation-directory"
+    kind: user-delegated-target-five-common-anchors-and-grouped-more; stable-route-metadata-only; no-domain-authority
+  - id: "e-navigation-pins"
+    from: "navigation-directory"
+    to: "navigation-preferences"
+    kind: target-device-local-presentation-only-at-most-two-hubs; no-grants-or-workspace-policy
+  - id: "e-new-chat-action"
+    from: "new-action-menu"
+    to: "conversation-ui"
+    kind: existing-library-guarded-new-chat-route; no-create-or-send-until-composer-submit
+  - id: "e-new-task-action"
+    from: "new-action-menu"
+    to: "workspace-shell-ui"
+    kind: existing-explicit-task-page-or-promotion-entry; task-owner-eligibility-remains-authoritative
+  - id: "e-more-hub-route-selection"
+    from: "more-hub-directory"
+    to: "workspace-shell-ui"
+    kind: local-stable-page-selection-through-existing-library-workspace-and-focus-guards
+  - id: "e-customize-agent-settings-link"
+    from: "more-hub-directory"
+    to: "settings-ui"
+    kind: existing-settings-agents-category-deep-link-only; connections-tools-remain-unavailable-until-owner-screen-is-served
+  - id: "e-recents-owner-reads"
+    from: "recents-composer"
+    to: "owner"
+    kind: "CODE/UI: bounded existing authenticated Workspace-scoped Conversation, Task, Goal and Artifact owner reads; no shared aggregate or cross-owner authority"
+  - id: "e-recents-projection"
+    from: "owner"
+    to: "recents-composer"
+    kind: "CODE/UI: owner kind/id/status/version/created-at preserved; source status/failure/cursor stay per owner; partial failure remains distinct from empty"
+  - id: "e-recents-rail-preview"
+    from: "recents-composer"
+    to: "workspace-shell-ui"
+    kind: "CODE/UI: rail reuses the same validated first-page Recents state for up to ten rows and View all; no second history query or extra-page fetch to fill"
+  - id: "e-needs-you-owner-reads"
+    from: "needs-you-composer"
+    to: "owner"
+    kind: "CODE/UI: existing authenticated Needs You, live Conversation permission, and notification history/policy reads remain with their exact owners; delivery view mounts on first visit; no sender, aggregate count or cross-owner mutation"
+  - id: "e-needs-you-owner-projections"
+    from: "owner"
+    to: "needs-you-composer"
+    kind: "CODE/UI: validated owner-specific loading/error/empty/partial states; tab switch is presentation-only and preserves a visited panel without approving, replying, dismissing, resending or retrying"
+  - id: "e-quick-access-owner-search"
+    from: "quick-access-composer"
+    to: "owner"
+    kind: target-current-workspace-served-owner-search-only; no-secret-or-private-native-transcript-index
   - id: "e-workspace-selection"
     from: "workspace-shell-ui"
     to: "local-preferences"
@@ -115,6 +184,10 @@ transactions:
     owner: App-owned localStorage preference snapshot (best-effort local write; not SQLite)
     atomic_records: ["local_display_preference"]
     external_calls_inside: false
+  - id: "tx-navigation-preference"
+    owner: App-owned validated device-local preference snapshot
+    atomic_records: ["pinned_more_groups"]
+    external_calls_inside: false
   - id: "tx-domain-setting"
     owner: canonical domain service
     atomic_records: ["owner_aggregate", "event", "idempotency_receipt", "audit_record"]
@@ -145,9 +218,11 @@ external_boundaries:
 recovery:
   owner: Runtime lifecycle and canonical domain owners
   source_of_truth: committed-owner-records-plus-fresh-native-os-observations
-  restart_action: reload validated local preferences with safe defaults on corruption or storage failure; re-probe-runtime-and-os-assertions; clear-stale-ephemeral-assertion; reconcile-domain-mutations; usage-read-from-durable-leaves-without-double-counting
+  restart_action: reload validated local preferences with safe defaults on corruption or storage failure; reload at most two display-only pinned hubs; re-probe-runtime-and-os-assertions; clear-stale-ephemeral-assertion; re-query owner projections and discard stale workspace/runtime generations; reconcile-domain-mutations; usage-read-from-durable-leaves-without-double-counting
 
 # Owner-accepted 2026-11-09: status ACCEPTED/LOCKED authorizes implementation only.
 # Rename and read-only stop preview are served; stop request and OS power wiring remain targets. The
 # authenticated stop route stays unmounted until Task/Attempt, Effect, lease and local
 # service-reference settlement is proven (apps/litecoworkd/src/runtime.rs).
+# A-126 revision 1.1 navigation remains USER-DELEGATED TARGET / IN_REVIEW; T24 and T25 are CODE/UI DONE for their delegated slices.
+# Source/UI evidence does not change this package's ACCEPTED/LOCKED revision 1.0, promote owner APIs, or qualify a release row.

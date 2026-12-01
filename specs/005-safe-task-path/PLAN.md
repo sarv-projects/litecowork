@@ -8,13 +8,14 @@
 2. Foundations in parallel (T02-T07, T12): type/probe consolidation, plan acceptance storage, Linux bubblewrap provider and attestation, planning dispatch, B-18 replace primitive, Trust/grant wiring, Conversation promotion.
 3. Execution path (T08-T11): Attempt admission, reconciliation and verification, Operator routes and Tauri bridge, cancel/crash/restart recovery.
 4. UI (T13-T14): Work execution panel and the Windows-row UNAVAILABLE posture.
-5. Linux-row qualification (T15) with the desktop USER path in [ACCEPTANCE-AND-E2E-PLAN.md](../../docs/ACCEPTANCE-AND-E2E-PLAN.md) E2E-04.
-6. B-35 Windows provider (T16 owner decision, T17 implementation, T18 Windows-row qualification), after the Linux slice.
-7. Documentation sync (T19) and VERIFIED (T20).
+5. Build the Attempt-private Git workspace with the selected Environment backend (T21), then qualify the bounded Linux Task path (T15) with the desktop USER journey in [ACCEPTANCE-AND-E2E-PLAN.md](../../docs/ACCEPTANCE-AND-E2E-PLAN.md) E2E-04.
+6. B-35 Windows provider direction is user-delegated in T16 but remains formally IN_REVIEW; T17 implements a complete MXC/PSEC or separately complete AppContainer provider per exact Windows build. MXC is eligible only when its final artifact has no automatic routed diagnostics and packaged network evidence verifies that privacy boundary; T18 qualifies only exact rows that pass.
+7. macOS Seatbelt is not an eligible Task provider under the current quiescence contract: its upstream cleanup is best-effort. Feature 019 remains Windows/Linux for V1. Add a macOS release row only with a separately designed provider that proves complete descendant quiescence and the full Environment contract; do not weaken Task stop/recovery semantics.
+8. Documentation sync (T19) and package VERIFIED (T20) require T21 as well as all prior execution and release evidence.
 
 ## Dependency DAG
 
-- T01 contracts are being promoted under the owner's 2026-11-17 implementation direction. T03-T08 retain their explicit task dependencies; T16 is a separate owner decision that only blocks T17 and T18. The full DAG is in [TASKS.md](TASKS.md#dependency-order).
+- T01 contracts are being promoted under the owner's 2026-11-17 implementation direction. T03-T08 retain their explicit task dependencies; user direction in T16 selects a Windows candidate but does not qualify or formally accept it. T21 depends on held-scope Environment, Attempt admission and recovery. The full DAG is in [TASKS.md](TASKS.md#dependency-order).
 - External side effects never run inside the transactions declared in WIRING.yaml.
 - Feature 001 remains a prerequisite wherever this slice needs a committed Conversation turn.
 
@@ -29,15 +30,18 @@ T01 wires the forward-only immutable migration v33 at the first unmerged version
 
 ## Risks
 
-- Implementing B-35 work before the owner accepts B-35.
-- Shipping a Windows build that admits an Attempt with a Job Object as the only boundary.
+- Treating user-delegated B-35 direction as cross-owner acceptance or OS qualification.
+- Shipping any Windows build that admits an Attempt without every required enforcement dimension observed; a Job Object is process lifecycle/resource control only.
+- Shipping an MXC-based Windows Task provider without verifying that the final artifact omits automatic diagnostic routing; the pinned v1.1.0 contract does not honor `telemetry.enabled=false` or consent withdrawal for required events.
+- Treating macOS Seatbelt's best-effort process scan as proof that every Task descendant has stopped after cancellation, timeout or restart.
+- Treating a linked Git worktree or `.gitignore` as a security boundary, copying secret-bearing ignored files, or overstating isolation of databases, caches and TCP ports.
 - Treating archive CODE as current qualification.
 - Collapsing distinct states into one UI boolean.
 
 ## Verification gates
 
 - `python3 .specify/scripts/validate_feature_package.py`
-- Owner review recorded 2026-11-09 for revision 1.0 B-17/B-18; revision 1.1 cross-owner review pending; B-35 pending
+- Owner review recorded 2026-11-09 for revision 1.0 B-17/B-18; revision 1.1 and B-35 cross-owner review pending; exact Windows provider and Attempt-private worktree evidence required
 - TASKS.md commands and denial, replay, restart and cancel cases
 
 ## DeepSeek Harness proposals (PROPOSED, owner review required)

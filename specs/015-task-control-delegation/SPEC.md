@@ -1,7 +1,7 @@
 # Feature Specification - Task Control and Heterogeneous Delegation
 
 - **Feature ID:** 015 | **Status:** IN_REVIEW | **Revision:** 0.1
-- **Owner acceptance:** not yet accepted. This package was created after the 2026-11-09 owner acceptance of [docs/OWNER-ACCEPTANCE-REVIEW-PACKET.md](../../docs/OWNER-ACCEPTANCE-REVIEW-PACKET.md) and is authored complete for review. Blocker B-39 was accepted as proposed by the owner (sarv-projects) on 2026-11-10; the SPEC as a whole is not yet accepted. Nothing in this package authorizes implementation until the owner accepts it (TASKS 015-T01).
+- **Owner acceptance:** not yet accepted. This package was created after the 2026-11-09 owner acceptance of [docs/OWNER-ACCEPTANCE-REVIEW-PACKET.md](../../docs/OWNER-ACCEPTANCE-REVIEW-PACKET.md) and is authored complete for review. Blocker B-39 was accepted as proposed by the owner (sarv-projects) on 2026-11-10; the SPEC as a whole is not yet accepted. The product owner has USER-DELEGATED the scoped T22/T23 decisions and implementation; those tasks may implement only their listed paths and decisions while package acceptance, cross-owner ratification, provider facts and qualification remain separate.
 - **Change control:** after acceptance this becomes a locked contract; any later change needs a new revision and renewed owner approval (SPECIFICATION-STANDARD section 7).
 - **Target:** LiteCowork V1 local desktop, Area 6 "Real Tasks and Multi-Agent Work" items 6.5 (eligible native or heterogeneous delegation), 6.6 (control, steering, cancellation) and 6.9 (handoff), release-contract invariant section 6 item 3, gate E (heterogeneous delegation).
 - **Release rows:** Linux x86_64 desktop row first (Task execution qualifies there first per the accepted B-17 rider). On the Windows 11/10 `x86_64-pc-windows-msvc` row every execution-dependent operation in this package stays visibly UNAVAILABLE until Feature 005 blocker B-35 (Windows Environment provider) is accepted and qualified.
@@ -204,7 +204,7 @@ Served today: `POST /v1/tasks/{task_id}/lead-agent` (`owner_handoff`, body `Owne
 
 ### 7.2 Accepted-target signatures (PROPOSED in design; not yet in source)
 
-These become "accepted target interface (not yet in source)" only after whole-SPEC acceptance in 015-T01. Names must follow canonical TASK-RUNTIME request shapes; A-37 remains governed by DELEGATION and is not promoted by this package.
+These are target interfaces, not source declarations. User-delegated T22/T23 decisions may be implemented in their allowed scope while the package remains IN_REVIEW; no type here establishes whole-SPEC acceptance. Names must follow canonical TASK-RUNTIME request shapes; A-37 remains governed by DELEGATION and is not promoted by this package.
 
 ```rust
 // crates/storage-core/src/task_status.rs (new) - typed Task status and transition table
@@ -217,7 +217,23 @@ pub fn task_transition(from: TaskStatus, command: &TaskControlCommand) -> Result
 pub struct PauseTaskRequest { task_id, expected_task_version, requested_by, reason: Option<String> }
 pub struct ResumeTaskRequest { task_id, expected_task_version, requested_by }
 pub enum SteeringClass { ChatOnly, TaskSpecChange, PlanHint, UrgentInterrupt, Cancel }
-pub struct SteerTaskRequest { task_id, expected_task_version, expected_task_spec_revision, class: SteeringClass, body: String /* <= 16 KiB */ }
+pub enum SteerTaskRequest {
+    Text { message: String /* 1..=16 KiB */, classification: SteeringClass,
+           expected_task_spec_revision: Option<u64> },
+    ReviewBatch { classification: ChatOnly, expected_task_spec_revision: u64,
+                  review_comment_batch: TaskReviewCommentBatch },
+}
+pub struct TaskReviewCommentBatch {
+    base_revision: SourceRevision, result_revision: SourceRevision,
+    diff_digest: Sha256Digest, comments: Vec<TaskReviewComment> /* 1..=32 */,
+}
+pub struct TaskReviewComment {
+    path: NormalizedWorkspaceRelativePath, side: DiffSide,
+    start_line: u32, end_line: u32, selected_lines_digest: Sha256Digest,
+    body: String /* bounded UTF-8 bytes */,
+}
+// Task version remains the If-Match precondition; actor, Workspace, Runtime and request
+// identity come from authenticated Operator context, never from these body fields.
 impl TaskControlService {
     pub async fn request_pause(&self, PauseTaskRequest, IdempotencyKey) -> Result<TaskControlReceipt, TaskControlError>;
     pub async fn resume(&self, ResumeTaskRequest, IdempotencyKey) -> Result<TaskControlReceipt, TaskControlError>;
@@ -307,20 +323,21 @@ Record correlation ids for Task, Step, Attempt, parent Attempt, lease epoch, Del
 - AC-021 WHEN the B-39 pair runs on the Linux release row, THE SYSTEM SHALL complete accepted E2E-15: "Running Task -> steer -> pause -> resume -> OpenCode lead delegates one Step to Claude Code -> independent verification -> cancel fan-out" with CODE, SYSTEM and owner USER evidence including denial and recovery cases. A lead-binding-change and any separate execution-replacement case are additional tests only after O-07 resolves their contract; they do not replace or silently alter E2E-15. Verify: packaged desktop E2E on the exact row.
 - AC-022 WHEN Mission Control renders, THE SYSTEM SHALL bind delegation tree, Step status, activity, approvals and evidence to real runtime records only and SHALL show it only after the first bounded workflow is proven. IF Compare Agents is enabled after O-09 resolves the owner contract, THEN it SHALL be explicitly requested, read-only, and SHALL NOT mutate a Task, Step, Attempt, grant or other authority; missing runtime records SHALL render unavailable, never fabricated. Verify: Mission Control projection tests and, after O-09, owner-approved Compare Agents journey tests.
 - AC-023 (USER-DELEGATED direction, T22) WHEN a Task is admitted or the owner explicitly creates a new TaskSpec revision, THE SYSTEM SHALL resolve and atomically pin a complete `ResolvedDelegationPolicySnapshot` from the Task's exact immutable Coworker origin revision (when present) and the exact Workspace settings revision, including each selected profile revision and model-selection policy; it SHALL include the same value in TaskSpec reads, lists, committed receipts and the aggregate-state blob. IF the Workspace settings head changes between resolution and commit, THEN THE SYSTEM SHALL return a conflict with no TaskSpec commit. Initial Task admission SHALL also reject a stale Coworker version. Later Coworker-head changes SHALL NOT replace a Task's immutable Coworker origin revision. Existing TaskSpecs and Attempts SHALL NOT be rewritten. Verify: source-resolution table tests, create/revision round-trip, Workspace-head transaction race and restart/migration tests.
+- AC-024 (USER-DELEGATED direction, T23) WHEN a user submits a reviewed Workbench diff-comment batch to an eligible active Task, THE SYSTEM SHALL accept only the typed `SteerTaskRequest::ReviewBatch` variant with `CHAT_ONLY`, current Task version (`If-Match`), current TaskSpec revision, exact base/result source revisions, exact diff digest, normalized Workspace-relative paths, valid line ranges, selected-range digests and bounded comment count/bytes. The Task control receipt SHALL bind the canonical request digest and request identity; the user-visible Activity projection SHALL identify source revisions and outcome without copying comment bodies into events or ordinary logs. IF any revision, diff, Task/Attempt eligibility, path, range or selected-line digest is stale or invalid, THEN THE SYSTEM SHALL refuse the batch without partial write or provider dispatch and retain the user's local draft for re-review. A batch SHALL NOT revise TaskSpec, create an Approval/Effect or execute a file change. Exact replay returns the original receipt; the same idempotency key with a changed body conflicts. Verify: schema/codegen parity, stale-diff/path/range denial, Task-version race, duplicate/replay, privacy and packaged UI review-flow tests.
 
 ## 15. Executable acceptance command
 
-**Canonical feature acceptance command (accepted target; the test target does not exist yet and is created by TASKS 015-T17; it covers AC-001..AC-021. T20 has separate UI/projection tests for AC-022):**
+**Canonical feature acceptance command (the test target does not exist yet and is created by TASKS 015-T17; it covers AC-001..AC-021. T20 has separate UI/projection tests for AC-022, T22 owns AC-023, and T23 owns AC-024):**
 
 ```bash
 cargo test -p litecoworkd --test task_control_delegation --locked -- --nocapture
 ```
 
-Narrow commands per task are listed in [TASKS.md](TASKS.md). Do not mark the feature VERIFIED until the canonical target exists, covers AC-001 to AC-021 and passes on the Linux x86_64 row; AC-022 has its T20 UI/projection evidence; and the Windows row shows AC-017 UNAVAILABLE (or passes after B-35 qualifies).
+Narrow commands per task are listed in [TASKS.md](TASKS.md). Do not mark the feature VERIFIED until the canonical target exists, covers AC-001 to AC-021 and passes on the Linux x86_64 row; AC-022 has its T20 UI/projection evidence; AC-023 and AC-024 have their owning storage/API/UI evidence; and the Windows row shows AC-017 UNAVAILABLE (or passes after B-35 qualifies).
 
 ## 16. Out-of-bounds paths and side effects
 
-This package remains IN_REVIEW and does not authorize Feature 015 implementation. The owner-directed Feature 005 revision 1.1 decisions may be used to align target contracts, but cross-owner review and Feature 015 acceptance are still required before changing Feature 015 runtime behavior. After acceptance, each task in [TASKS.md](TASKS.md) names its allowed paths; anything else is out of bounds for that task. Out of scope: Environment provider code (Feature 005), Conversation relay (Feature 004), Coworker editing (Feature 009), AgentModule install or sign-in (Feature 002), RuntimeMesh, cloud Runtime, native harness configuration files. During design validation, do not start native harnesses, change files, or stop externally owned processes.
+This package remains IN_REVIEW and is not ACCEPTED/LOCKED. The user explicitly delegated T22/T23 decisions and implementation; that direction authorizes only those named task scopes and does not substitute for whole-package acceptance, cross-owner ratification, provider facts or qualification. Each task in [TASKS.md](TASKS.md) names its allowed paths; anything else is out of bounds for that task. O-06/O-07/O-08 and other unresolved prerequisites still gate dependent execution work. Out of scope: Environment provider code (Feature 005), Conversation relay (Feature 004), Coworker editing (Feature 009), AgentModule install or sign-in (Feature 002), RuntimeMesh, cloud Runtime, native harness configuration files. During design validation, do not start native harnesses, change files, or stop externally owned processes.
 
 ## 17. Assumptions and open questions
 
@@ -362,4 +379,5 @@ This package remains IN_REVIEW and does not authorize Feature 015 implementation
 | Documentation sync | IMPLEMENTATION-STATUS | 015-T19 | AC-015 / AC-016 |
 | Mission Control canvas and read-only Compare Agents (P-14) | V1-UI-SCREEN-CONTRACT, PRESENTATION-RUNTIME | 015-T20 | AC-022 |
 | Resolve and pin the immutable delegation-policy snapshot | `ResolvedDelegationPolicySnapshot`, DELEGATION, TaskSpec revision and SQLite v28/v34 | 015-T22 | AC-023 |
-| VERIFIED transition | SPECIFICATION-STANDARD | 015-T21 | AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007, AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021, AC-022 |
+| Revision-bound Workbench review-comment steering | TASK-RUNTIME steering, Workbench diff identity, Operator API | 015-T23 | AC-024 |
+| VERIFIED transition | SPECIFICATION-STANDARD | 015-T21 | AC-001..AC-024 |

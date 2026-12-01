@@ -140,7 +140,7 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 
 ## 005-T05 - Native lead planning dispatch behind the isolation gate (Linux row)
 
-- **Status:** NOT STARTED (`require_dispatch()` always errors; `dispatch_available=false` hardcoded in `apps/litecoworkd/src/agents/planning.rs`; `require_task_planning_isolation_admission()` closes storage)
+- **Status:** PARTIAL (2026-11-30 CODE) - Storage isolation proof admission CODE. OpenCode readiness can clear all dispatch blockers when ENFORCED attestation + packet + deny-by-default `decide_planning_native_permission` (A-89) + CODE+ harness settlement/protocol hold. `stage_plan_proposal_from_native_output` stages proposals; `recover_task_planning_sessions` marks stranded STARTING planners LOST at daemon start. Live Bubblewrap prepare→native plan turn and supervisor permission wiring for live sessions remain open.
 - **Depends on:** T03, T04
 - **Cross-package prerequisites:** 001 AgentSessionSupervisor bounded lifecycle and settlement (the planning session reuses it); 002 creatable OpenCode binding with real probe compatibility
 - **Owner:** Task Runtime, Agent Runtime
@@ -203,11 +203,11 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 
 ## 005-T08 - Attempt admission and atomic file-write dispatch boundary
 
-- **Status:** PARTIAL (CODE: the canonical closed `FileReplacementTarget` has domain and SQLite proposal validation; the atomic dispatch store revalidates the closed Effect and exact Core file-write grant scope before committing Invocation/Effect/ApprovalUse. Attempt admission, proposal production, a production dispatch caller, recovery and the user journey remain unimplemented)
+- **Status:** PARTIAL (CODE: closed `FileReplacementTarget` + dispatch revalidation; isolation-gated admit + Environment prep/journal + session-bound ATTEMPT_PRIVATE/STARTING session path. `prepare_attempt_isolation_attestation` orchestrates prep→journal→held identity→attestation (`prepare_attempt_isolation_attestation_is_visible_to_admit_lookup` **1/1**). Operator admit reuses prepared READY `ATTEMPT_PRIVATE` Attempt/Environment ids when present, otherwise mints them, and resolves a lead catalog endpoint (`attempt_admit_reuses_prepared_private_environment_with_catalog_endpoint` **1/1**). Child/grant/budget remain closed. Live Bubblewrap held-scope on systemd-user, recovery and packaged E2E-04 remain open)
 - **Depends on:** T03, T04, T06, T07
 - **Cross-package prerequisites:** NONE
 - **Owner:** Task Runtime
-- **Allowed paths:** `apps/litecoworkd/src/task_attempt_service.rs` (new), `apps/litecoworkd/src/task_file_proposal.rs` (new), `apps/litecoworkd/src/task_file_proposal_tests.rs` (new), `apps/litecoworkd/src/attempt_process_scope.rs`, `apps/litecoworkd/src/environment_isolation.rs`, `apps/litecoworkd/src/main.rs`, `crates/domain-task/src/execution.rs`, `crates/domain-effects/src/lib.rs` (closed `FileReplacementTarget` validation), `crates/storage-core/src/trust.rs`, `crates/storage-sqlite/src/execution.rs`, `crates/storage-sqlite/src/effect_evidence.rs`, `crates/storage-sqlite/src/capability_dispatch.rs` (dispatch-time closed-target and exact Core grant-scope revalidation), `crates/storage-sqlite/src/trust.rs`, `docs/CAPABILITY-INVOCATIONS.md`, `docs/SCHEMAS.md`, `docs/schemas/operator-api.openapi.yaml`, `docs/IMPLEMENTATION-STATUS.md`, `docs/IMPLEMENTATION-MASTER-PLAN.md`, `docs/CONTRADICTION-AND-ALIGNMENT-REGISTER.md`, `docs/SPEC-TASK-TRACEABILITY.md`, `CURRENT-RUN.md`, `specs/005-safe-task-path/`
+- **Allowed paths:** `apps/litecoworkd/src/task_attempt_service.rs` (new), `apps/litecoworkd/src/task_file_proposal.rs` (new), `apps/litecoworkd/src/task_file_proposal_tests.rs` (new), `apps/litecoworkd/src/attempt_process_scope.rs`, `apps/litecoworkd/src/environment_isolation.rs`, `apps/litecoworkd/src/environment_task_prep.rs` (new), `apps/litecoworkd/src/main.rs`, `crates/domain-task/src/execution.rs`, `crates/domain-effects/src/lib.rs` (closed `FileReplacementTarget` validation), `crates/storage-core/src/trust.rs`, `crates/storage-sqlite/src/execution.rs`, `crates/storage-sqlite/src/effect_evidence.rs`, `crates/storage-sqlite/src/capability_dispatch.rs` (dispatch-time closed-target and exact Core grant-scope revalidation), `crates/storage-sqlite/src/trust.rs`, `docs/CAPABILITY-INVOCATIONS.md`, `docs/SCHEMAS.md`, `docs/schemas/operator-api.openapi.yaml`, `docs/IMPLEMENTATION-STATUS.md`, `docs/IMPLEMENTATION-MASTER-PLAN.md`, `docs/CONTRADICTION-AND-ALIGNMENT-REGISTER.md`, `docs/SPEC-TASK-TRACEABILITY.md`, `CURRENT-RUN.md`, `specs/005-safe-task-path/`
 - **Contract:** SPEC revision 1.1 §6 steps 4-5, §7.2 `AdmitTaskAttempt` / `FileWriteScopeRequest`, §7a; AC-005, AC-008, AC-018–AC-021
 - **Change intent:** Task Runtime uses the generic Attempt/session admission seam resolved by revision 1.1 and O-06. It prepares and attests a fresh ATTEMPT_PRIVATE Environment outside SQLite, then one admission transaction commits Environment metadata, Attempt, Step binding, ExecutionLease, STARTING AgentSession, process-scope identity and replay receipt; provider launch happens only after commit. After the worker process tree is proven QUIESCENT, a Runtime-private provider output channel returns only the one candidate selected by the accepted Step, bounded to that Step's maximum and 1 MiB. It supplies bytes, never a host path or ResourceRef. `task_file_proposal.rs` validates the Attempt/Step/Environment/incarnation binding, recomputes the digest and creates one managed immutable ResourceRevision through the existing Resource lifecycle with `provenance.created_by_attempt`; exact Attempt/Step replay returns its Resource receipt, while changed bytes conflict. This data capture creates no authority. Do not repurpose ACP `fs/write_text_file`, whose current Client handler performs a Workspace write. The Runtime composes an untrusted `FileWriteScopeRequest` from accepted-plan values and the captured ResourceRef; Trust independently verifies exact plan/WorkspaceRoot/Attempt scope and matching candidate provenance before issuing the durable grant. Work previews that exact revision, base digest and target path before resolving the exact Approval. Build the CapabilityInvocation/Effect proposal through the owner transaction, then use `CapabilityDispatchStore::admit_capability_dispatch` to atomically revalidate the live lease/fence, grant, activation, Trust decision, action/request digests and Approval while committing Invocation DISPATCHED, Effect STARTED, ApprovalUse, events, snapshots, audit and dispatch receipt. Only after commit call `replace_approved_file` outside SQLite. Reconcile before retry, journal and quiesce process scope, and never treat direct native file tools as mediated Effects. If provider output cannot be authenticated, bounded and collected after quiescence, fail closed with no candidate/grant/Effect. A caller-supplied attestation or grant-shaped object is never authority. Map refusals to canonical errors.
 - **Acceptance:**
@@ -227,7 +227,7 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 
 ## 005-T09 - Effect reconciliation and independent verification
 
-- **Status:** PARTIAL (`EffectRecord::transition` / `authorize_retry`, `EvidenceRecord` in `crates/domain-effects/src/lib.rs`; `transition_effect` / `append_evidence` in `crates/storage-sqlite/src/effect_evidence.rs`; `verification_runs_operator.rs` read-only; no reconciler or verifier caller)
+- **Status:** PARTIAL (CODE: `EffectRecord::transition` / `authorize_retry`, storage `transition_effect` / `append_evidence`, read-only verification_runs Operator; `task_effect_reconciler.rs` decides OBSERVED / NOT_APPLIED→RECONCILING / AMBIGUOUS and persists through `reconcile_file_write_effect_in_store`; `observe_file_digest` / `observe_confined_file_write` read a fresh confined handle; `ConfinedFileWriteVerifier` + `decide_file_write_verification` produce digest-only evidence or INTEGRITY_FAILURE / INPUT_UNAVAILABLE / TIMEOUT outcomes without trusting provider exit; `apply_file_write_verification` / `verify_file_write_effect_in_store` move OBSERVED→VERIFIED only on Passed with an exact verification Evidence id (failed/inconclusive leave OBSERVED unchanged); `verification_run_terminal_from_file_write` maps VerificationRun terminal status/failure codes; `settle_commit_for_file_write_outcome` / `settle_file_write_verification_run_in_store` settle a RUNNING VerificationRun and on Passed also verify the Effect; Operator `recoverStep` production path reopens identity-checked WorkspaceRoot when available (`try_open_confined_file_replacement_target`) for confined re-observe + `ConfinedFileWriteVerifier`, else Unavailable→AMBIGUOUS / INCONCLUSIVE. Evidence: `task_effect_reconcile` **22/22**; `task_attempt_operator_tests` **6/6**; `parse_file_replacement_target_accepts_closed_shape_only` **1/1**. Starting a new VerificationRun from recover, live confined root fixtures, and packaged E2E-04 remain open)
 - **Depends on:** T06, T08
 - **Cross-package prerequisites:** NONE
 - **Owner:** Trust, Task Runtime
@@ -245,7 +245,7 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 
 ## 005-T10 - Operator routes and Tauri bridge commands for plan, Attempt, Effect, cancel and recover
 
-- **Status:** NOT STARTED (target-only in `docs/schemas/served-route-inventory.json`: `submitTaskPlan`, Attempt list/admit, Effect list, `cancelTask`, `recoverStep`)
+- **Status:** PARTIAL (2026-11-29 CODE/SERVED) - Attempt list/admit, prepare-isolation, Effect list, plan submit, cancel, and recover are mounted with `Cache-Control: no-store`. Admit commits through the lead SQLite writer when `find_current_for_task` yields a current IsolationAttestation; reuses prepared READY `ATTEMPT_PRIVATE` Attempt/Environment ids when present, otherwise mints them, and resolves a lead catalog endpoint into STARTING `ATTEMPT_EXECUTION`. Effect list reads durable `SqliteEffectEvidenceStore::list_effects` (empty on absent Task). `POST .../attempts/prepare-isolation` plans Attempt-private held launch, journals intent, spawns held Bubblewrap when Ready, persists IsolationAttestation (`attest_held_candidate_launch`, including `/proc` ns/net observation when live), persists READY `ATTEMPT_PRIVATE` for admit reuse, and returns `AttemptIsolationPreparationReceipt`. `POST .../steps/{stepId}/recover` confined-reobserves FILE_REPLACEMENT Effects when a current-incarnation WorkspaceRoot can be reopened, else Unavailable→AMBIGUOUS; RUNNING VerificationRuns settle via `ConfinedFileWriteVerifier` or INCONCLUSIVE. Cancel returns `attempt_settlement: NONE` until T11. Tauri `task_execution_bridge` mounts accept/start/prepare/list attempts/effects/cancel/recover with id validation. Evidence: `task_attempt_operator_tests` **6/6** (includes `prepare_isolation_503_does_not_invent_attestation_for_admit`); `task_execution_bridge` **2/2**. Still open: live prepare on a host with `/run/systemd/user`, Attempt cancel/quiescence (T11), Work execution UI (T13), and packaged E2E-04.
 - **Depends on:** T05, T08, T09
 - **Cross-package prerequisites:** 011 authenticated IPC on both rows
 - **Owner:** Operator, Desktop UI (bridge)
@@ -304,7 +304,7 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 
 ## 005-T13 - Work screen execution UI with full state coverage
 
-- **Status:** PARTIAL (`TaskDetailPanel` in `apps/litecowork-ui/src/App.tsx` shows read-only planning readiness via `apps/litecowork-ui/src/tasks/planning-readiness.ts`, Steps, `TaskPresentationPanel` and outputs; no execution controls)
+- **Status:** PARTIAL (2026-11-30 CODE) - `TaskExecutionPanel` + `task-execution-state.ts` mounted in `TaskDetailPanel`; lists Attempts/Effects/VerificationRuns via Tauri bridge; four Environment enforcement dimensions render UNKNOWN via `isolationEnforcementView` (never invents ENFORCED); Accept / Prepare / Start / Cancel / Recover fail-closed; Open Needs You deep-link. Accept loads Runtime-local pending proposal via Tauri `get_task_proposed_plan` → Operator `getTaskProposedPlan` (honest empty `items` until a planning session stages steps; never invents) then `accept_task_plan` → `submitTaskPlan`. READY never shown as running; AMBIGUOUS never Retry; Windows B-35 disables Start/Prepare. Still open: planning-session writer into proposal store; packaged narrow-layout evidence.
 - **Depends on:** T10, T11
 - **Cross-package prerequisites:** 007 Task output Artifact projection; 011 app keyboard/focus baseline
 - **Owner:** Desktop UI
@@ -356,39 +356,40 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 
 ## 005-T16 - Owner decision on B-35 Windows Environment provider
 
-- **Status:** BLOCKED (B-35 PROPOSED; owner: repository owner, with Environments and Security)
-- **DEFERRED/BLOCKED note:** Why: B-35 (Windows Environment provider) is PROPOSED and not owner-accepted. Unblocks when: owner decision on B-35. Test later at: decision only; no test.
+- **Status:** USER-DELEGATED DIRECTION RECORDED (2026-11-26), refined by A-129 (2026-11-26); formal Environments/Security owner ratification and native Windows evidence remain open. B-35 remains PROPOSED in the release contract until reviewed.
+- **Decision:** use a version-pinned MXC ProcessContainer/PSEC backend as the preferred candidate only on exact serviced Windows builds that report all required filesystem, network and process controls and pass the MXC diagnostic-routing privacy gate. The pinned MXC v1.1.0 contract says its required diagnostic events on eligible routed release builds are not disabled by `telemetry.enabled=false`, consent withdrawal or administrative policy. A LiteCowork artifact may use this backend only if built without automatic diagnostic routing and packaged artifact/network evidence proves it; otherwise it is not eligible. A separate AppContainer/restricted-token/WFP backend may cover a different exact build only if it independently enforces the complete policy. Missing PSEC/WFP/ACL/process evidence means `UNAVAILABLE`; never silently downgrade. Job Objects are process lifetime/resource control, not filesystem or network confinement. Windows 10 and earlier Windows 11 builds receive no Task admission until one full provider row qualifies. macOS Seatbelt is not accepted as a Task provider because documented cleanup is best-effort; macOS remains outside the current Feature 019 V1 release rows unless a complete provider and release contract are added.
 - **Depends on:** NONE
 - **Cross-package prerequisites:** NONE
 - **Owner:** Repository owner; Environments; Security
 - **Allowed paths:** `specs/005-safe-task-path/` (SPEC §5 row and revision bump), `docs/CONTRADICTION-AND-ALIGNMENT-REGISTER.md` (orchestrator)
 - **Contract:** SPEC §5 B-35, §7.3; SPECIFICATION-STANDARD §7
-- **Change intent:** Present B-35 (AppContainer + restricted token + Job Object + WFP egress, four dimensions ENFORCED and attested) for decision. If accepted, bump SPEC to 1.1 and mark the row ACCEPTED; if deferred, record that the Windows row ships with Task execution UNAVAILABLE.
+- **Change intent:** Record the user-delegated Windows provider decision in the owner package and register without calling it formal owner acceptance. Pin MXC ProcessContainer/PSEC as the preferred Windows 11 candidate and retain a separately qualified AppContainer/restricted-token/WFP candidate where supported; require all four B-35 enforcement dimensions to be attested from the actual launched process tree. If the exact build lacks a required capability, keep Task admission `UNAVAILABLE` for that build. Never claim Job Object alone is isolation.
 - **Acceptance:**
-  - [ ] Owner decision recorded with date and the exact Windows builds in scope.
-  - [ ] If rejected or deferred, T17 and T18 are marked owner-deferred and T14 is the shipped Windows posture.
+  - [ ] USER-DELEGATED direction is recorded in SPEC/register; package remains IN_REVIEW until Environments/Security review is recorded.
+  - [ ] T17 pins exact backend/OS builds, proves no automatic MXC diagnostic route in the final artifact, and denies unsupported builds; T14 remains truthful per build until T18 qualification.
 - **Command:** `python3 .specify/scripts/validate_feature_package.py`
 - **Evidence:** SPEC revision and register row.
-- **Stop:** no Windows provider code before this decision.
+- **Stop:** no claim of formal B-35 acceptance or Windows qualification from the user-delegated direction alone.
 
-## 005-T17 - Windows Environment provider: AppContainer, restricted token, Job Object, WFP egress (Rust)
+## 005-T17 - Windows Environment provider: MXC ProcessContainer/PSEC or complete AppContainer backend (Rust)
 
-- **Status:** BLOCKED (needs T16 acceptance; `spawn_kill_on_drop_job` and `replace_file_write_through` exist in `crates/windows-local-security/src/lib.rs`, nothing else)
-- **DEFERRED/BLOCKED note:** Why: needs T16 acceptance and is Windows-only (AppContainer, restricted token, Job Object, WFP egress). Unblocks when: T16 accepted, then Windows implementation. Test later at: the owner's Windows laptop.
+- **Status:** USER-DELEGATED TARGET / IN_REVIEW (2026-11-26); not implemented. `spawn_kill_on_drop_job` and `replace_file_write_through` exist in `crates/windows-local-security/src/lib.rs`; neither is a sandbox provider.
 - **Depends on:** T02, T15, T16
 - **Cross-package prerequisites:** 011 Windows named-pipe IPC and Runtime incarnation on the Windows row
 - **Owner:** Environments, Security
 - **Allowed paths:** `crates/windows-local-security/src/lib.rs`, `crates/windows-local-security/src/appcontainer.rs` (new), `crates/windows-local-security/src/wfp.rs` (new), `crates/windows-local-security/Cargo.toml`, `apps/litecoworkd/src/windows_environment_provider.rs` (new), `apps/litecoworkd/src/environment_provider.rs`, `apps/litecoworkd/src/main.rs`
 - **Contract:** SPEC §5 B-35, §7.3; ENVIRONMENTS; AC-008, AC-017
-- **Change intent:** Implement `WindowsEnvironmentLaunch` in Rust using the `windows-sys` crate (0.61) already used by `windows-local-security`, adding only the needed feature flags: create a per-Environment AppContainer profile, grant its package SID read ACLs on staged inputs and write ACL on one output root only, launch with a restricted token inside a Job Object with KILL_ON_JOB_CLOSE and process/memory/CPU limits, and install a WFP filter blocking outbound for the package SID. Attest from observed probes: denied write outside the root, denied outbound connect, Job accounting read back, quiescence via Job active-process count 0. Reuse the T06 replace primitive. Clean up the profile and WFP filter on destroy and on startup sweep.
+- **Change intent:** implement an exact Windows backend adapter. Preferred candidate is MXC ProcessContainer with PSEC where its pinned version and serviced host enforce the complete requested policy; reject the launch before process creation if a required PSEC capability is unavailable. The final LiteCowork artifact must be built without automatic MXC diagnostic routing; inspect its bundled components and prove by packaged network observation that the required MXC telemetry path is absent. `telemetry.enabled=false`, consent withdrawal and registry policy do not satisfy this gate. If the diagnostic route cannot be removed and verified, use a separate complete provider or keep this Environment unavailable. A distinct AppContainer backend may be used for an exact OS row only if it can independently enforce the same policy: per-Environment identity, least-privilege read access to staged inputs, one writable output root, denied host paths including user credential directories, restricted token, WFP egress denial and Job Object lifecycle/resource limits. Do not blend partial MXC and AppContainer controls into one reported provider. Every descendant must remain inside the exact held scope. Do not expose daemon Unix sockets, named pipes, loopback Operator ports or Tauri IPC to the child tree; verify denial from inside the launched scope. Reuse the T06 exact replace primitive. On startup, reconcile profile/container/filter handles by exact Runtime incarnation and observed process identity; never clean up by name or PID alone. Record the exact Windows build, servicing level, backend digest and PSEC feature set. If any required capability cannot be observed, reject admission; no silent fallback.
 - **Acceptance:**
-  - [ ] All four fields `ENFORCED` from observation on the exact Windows build (AC-017).
-  - [ ] Job Object alone, or any missing mechanism, yields NOT_ENFORCED/UNKNOWN and admission fails closed (AC-008).
-  - [ ] Leftover WFP filters and AppContainer profiles from a crashed incarnation are removed on startup.
+  - [ ] All four required B-35 dimensions are `ENFORCED` from observation on the exact OS build/backend version (AC-017).
+  - [ ] Final packaged MXC artifacts contain no automatic telemetry-routing component/path, and a network-trace test confirms the product does not emit required MXC diagnostic events outside the user's configured workload egress; a failed or inconclusive check makes the MXC row unavailable.
+  - [ ] Job Object alone, unsupported MXC/PSEC, partial ACLs or missing WFP yields NOT_ENFORCED/UNKNOWN and admission fails closed (AC-008).
+  - [ ] Child attempts to reach LiteCowork Operator/Tauri IPC and host-only secret paths are denied from the actual launched process tree.
+  - [ ] Leftover container/profile/WFP state from a crashed incarnation is reconciled by exact provider identity before reuse or cleanup.
   - [ ] Admin rights are not required at run time, or the requirement is recorded as a blocker.
 - **Command:** `cargo test -p windows-local-security --locked appcontainer` (filter to be added by this task); `cargo test -p litecoworkd --locked windows_environment_provider` (filter to be added by this task)
-- **Evidence:** Windows build number, attestation (digests only), WFP filter dump in the evidence bundle.
-- **Stop:** stop if WFP filters need elevation the installer cannot provide; return to the owner.
+- **Evidence:** Windows build and servicing number, MXC/PSEC or AppContainer backend version, attestation (digests only), observed path/network/process probes and recovery result in the evidence bundle.
+- **Stop:** if any required capability requires elevation unavailable to the packaged product, or exact OS behavior is unknown, keep that row unavailable; do not weaken the confinement request.
 
 ## 005-T18 - Windows-row qualification of Task execution (E2E-04)
 
@@ -426,7 +427,7 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 ## 005-T20 - Package VERIFIED for V1
 
 - **Status:** NOT STARTED
-- **Depends on:** T01-T19
+- **Depends on:** T01-T19, T21
 - **Cross-package prerequisites:** 019 release qualification gate G
 - **Owner:** Repository owner; Task Runtime
 - **Allowed paths:** `specs/005-safe-task-path/`
@@ -439,14 +440,35 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 - **Evidence:** completion table below; SPEC and WIRING status VERIFIED.
 - **Stop:** stop if any AC lacks evidence on its claimed row.
 
+## 005-T21 - Provision an Attempt-private Git workspace without confusing it for a sandbox (A-127)
+
+- **Status:** USER-DELEGATED TARGET / IN_REVIEW (2026-11-26); not implemented.
+- **Depends on:** T01, T04, T08, T11; exact Environment provider and recovery path. T15 consumes the resulting worktree and its evidence; qualification is not a prerequisite for building the provider.
+- **Cross-package prerequisites:** Feature 008-T20/T15 exact VCS diff uses the resulting base/result revisions; Feature 008-T28 adds comments after Feature 015-T23 promotes typed review-batch admission; Feature 015 child Attempt admission gives each child an independent workspace identity.
+- **Owner:** Environments, Task Runtime, Storage, Security.
+- **Allowed paths:** `apps/litecoworkd/src/environment_provider.rs`, `apps/litecoworkd/src/environment_isolation.rs`, `apps/litecoworkd/src/attempt_process_scope.rs`, `crates/local-environment-staging/`, `crates/linux-process-scope/`, `crates/windows-local-security/`, `specs/005-safe-task-path/`, `docs/ENVIRONMENTS.md`, `docs/CONTRADICTION-AND-ALIGNMENT-REGISTER.md`, `docs/IMPLEMENTATION-MASTER-PLAN.md`, adjacent tests.
+- **Contract:** ENVIRONMENTS §GitWorktree and A-127; SPEC §6/§7; AC-015, AC-019, AC-022; Feature 015 child admission.
+- **Change intent:** for a Git-backed Attempt, provision a private working repository at the accepted base commit/tree digest, then bind its exact root and private VCS metadata to Task, Attempt, Runtime incarnation and Environment attestation. Parallel Attempts get separate write domains and refs; never expose writable shared `.git` metadata. A standard linked worktree is not a security boundary. If a private object database/metadata scope cannot be enforced, use a bounded repository copy or return `UNAVAILABLE`. Treat `.worktreeinclude` only as a user-reviewed include-list pattern: default-deny ignored/untracked files; never copy `.env`, SSH/AWS credentials, provider config, keychains, cookies, secrets or arbitrary host paths. Any required secret uses a separate explicit secret grant and Environment projection. Disclose in Work and Attempt review that local databases, caches, external services and TCP ports remain shared unless separately isolated. Destroy/recover only after exact receipt and observed quiescence; unresolved Attempts retain their scope.
+- **Acceptance:**
+  - [ ] Each admitted Attempt records base commit/tree digest, workspace root identity, Environment identity and private VCS metadata identity in owner-controlled attestation/receipt fields; no new Workspace-level authority is introduced.
+  - [ ] Two simultaneous Attempts cannot mutate each other's files or shared host VCS metadata; stale base and symlink/reparse-point escapes fail closed.
+  - [ ] Include-list preview shows exact ignored file names/digests before use; secret-path and secret-content fixtures are denied by policy, with no heuristic-only secret scan authorizing files.
+  - [ ] Runtime/host IPC and credential locations are unreachable from the worker process tree; shared databases/network services are disclosed as shared.
+  - [ ] Cancellation, timeout, crash and restart preserve ambiguous scope state until exact identity, receipt and quiescence are reconciled.
+  - [ ] A worktree-only launch cannot set Environment enforcement to ENFORCED or permit Attempt admission.
+- **Command:** focused platform worktree/provider tests plus `cargo test -p storage-sqlite --locked` for any persistence change; packaged E2E-04 on exact Windows/Linux rows.
+- **Evidence:** base/result digest, exact private worktree identity, negative path/IPC/secret probes, race/recovery tests and platform/build in CURRENT-RUN.md.
+- **Stop:** if isolation depends only on a Git worktree, `.gitignore`, shell convention or a provider claim, leave execution unavailable.
+
 ## Dependency order
 
 T01 -> T02 -> T04; T01 -> T03; T01 -> T06; T01 -> T07; T01 -> T12.
 T03 + T04 -> T05. T03 + T04 + T06 + T07 -> T08 -> T09.
 T05 + T08 + T09 -> T10 -> T11. T10 + T11 -> T13. T05 + T13 -> T14.
-T12 + T13 + T14 -> T15 (Linux row qualified) -> T19.
-T16 (owner, can be decided any time) + T02 + T15 -> T17 -> T18.
-T01-T19 -> T20.
+T01 + T04 + T08 + T11 -> T21 (Attempt-private Git worktree).
+T12 + T13 + T14 + T21 -> T15 (Linux row qualified) -> T19.
+T16 (formal owner review remains separate; delegated provider direction is recorded) + T02 + T15 -> T17 -> T18.
+T01-T19 + T21 -> T20 (VERIFIED).
 
 Parallel lanes after T01: storage/plan (T03), provider (T02, T04), write primitive (T06), Trust (T07), promotion (T12).
 

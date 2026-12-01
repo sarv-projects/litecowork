@@ -1,6 +1,6 @@
 # Data Model - Task Control and Heterogeneous Delegation
 
-**Status:** IN_REVIEW - authored for owner review; does not authorize implementation. No migration ships until the package is accepted and TASKS T02 promotes it.
+**Status:** IN_REVIEW - authored for owner review. User-delegated T22/T23 scopes may be implemented without marking the package accepted; no migration ships until its owning task promotes it and allocates the exact migration.
 
 Canonical entity definitions live in [docs/DATA-MODEL.md](../../docs/DATA-MODEL.md), [docs/STATE-MACHINES.md](../../docs/STATE-MACHINES.md), [docs/TASK-RUNTIME.md](../../docs/TASK-RUNTIME.md) and [docs/DELEGATION.md](../../docs/DELEGATION.md). This file maps them to this feature and names the new records.
 
@@ -30,7 +30,7 @@ The canonical OpenAPI schema already defines this closed shape. Pre-v28 TaskSpec
 
 | Record | Key | Fields | Rules |
 |---|---|---|---|
-| `task_control_requests` | `control_request_id` | workspace_id, task_id, command (PAUSE, RESUME, STEER, CANCEL), class (for STEER), requested_by, expected_task_version, idempotency key digest, state (ACCEPTED, WAITING_QUIESCENCE, SETTLED, SUPERSEDED, FAILED), outcome code, created_at, settled_at | One nonterminal PAUSE or CANCEL per Task; CANCEL may supersede PAUSE; rows are append-then-settle, never deleted while the Task exists |
+| `task_control_requests` | `control_request_id` | workspace_id, task_id, command (PAUSE, RESUME, STEER, CANCEL), class (for STEER), canonical request payload or immutable payload reference plus digest, requested_by, expected_task_version, idempotency key digest, state (ACCEPTED, WAITING_QUIESCENCE, SETTLED, SUPERSEDED, FAILED), outcome code, created_at, settled_at | One nonterminal PAUSE or CANCEL per Task; CANCEL may supersede PAUSE. Bounded steering content, including diff-comment batches, is retained only in the Task-scoped request row/blob for dispatch/replay; events and ordinary logs contain identifiers, class, digest and outcome only. Rows are append-then-settle, never deleted while the Task exists |
 | `task_resume_packets` | `resume_packet_id` | task_id, task_spec_revision, current_plan_revision, source_attempt_id, packet digest, packet blob ref, generated_at | Immutable; contains no grant, lease, SecretLease or handle; digest checked on resume |
 | escalation `on_exhaustion` | owner-defined location in the delegation packet/profile contract | TARGET-not-yet-wired enum `RETURN_TO_LEAD` or `NEEDS_YOU`; no separate Feature 015 column is assumed | Optional legacy field remains valid and resolves to `NEEDS_YOU` when the owning dispatcher is implemented (accepted A-37/B-39); storage location and producer remain open under SPEC O-08 |
 
@@ -56,6 +56,7 @@ The canonical OpenAPI schema already defines this closed shape. Pre-v28 TaskSpec
 | Confirm paused | Task PAUSED, ResumePacket row, lease releases, control request SETTLED, `task.paused.v1` |
 | Resume | Task prior state, normally interrupted Attempts ABANDONED (or eligible INPUT_REQUIRED Attempt renewed under the narrow TASK-RUNTIME exception), control request SETTLED, `task.resumed.v1`, receipt |
 | Steer (spec change) | TaskSpecRevision(n+1), control request, `task.steering.recorded.v1`, receipt |
+| Steer (CHAT_ONLY review batch) | typed Task control request containing canonical payload digest, exact diff/source pins and bounded comment content; `task.steering.recorded.v1` with IDs/class/digest only; receipt. No TaskSpec revision, Approval, Effect, file write or provider dispatch occurs before the owner runtime admits delivery |
 | Child admission | child Attempt CREATED, Step binding, ExecutionLease, budget reservation, `task.child_attempt.admitted.v1`, receipt |
 | Fence late result | fenced observation, `task.child_result.fenced.v1` |
 
@@ -63,7 +64,7 @@ No transaction contains a native, Environment or network call.
 
 ## 6. Privacy, retention and deletion
 
-Steering text is user content stored with the Task and deleted with it; it is never copied into events or logs (events carry ids and class only). ResumePackets follow the Task's retention. Fenced observations keep ids, digests and the denial class only.
+Steering text and review-comment bodies are user content stored with the Task-scoped control request and deleted with it; they are never copied into events or ordinary logs (events carry ids, class and content digest only). A review batch stores exact base/result source identities, diff digest, normalized path/side/range and selected-lines digest with the comment body; it grants no write authority. ResumePackets follow the Task's retention. Fenced observations keep ids, digests and the denial class only.
 
 ## 7. Migration and compatibility
 

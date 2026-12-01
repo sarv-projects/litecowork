@@ -18,7 +18,7 @@ All use the authenticate middleware, Workspace-owner check (foreign Task is 404)
 |---|---|---|---|
 | `POST /v1/tasks/{task_id}/pause` | `{reason?}` (8 KiB) | 202 with control receipt `{control_request_id, task_id, state, aggregate_version, replayed}` | PAUSED is reached asynchronously after quiescence |
 | `POST /v1/tasks/{task_id}/resume` | `{}` | 200 receipt | Only from PAUSED |
-| `POST /v1/tasks/{task_id}/steering` | `{class, expected_task_spec_revision, body}` (16 KiB) | 200 receipt; for TASK_SPEC_CHANGE includes `task_spec_revision` | Classes CHAT_ONLY, TASK_SPEC_CHANGE, PLAN_HINT, URGENT_INTERRUPT, CANCEL |
+| `POST /v1/tasks/{taskId}/steer` | Canonical `SteerTaskRequest` text or revision-bound review-batch variant; `If-Match` carries Task version and Idempotency-Key is required | 202 `CommandReceipt`; TASK_SPEC_CHANGE returns its committed TaskSpec revision through the owner receipt | Text classifications CHAT_ONLY, TASK_SPEC_CHANGE, PLAN_HINT, URGENT_INTERRUPT, CANCEL; comment batches require CHAT_ONLY |
 | Feature 005 `cancel_task` | as defined by Feature 005 | 202 receipt | Extended to fan out to child Attempts |
 | `GET /v1/tasks/{task_id}/activity` | query `cursor`, `limit` 1..200 | page of entries `{entry_id, occurred_at, actor, kind, attempt_id?, lease_epoch?, state_from?, state_to?, correlation_id}` | Projection of owner events only |
 | `GET /v1/tasks/{task_id}/workers` | none | `{lead, children[], verifiers[]}` each with binding, AgentModule and version, profile revision, Environment class, state, budget used, verification | Native sub-agent reports appear only as `reported_native_activity[]` |
@@ -31,7 +31,7 @@ Child admission is daemon-internal: the delegate request comes from the parent A
 
 Existing: `task.lead_agent.changed.v1` (cause `OWNER_REQUEST` or `POLICY_FAILOVER`).
 
-Accepted target: `task.pause.requested.v1`, `task.paused.v1`, `task.resumed.v1`, `task.steering.recorded.v1` (class and revision, never body text), `task.child_attempt.admitted.v1` (parent and child Attempt ids, profile revision, depth, lease epoch), `task.child_result.fenced.v1` (Attempt id, observed and live epoch, reason). Payload schemas are promoted in `docs/schemas/domain-event.schema.json` by T02.
+Accepted target: `task.pause.requested.v1`, `task.paused.v1`, `task.resumed.v1`, `task.steering.recorded.v1` (class, request kind and digest only; never body text), `task.child_attempt.admitted.v1` (parent and child Attempt ids, profile revision, depth, lease epoch), `task.child_result.fenced.v1` (Attempt id, observed and live epoch, reason). Review-comment bodies stay in the protected Task control request record and never enter event payloads. Payload schemas are promoted in `docs/schemas/domain-event.schema.json` by T02/T23.
 
 ## 4. Tauri commands (accepted target)
 

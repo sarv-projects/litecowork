@@ -65,4 +65,8 @@ This is a TARGET interaction only: no button, route, Environment provider or use
 
 ## Validation
 
+## Attempt-private workspace disclosure (A-127; TARGET / IN_REVIEW)
+
+Before a Run step becomes available, Work shows the exact selected Workspace/root, base revision, Environment readiness and any blocked resource. Admission displays “Preparing an isolated attempt…” while the owner service creates/attests the per-Attempt writable repository scope; it does not imply the agent has started. The review surface identifies changed files from the exact base/result diff and labels the shared-resource boundary: local databases, caches, external services and TCP ports are shared unless another provider explicitly proves otherwise. User-reviewed ignored-file inputs are listed by exact path and digest before launch; secrets and `.env` remain excluded. If host IPC, credential paths, VCS metadata or write-root confinement cannot be proved, Run is unavailable with the specific blocker. After cancellation/restart with unresolved execution, the Attempt workspace remains retained and marked unresolved; the UI cannot offer deletion/reuse until the owner service reports exact receipt and quiescence.
+
 Source-level reducer tests and mounted read routes do not prove a working Task execution journey. Success requires receipt-backed USER acceptance on the declared OS/build, exact Environment provider, native agent/auth route, and file-write class.

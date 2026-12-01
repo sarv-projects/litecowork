@@ -18,8 +18,9 @@ Continue the existing shell task with New Chat, Recent Chats, Projects, Needs Yo
 footer Settings. Projects is a read-only directory over existing Workspace records; it must
 not add a Project identity, membership schema, owner route or authorization boundary. Move
 less-frequent domains under More, preserve every mounted route, the existing dirty-Library
-guard and keyboard/focus behavior. Recent Chats remains Conversation-only until cross-owner
-ordering, pagination, partial-source freshness and recovery are contracted. A Needs You count
+guard and keyboard/focus behavior. At this initial A-123/T19 checkpoint, Recent Chats was
+Conversation-only. T25 now replaces that rail projection with owner-backed mixed Recents at
+CODE/UI level; complete rendered, packaged and recovery evidence remains open. A Needs You count
 is omitted unless an owner projection provides an exact, non-duplicated count. The active
 four-destination V1 contract remains formally unchanged; the task is authorized by the
 product owner's implementation delegation, not by a new package acceptance. No migration is
@@ -31,6 +32,14 @@ state. The shared trigger ref moves across routes so closing the drawer returns 
 currently mounted screen; an off-canvas sidebar is not a reachable navigation path by itself.
 
 The ordered task list is [TASKS.md](TASKS.md).
+
+### User-delegated navigation revision 1.1 (A-126; TARGET / IN_REVIEW)
+
+Feature 011 revision 1.0 remains ACCEPTED/LOCKED. Current source has sixteen internal `Page` identifiers after Recents was added but keeps a compact visible rail; the supplied sidebar-tab count is not accepted as fact, and its claimed 3–7 universal market ceiling lacks a consistent pinned method. Adopt the useful patterns only: five common anchors (New, Projects, Recents, Needs You, More), footer Settings, task-oriented More groups, source-backed Recents and separated action/delivery inbox tabs. Full semantics are in [SPEC §17](SPEC.md#17-revision-11-proposal--compact-navigation-recents-and-attention-composition) and [Workspace Experience Revision §11](../../docs/WORKSPACE-EXPERIENCE-REVISION-2026-11.md).
+
+Delivery order: T24 first handles shell grouping, explicit New Chat/New Task behavior, local pin preferences and accessible Settings group headings; T25 then composes owner-backed Recents for the full page and a shared up-to-ten-row rail preview plus **View all**; T26 composes separate Needs You owner projections; T27 changes Ctrl/Cmd+K only after all advertised owner search sources are served; T28 adds display-only transcript density and truthful activity grouping only after Feature 001's ordered activity and Feature 008's exact diff sources are available. Preserve owner IDs/lifecycles and per-source paging/failure. If an owner query or activity source does not exist, show that scope unavailable and add it only through its owning feature contract. No schema, event, migration or public API is introduced by the shell hierarchy. T23 Package VERIFIED depends on T24–T28 as well as earlier tasks and native/package gates.
+
+**2026-11-27 execution update:** T24 is DONE for USER-DELEGATED CODE/UI scope (24 focused source assertions; TypeScript and Vite production build pass; rendered production-harness shell group 6/6 and Conversation group 17/17). T25 is DONE for its USER-DELEGATED CODE/UI scope: source composition uses bounded existing Conversation, Task, Goal and Artifact owner reads, a mixed Recents page and rail preview, per-source retry/load-more state, Workspace-generation masking, exact owner-detail re-reads, and same-owner stale-item repair. Focused Recents/navigation/API checks pass 16/16; native bridge Conversation/Goal list-limit tests pass 4/4 combined; TypeScript exits 0. The production-built Recents run passes 16 rendered checks in Chrome 158.0.8127.38, covering all owner deep links, deletion/revocation/version repair, partial failure/retry, per-owner pagination and late Workspace-response fencing. T26 is DONE for USER-DELEGATED CODE/UI: existing Needs You and Notifications owner views are composed as Decisions & approvals / Delivery & updates, the legacy route and Settings link resolve to the latter, and More has no duplicate Notifications entry. Focused source/owner tests pass 47/47, TypeScript exits 0, and the production-built Needs You group passes 3 checks in Chrome 158.0.8127.38; structural validation passes for 21 packages. Initial harness startup failures remain historical attempts, not current blockers. Feature 011 revision 1.1 remains IN_REVIEW; packaged journeys, full-suite resolution and native qualification remain open. T27, T28 and T23 remain open; Quick access and T28's contract sources remain gated by their owners. See `CURRENT-RUN.md` and the task evidence table.
 
 ## Dependency DAG
 

@@ -201,20 +201,20 @@ Gaps: B-28 native-row qualification, inert-control removal, applied local prefer
 
 ## 011-T11 - App-wide keyboard and focus baseline
 
-- **Status:** PARTIAL (CODE): `src/shell/shortcut-registry.ts` registers Ctrl N and Ctrl K with typed handlers; skip link (`Skip to main content`) targets `<main id="main-content" tabIndex={-1}>`; one global `:focus-visible` outline now covers button, a, textarea, input, select, summary and `[tabindex]`; the Settings General category lists shortcuts generated from the registry (`ShortcutList.tsx`); navigation drawer and Workbench already return focus to their triggers (pinned by source assertions); `tests/keyboard-focus-baseline.test.mjs` (7 tests). Ctrl W stays unregistered (WebView/OS reserved). NOT done: the keyboard-only browser path (New Chat, composer, Workbench, Settings, close drawer) and a real Tab-order run need Chrome (`pnpm run test:browser`); none is installed in this container, so AC-018 keyboard path and AC-011 announcement checks remain unmeasured.
+- **Status:** DONE (CODE/UI, 2026-11-27). `src/shell/shortcut-registry.ts` registers Ctrl N and Ctrl K with typed handlers and ignores composition, legacy IME keyCode 229, dead keys, AltGr/AltGraph and repeat. Matching is stateless on each keydown; there is no retained pressed-key/chord state that needs blur reset or a synthetic keyup. The New Chat shortcut uses the shared guarded Conversation navigation intent, which focuses the composer only after navigation is accepted; Stay in a dirty Library does not steal focus. Settings categories are a labelled `nav` landmark with `aria-current="page"`; the narrow Conversation Workbench control is named, uses the shared trigger ref, and returns focus on Escape. The production-built Chrome keyboard group passes six checks for New Chat, composer focus/no create or send, Workbench open/close, Settings route/focus, category selection/announcement and navigation Escape/focus return. Source tests pass 11/11; TypeScript passes. These are CODE/UI checks only: packaged Tauri shortcut delivery, screen-reader use, and native Windows/Linux qualification remain release gates. Ctrl W remains unregistered because WebView/OS may reserve it.
 - **Reference (DeepSeek Harness, MIT, pinned `fcc0ad46`, no code copied yet):** upstream [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness/tree/fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159), reuse map [DEEPSEEK-HARNESS-REUSE-MAP-2026-11.md](../../docs/DEEPSEEK-HARNESS-REUSE-MAP-2026-11.md).
   - **P-46 IME-safe shortcut dispatch rules (no match during composition, dead keys or AltGr; reset on blur; balanced keyups).** Class: **ADAPT (rules only)**. Upstream permalinks: [src/keyboard.ts](https://github.com/deepseek-ai/deepseek-harness/blob/fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159/apps/desktop/src/keyboard.ts). Study: [desktop study](../../docs/DEEPSEEK-HARNESS-DESKTOP-DEEP-DIVE-2026-11.md) Section 14 (row P-46). Why: `src/keyboard.ts` imports `electron` and four workspace packages, so it is not reusable as a file; the rules become acceptance cases for the existing `src/shell/shortcut-registry.ts`. Reuse: Pattern only, reimplement. No upstream code or text is copied or imported (AGENTS.md section 7; upstream is Electron and TypeScript, LiteCowork is Tauri, Rust and React).
 - **Depends on:** T06
 - **Cross-package prerequisites:** NONE
 - **Owner:** Desktop UI
-- **Allowed paths:** `apps/litecowork-ui/src/App.tsx` (keyboard wiring only), `apps/litecowork-ui/src/shell/shortcut-registry.ts` (new), `apps/litecowork-ui/src/settings/categories/`, `apps/litecowork-ui/tests/keyboard-focus-baseline.test.mjs` (new), `apps/litecowork-ui/tests/browser/`
+- **Allowed paths:** `apps/litecowork-ui/src/App.tsx` (guarded New Chat routing and post-navigation composer focus only), `apps/litecowork-ui/src/shell/shortcut-registry.ts` (shortcut matching only), `apps/litecowork-ui/src/settings/SettingsView.tsx` (category navigation semantics only), `apps/litecowork-ui/src/conversations/ConversationsPage.tsx` (Workbench accessible name/focus ref only), `apps/litecowork-ui/tests/keyboard-focus-baseline.test.mjs`, `apps/litecowork-ui/tests/browser/`, `apps/litecowork-ui/scripts/check-rendered-ui.mjs` (register and run the production-rendered keyboard-only journey), `specs/011-desktop-shell-ipc-settings-runtime/{TASKS.md,SPEC.md,contracts/ui-behavior.md}`, `docs/{V1-UI-SCREEN-CONTRACT.md,V1-UI-ACTION-STATE-LEDGER.md,IMPLEMENTATION-STATUS.md}`, `CURRENT-RUN.md`
 - **Contract:** SPEC §13 accessibility; V1-UI-SCREEN-CONTRACT; AC-011, AC-018
 - **Change intent:** One shortcut registry that registers handlers and generates the Settings shortcut list and the sidebar label ("Ctrl N" in `App.tsx`). Visible focus style on all interactive elements; focus return after dialogs/drawers; skip link to main content; Tab order through navigation, composer, Workbench and Settings.
 - **Acceptance:**
   - [x] Every listed shortcut has a registered handler; test fails on a label without a handler (AC-018).
-  - [ ] Keyboard-only path: open New Chat, send focus to composer, open Workbench, open Settings, change category, close drawer, focus returns (AC-018).
-  - [ ] Settings categories reachable and announced (AC-011).
-- **Command:** `pnpm --dir apps/litecowork-ui test` and `pnpm --dir apps/litecowork-ui run test:browser`
+  - [x] Keyboard-only path: open New Chat, focus composer, open/close Workbench, open Settings, change category, close navigation, and verify focus returns (AC-018; rendered browser CODE).
+  - [x] Settings categories are reachable and the active category is announced (AC-011; source and rendered browser CODE).
+- **Command:** `node --experimental-transform-types --test tests/keyboard-focus-baseline.test.mjs`; `pnpm exec tsc --noEmit`; `$env:LITECOWORK_RENDERED_CHECK_GROUP='keyboard-focus'; node scripts/check-rendered-ui.mjs` (run from `apps/litecowork-ui`; see CURRENT-RUN for exact host/version and result)
 - **Evidence:** test output; a11y section of IMPLEMENTATION-STATUS.
 - **Stop:** stop if a shortcut conflicts with an OS or WebView reserved key without a documented alternative.
 
@@ -393,7 +393,7 @@ Gaps: B-28 native-row qualification, inert-control removal, applied local prefer
 
 ## 011-T21 - Merge SettingsPage into SettingsView with precedence notes (P-08)
 
-- **Status:** DONE (CODE). `SettingsPage`, `SettingsPageProps` and `localServiceCopy` are deleted from `App.tsx`; `SettingsView` is the one Settings authority (guarded by `tests/settings-merge.test.mjs`, 4 tests). Merged into `SettingsView`: instruction-conflict recovery ("Use this version", `workspaces-instructions-use-latest`), revision history with source provenance, and the Runtime enrollment card (`runtime-enroll`, `runtime-enrollment-refresh`), all mapped in `settings-control-map.ts`; the archive checklist already existed there. Precedence notes (`data-precedence-note`) on Workspace instructions and the default lead agent. The `navigation` array is not unused any more: the sidebar More group renders from it (see T19), so it was kept instead of deleted.
+- **Status:** DONE (CODE). `SettingsPage`, `SettingsPageProps` and `localServiceCopy` are deleted from `App.tsx`; `SettingsView` is the one Settings authority (guarded by `tests/settings-merge.test.mjs`, 4 tests). Merged into `SettingsView`: instruction-conflict recovery ("Use this version", `workspaces-instructions-use-latest`), revision history with source provenance, and the Runtime enrollment card (`runtime-enroll`, `runtime-enrollment-refresh`), all mapped in `settings-control-map.ts`; the archive checklist already existed there. Precedence notes (`data-precedence-note`) on Workspace instructions and the default lead agent. Historically, T19 reused an in-file navigation array for More; T24 later moved destination metadata into the single `src/shell/navigation-registry.ts` `NAVIGATION_ROUTES` catalog consumed by `NavigationDirectory`. The Settings regression now checks that current composition and rejects a duplicate Settings list; no navigation behavior changed in this test correction.
 - **Depends on:** T06, T20
 - **Cross-package prerequisites:** NONE
 - **Owner:** Desktop UI.
@@ -428,18 +428,128 @@ Gaps: B-28 native-row qualification, inert-control removal, applied local prefer
 ## 011-T23 - Package VERIFIED for V1
 
 - **Status:** NOT STARTED
-- **Depends on:** T01-T22
+- **Depends on:** T01-T22, T24-T28
 - **Cross-package prerequisites:** NONE beyond those of T13 and T17.
 - **Owner:** Product (repository owner), Runtime, Desktop UI
 - **Allowed paths:** this package
 - **Contract:** docs/SPECIFICATION-STANDARD.md lifecycle; SPEC §15 all AC IDs
 - **Change intent:** Assemble the evidence bundle, move SPEC and WIRING status ACCEPTED/LOCKED -> IMPLEMENTING (when T02 resumes code work) -> VERIFIED, and obtain owner sign-off.
 - **Acceptance:**
-  - [ ] Every AC from AC-001 to AC-024 has recorded CODE/SYSTEM/USER evidence on both rows.
+  - [ ] Every AC from AC-001 to AC-030 has recorded CODE/SYSTEM/USER evidence on both rows.
   - [ ] Owner sign-off recorded with date and revision.
 - **Command:** `python3 .specify/scripts/validate_feature_package.py`
 - **Evidence:** evidence bundle index in CURRENT-RUN.md; IMPLEMENTATION-STATUS.md row.
 - **Stop:** stop if T13 remains BLOCKED; the package cannot be VERIFIED without the stop/update gate.
+
+## 011-T24 - Grouped navigation and explicit New actions (A-126)
+
+- **Status:** DONE (CODE/UI; 2026-11-26; USER-DELEGATED direction implementation only). Feature 011 revision 1.0 remains ACCEPTED/LOCKED; revision 1.1 remains IN_REVIEW and this task does not claim owner acceptance or release qualification.
+- **Depends on:** T19, T07
+- **Dependency interpretation:** T07 is DONE (CODE/UI). T19 remains PARTIAL for cross-package and packaged gates, but its local shell, Workspace guard, narrow-drawer focus behavior and rendered navigation journey are present and tested; those wider release gates do not block this local grouping slice. T25 and T26 now complete their delegated local CODE/UI compositions; those later slices do not change T24's grouping contract.
+- **Cross-package prerequisites:** NONE for local grouping; current New Chat and explicit Task creation owner flows must remain unchanged. Do not add the Recents or Needs You owner compositions in T24.
+- **Owner:** Desktop UI, Product
+- **Allowed paths:** `apps/litecowork-ui/src/App.tsx`, `apps/litecowork-ui/src/shell/`, `apps/litecowork-ui/src/settings/local-preferences.ts`, `apps/litecowork-ui/src/settings/SettingsView.tsx` and `settings-view.css` (group navigation only), directly affected UI tests, `apps/litecowork-ui/scripts/check-rendered-ui.mjs` and `tests/browser/harness.tsx` (rendered shell coverage only), `docs/WORKSPACE-EXPERIENCE-REVISION-2026-11.md`, `docs/V1-UI-SCREEN-CONTRACT.md`, `docs/V1-UI-ACTION-STATE-LEDGER.md`, this package.
+- **Contract:** SPEC §17.1-17.2/17.5; AC-025, AC-026, AC-030; A-126.
+- **Change intent:** expose New, Projects, Recents, Needs You and More plus footer Settings; make New Chat the primary New action and New Task an explicit menu action; group existing secondary routes as Automations, Customize, Library and Overview; keep every existing route reachable; pin at most two groups using validated device-local display preferences; group Settings under the six target headings without exposing unserved controls. At T24 implementation time, the existing history list remained labelled Recent Chats pending T25. Work remains a direct More destination for the full Task-work workflow; T25's Tasks filter is only a record-return list. At the T24 implementation checkpoint, Notifications remained a direct More destination pending T26; T26 now resolves its legacy identifier to Needs You > Delivery & updates and removes the duplicate More placement. The four More groups are exact: Automations = Automations/Routines; Customize = Coworkers/Discover plus the existing Agents Settings deep link and non-interactive Connections unavailable text; Library = Library; Overview = Dashboard/Goals/Ideas. Preserve A-123 dirty-draft, Workspace, keyboard and focus guards. Do not add domain records, routes, API, events or migrations.
+- **Acceptance:**
+-  - [x] Every current Page has exactly one catalog placement; Work remains directly reachable in More as the full Task-work route; at the T24 transition checkpoint, Notifications remained directly reachable there pending T26. T26 later moved that identifier to an internal alias without a duplicate More destination. The route catalog conveys no authority (AC-025; registry/source tests).
+  - [x] New Chat is the primary New action and remains ordinary Conversation navigation; New Task is a separate explicit action and invokes only the current Task owner flow, never auto-converting a prompt (AC-025; focused rendered path confirms no Task creation on opening).
+  - [x] The four More groups match the exact route map; active route discovery, temporary routes and dirty-Library Stay/Save/Discard remain correct (AC-026; rendered shell journey).
+  - [x] At most two hubs can be pinned; corrupt, duplicate, unknown or over-limit preference data resets the pin field to empty; persistence failure is announced as session-only; no authority value is stored (AC-026; source tests and rendered failure/cap/unpin checks).
+  - [x] Settings uses six target group headings, renders only actual category actions as interactive, and presents unserved groups as explanatory text (AC-026; rendered heading and unavailable-note assertions).
+  - [x] Keyboard, focus return, screen-reader labels and reduced-motion behavior pass focused source and rendered browser checks (AC-030).
+- **Command:** from `apps/litecowork-ui`, `node --experimental-transform-types --test tests/navigation-registry.test.mjs tests/local-preferences.test.mjs tests/shell-reachability.test.mjs` (24/24); `node_modules/.bin/tsc --noEmit` (pass); `node_modules/.bin/vite build` (pass; existing large-chunk warning); the production-built rendered harness `shell-reachability` (6 checks) and `conversation` (17 checks, including explicit New Task navigation) passed in Chrome 158.0.8127.38.
+- **Evidence:** exact checkout and CODE/UI boundaries are in CURRENT-RUN.md and docs/IMPLEMENTATION-STATUS.md; no packaged Tauri journey, native provider integration, Feature 011 revision 1.1 owner acceptance or QUALIFIED evidence is claimed.
+- **Stop:** stop if a grouped route loses its only real entry point, pin state leaks authorization, or a setting/action lacks an owner-backed path.
+
+- **2026-11-29 stale assertion correction:** the `settings-merge.test.mjs` navigation assertion was updated to verify the current T24 shared `NAVIGATION_ROUTES` consumer instead of the retired inline `App.tsx` array. `settings-merge.test.mjs` plus `navigation-registry.test.mjs` passed **8/8**. This changes a stale test contract, not navigation behavior.
+
+## 011-T25 - Owner-backed Recents composition (A-126)
+
+Audit follow-up: the desktop accepts the native Task page cursor, keeps the rail on validated first pages, and preserves the exact Artifact list source when recovering a stale row. Objective labels are bounded separately from accepted owner content. Native and rendered regression evidence remains open for these corrections.
+
+- **Status:** DONE for USER-DELEGATED CODE/UI scope (2026-11-27). This does not change Feature 011 lifecycle: revision 1.0 remains ACCEPTED/LOCKED and revision 1.1 remains IN_REVIEW pending owner review. Bounded owner reads, mixed list/rail composition, per-source failure/retry state, Workspace-generation masking, exact detail re-reads and same-owner stale-item repair are implemented. The production-built Recents journey passes 16 rendered checks in Chrome 158.0.8127.38, including per-owner paging, Workspace races, deleted/revoked records and changed owner versions. Packaged Tauri/provider integration and native USER qualification remain separate release gates.
+- **Depends on:** T24
+- **Cross-package prerequisites:** Feature 001/014 Conversation list and detail reads; Feature 005/015 Task list/detail reads; Feature 007 Artifact and SAVED Library reads; Goal list/detail reads. Saved Views are not served and remain unavailable. Current list responses all order by `created_at`; Conversation and Artifact summaries have no common last-activity timestamp. Task list summaries omit Task version, so row activation must re-read the current Task detail before navigation.
+- **Owner:** Desktop UI and each participating domain owner
+- **Allowed paths:** `apps/litecowork-ui/src/App.tsx`; `apps/litecowork-ui/src/shell/navigation-registry.ts`; `apps/litecowork-ui/src/shell/NavigationDirectory.tsx`; new `apps/litecowork-ui/src/recents/`; `apps/litecowork-ui/src/conversations/ConversationsPage.tsx` only to share existing loaded owner-list state; `apps/litecowork-ui/src-tauri/src/conversation_bridge.rs` only to pass the already-canonical optional list limit; `apps/litecowork-ui/src/goals/goal-api.ts`, `apps/litecowork-ui/src/goals/desktop-goal-api.ts` and `apps/litecowork-ui/src-tauri/src/goal_bridge.rs` only to pass and validate the already-canonical optional Goal list limit; `apps/litecowork-ui/src/goals/GoalsPage.tsx`, `apps/litecowork-ui/src/library/LibraryPage.tsx` and `apps/litecowork-ui/src/artifacts/ArtifactLibrary.tsx` only to honor the exact pre-authorized Goal/Artifact deep link after owner detail re-read; directly affected UI bridge/types only when already canonical; UI tests and rendered navigation script; affected UI action/semantic ledgers; this complete Feature 011 package; docs/CONTRADICTION-AND-ALIGNMENT-REGISTER.md; docs/IMPLEMENTATION-MASTER-PLAN.md; docs/IMPLEMENTATION-STATUS.md; docs/V1-UI-SCREEN-CONTRACT.md; docs/V1-UI-ACTION-STATE-LEDGER.md; docs/WORKSPACE-EXPERIENCE-REVISION-2026-11.md for the current/target shell and Recents implementation mapping; CURRENT-RUN.md. No owner API/schema/migration or domain behavior is added by this task.
+- **Contract:** SPEC §17.2-17.3/17.5; AC-027; A-126; owner history/task/artifact contracts.
+- **Change intent:** add one Recents destination with All/Chats/Tasks/Goals/Saved filters and a mixed owner-backed rail preview. The desktop rail shows up to ten rows plus **View all**, using the existing Conversation, Task, Goal and Artifact owner list operations and bounded first pages. Order validated owner-provided `created_at` values descending and label them **Created**; do not imply last activity. The Saved filter uses only the existing SAVED Artifact list; Saved Views remain unavailable. Preserve object kind, Workspace, owner identity, current status/source state and per-source cursor. Each row click performs a current-Workspace owner detail read for the exact object ID before navigation; Task's current version comes from its detail read because the Task list omits a version. The read does not grant mutation authority; destination screens continue using current owner versions. Support independent partial-source error, Retry and Load more. Replace the duplicate Conversation-only Recent Chats list only after owner reads are wired; do not fetch extra pages just to fill the ten-row preview. No durable cross-owner history/feed or new API/schema is created.
+- **Acceptance:**
+  - [x] Every row is backed by an authorized current-Workspace owner response; click re-reads the exact owner object before navigation and opens its owner screen (AC-027; rendered deep links cover Conversation, Task, Goal and Artifact). Current detail remains authoritative in the destination.
+  - [x] Expanded-rail preview is sourced from the bounded mixed-owner projection, caps at ten without overfetch, and exposes **View all** (AC-027; model and rendered navigation checks).
+  - [x] Task and Conversation remain distinct; source status is kept on the Task row and not inferred from recency or animation (AC-027; model and rendered filter checks).
+  - [x] The UI renders each available owner's bounded first page without imposing a five-row client cap; **Load more** remains source-specific, with no overfetch to simulate one global cursor (AC-027; rendered test proves all four source cursors advance independently).
+  - [x] Mixed rows use validated `created_at` ordering and the **Created** label; the UI does not call creation time last activity. Saved Views remain unavailable and the Saved filter contains only current Workspace SAVED Artifacts (AC-027; focused model and rendered Saved checks).
+  - [x] Partial failure is distinguishable from empty and Retry stays per source (AC-027; rendered independent Task failure and retry). Pagination remains open in the preceding criterion.
+  - [x] Workspace changes clear prior rows and discard late responses (AC-027; rendered A→B Workspace race leaves only Workspace B rows).
+  - [x] Deleted/revoked rows fail closed and refresh only their owner source; list-provided Conversation, Goal and Artifact version changes require reselecting the refreshed row. Task summaries do not provide a version, so exact Task detail is read before navigation and the destination continues with its current Task version (AC-027; rendered Task deletion, Conversation/Goal/Artifact revocation and version-change repair).
+  - [x] Recents replaces duplicate history only after Conversation rows remain reachable; unserved owner types show unavailable (AC-027; rendered Conversation owner row and exact detail deep link).
+- **Command:** from `apps/litecowork-ui`, `node --experimental-transform-types --test tests/navigation-registry.test.mjs tests/recents-model.test.mjs tests/goal-api-recents-limit.test.mjs` (16/16); `node_modules/.bin/tsc --noEmit` (exit 0); the two focused `cargo test --manifest-path src-tauri/Cargo.toml ...list_limit_tests` commands (2/2 each); and PowerShell `$env:LITECOWORK_RENDERED_CHECK_GROUP='recents'; pnpm test:browser` (16 rendered checks, Chrome 158.0.8127.38). The full UI suite remains a separate release gate and its last completed run is red as recorded in CURRENT-RUN.md.
+- **Evidence (2026-11-27):** the 16 production-built rendered checks cover bounded current-Workspace first pages, independent partial Task failure/retry, Task and Saved filters, truthful Saved Views unavailability, exact Conversation/Task/Goal/Artifact detail re-reads, deleted/revoked owner repair, version-change refresh/reselect for Conversation/Goal/Saved Artifact, all four owner Load more cursors, a late Workspace A response discarded after switching to B, lazy Saved-source recovery as Workspace/Runtime readiness settles, and one same-owner refresh for a stale Saved Artifact. Source/API tests passed 16/16 and `tsc --noEmit` exited 0; the native list-limit tests passed 2/2 each. This is CODE/UI evidence only. Packaged Tauri/provider path, formal revision 1.1 owner acceptance, full-suite resolution and QUALIFIED row remain open; none is inferred from this task.
+- **Stop:** stop any merge/order claim when an owner lacks comparable timestamps, authorized read, cursor or recovery contract; render owner sections or unavailable instead.
+
+## 011-T26 - Needs You decisions and delivery tabs (A-126)
+
+- **Status:** DONE (USER-DELEGATED CODE/UI; 2026-11-27). Feature 011 revision 1.1 remains IN_REVIEW; task completion is not domain-owner acceptance, package verification, packaged integration or QUALIFIED evidence. Existing permission and persisted inbox paths remain authoritative and separate.
+- **Depends on:** T24
+- **Cross-package prerequisites:** Feature 001 live UserRequest/permission projection; Feature 002/006 authentication and connection actions where served; Feature 010 notification history/delivery state; Feature 014 persisted inbox/history. No new sender is implied.
+- **Owner:** Desktop UI and Features 001/002/006/010/014 owners
+- **Allowed paths:** `apps/litecowork-ui/src/App.tsx`; new/owning `src/needs-you/` modules; `src/notifications/NotificationsPage.tsx` and its CSS only for embedding the existing owner view; `src/shell/navigation-registry.ts` and `NavigationDirectory.tsx` only to retire the duplicate More destination while retaining an internal route alias; direct UI action/semantic ledgers; adjacent UI tests and this package. Missing owner mutation/read contracts are excluded until promoted by their owners.
+- **Contract:** SPEC §17.2/17.4/17.5; AC-028; A-126; Feature 001/010/014 owner contracts.
+- **Change intent:** present Decisions & approvals separately from Delivery & updates in one Needs You destination. Compose source-specific owner views with independent freshness, loading, empty, partial, stale, unavailable and error states. Decision commands keep exact owner identity/version/digest/session token and receipts. Notification rows only link or use an explicit served notification action. Keep aggregate badge absent until exact deduplication/freshness exists.
+- **Acceptance:**
+  - [x] Actionable decisions and delivery/history are separate tabs and retain source owner and Workspace (AC-028; production-rendered selected-Workspace owner reads).
+  - [x] A source unavailable/error/stale state cannot appear as an empty queue or successful decision (AC-028; named no-Workspace/Runtime/API states, owner error states, and focused permission/approval tests).
+  - [x] Permission/approval actions remain owner-bound and stale/ambiguous states do not become success (AC-028; existing identity/version/session behavior and focused owner tests; no new action route).
+  - [x] Notification state comes only from its owner; no resend/retry appears without a served route (AC-028; rendered owner calls are limited to selected-Workspace list/preferences reads).
+  - [x] No combined badge appears without exact identity/deduplication/freshness (AC-028; source and rendered rail checks).
+- [x] Tabs expose selected state, Left/Right/Home/End navigation and stable panel focus; switching tabs preserves an already opened owner view without issuing decision or delivery mutations (AC-028; component tests and rendered owner-call assertions).
+- [x] The former Notifications route opens Delivery & updates inside Needs You for compatibility but is not a second More destination; Settings notification links open that same tab (AC-028; rendered Settings/deep-link journey).
+- [x] A disabled/missing notification owner API has a named unavailable/error state, never a successful empty history; history remains read-only and policy edits remain the existing owner action (AC-028; explicit unavailable branch and existing Notifications owner behavior).
+- **Command:** from `apps/litecowork-ui` under Node **22.23.1** / pnpm **11.25.0**, `node --experimental-transform-types --test tests/navigation-registry.test.mjs tests/shell-reachability.test.mjs tests/needs-you-workspace.test.mjs tests/needs-you-motion-baseline.test.ts tests/notification-api.test.ts tests/native-permission.test.ts tests/native-permission-card.test.mjs tests/task-attention-pagination.test.ts tests/approval-state.test.ts` (**47/47**); `pnpm exec tsc --noEmit` (exit **0**); `$env:LITECOWORK_RENDERED_CHECK_GROUP='needs-you'; pnpm test:browser` (**3 rendered checks**, Chrome 158.0.8127.38). From repository root, `python .specify/scripts/validate_feature_package.py specs/011-desktop-shell-ipc-settings-runtime` (structural pass, 21 packages).
+- **Evidence:** exact results and limitations are in CURRENT-RUN.md. These are CODE/UI and rendered-browser checks; no sender, packaged/provider integration, notification-delivery qualification, formal revision 1.1 review or Windows/Linux USER qualification is claimed.
+- **Stop:** stop if UI convenience merges owner state machines or implies an unserved delivery sender/approval grant.
+
+## 011-T27 - Workspace Quick access and search shortcut migration (A-126)
+
+- **Status:** USER-DELEGATED TARGET / IN_REVIEW; NOT STARTED. Current `Ctrl/Cmd+K` remains bound to Library/search until the full target is ready.
+- **Depends on:** T24, T25
+- **Cross-package prerequisites:** current-Workspace owner-backed search for Conversation/history, Tasks, Resources/roots and Artifacts/Saved Views (Features 001/003/005/007/014). Each owner defines scope, deleted/revoked exclusion, snippet source, cursor and errors.
+- **Owner:** Desktop UI and all indexed-content owners
+- **Allowed paths:** `apps/litecowork-ui/src/shell/shortcut-registry.ts`, new `apps/litecowork-ui/src/search/`, typed UI bridge only when its owner route is canonical and served, adjacent UI tests, UI action/semantic ledgers and this package. New search API/schema belongs in the owning domain package, not Feature 011.
+- **Contract:** SPEC §17.2/17.5; AC-029, AC-030; A-126; owner search contracts.
+- **Change intent:** add Quick access on Ctrl/Cmd+K only when it searches and labels every scope advertised by the UI. Preserve current Library/search behavior until an atomic migration routes all existing behavior. Search respects selected Workspace, excludes secrets, native private transcripts, revoked roots and deleted/tombstoned items, and labels partial/unavailable sources. Ignore IME/dead-key/AltGr/editor typing and restore focus correctly.
+- **Acceptance:**
+  - [ ] The shortcut opens Quick access only when the command and advertised owner sources are wired; prior Library/search behavior remains reachable (AC-029).
+  - [ ] Results stay within selected Workspace and reauthorize the exact owner deep link (AC-029).
+  - [ ] Missing/failed scopes are visible and never become false no-results claims (AC-029).
+  - [ ] Secret, private native transcript, denied/revoked/deleted and transient uncommitted content never appears (AC-029).
+  - [ ] Shortcut respects composition/dead keys/AltGr/focused editors and accessible/reduced-motion behavior (AC-030).
+- **Command:** owner search tests plus focused Quick access/shortcut tests, keyboard/reduced-motion browser checks and API audit if owner routes change.
+- **Evidence:** per-source coverage, Workspace scope, denial/tombstone/revoke, shortcut migration and browser/platform result in CURRENT-RUN.md.
+- **Stop:** retain Library/search and mark unsupported scopes unavailable if the search contract is incomplete; do not build a privileged shadow index in Feature 011.
+
+## 011-T28 - Conversation display preferences and truthful activity grouping (A-127)
+
+- **Status:** USER-DELEGATED TARGET / IN_REVIEW (2026-11-26); NOT STARTED. The transcript remains the canonical semantic projection; this task adds display preferences only.
+- **Depends on:** T03 local preferences, T11 shortcut registry, Feature 001-T34 ordered activity/reducer contract, Feature 008 exact VCS diff for file counters. No global shortcut is assumed available.
+- **Cross-package prerequisites:** event sequence/gap handling and source provenance must be canonical in Feature 001 before display grouping; taskbar attention must use a fresh owner projection and native-shell support.
+- **Owner:** Desktop Shell, Conversation UI, Accessibility, Runtime.
+- **Allowed paths:** apps/litecowork-ui/src/; apps/litecowork-ui/src-tauri/src/ only for a narrowly scoped taskbar badge adapter; docs/MOTION.md; docs/V1-UI-SCREEN-CONTRACT.md; docs/V1-UI-ACTION-STATE-LEDGER.md; this package; focused UI tests; CURRENT-RUN.md.
+- **Contract:** Feature 001-T34; docs/MOTION.md; A-127; UI shortcut registry.
+- **Change intent:** add Standard, Compact and Activity transcript-density options through an explicit view/menu control. Coalesce only paint after ordered owner events have been reduced; never discard, reorder or infer events. Group adjacent same-kind activity into an accessible summary such as “Used 4 tools” only when normalized public activity records exist; retain each event's source/status and an expand control. Show live +N/-M only from a current exact VCS diff revision. Group Needs You cards for visual organization only, never bulk approval. An optional content-free taskbar attention badge may display an exact fresh owner count only where the native shell supports it.
+- **Acceptance:**
+  - [ ] Display preference changes no transcript, Task, provider, permission or Effect state and persists only as a device-local presentation preference.
+  - [ ] Event reduction remains ordered and complete; only React paint cadence is coalesced; gaps, permissions, terminal receipts and urgent controls flush immediately.
+  - [ ] Activity groups show a truthful source and status for every event when expanded; direct native actions are labelled REPORTED, not LiteCowork-run.
+  - [ ] File counters are hidden when the exact diff is stale/unavailable; values match the exact base/result revision.
+  - [ ] Needs You grouping cannot approve, reject, respond or dismiss multiple owner requests in one action.
+  - [ ] Taskbar badge is opt-in, content-free, freshness-bound, supported-platform-only and cleared from a fresh empty snapshot.
+  - [ ] Reduced-motion, keyboard, focus, screen-reader and narrow-window states pass; Ctrl/Cmd+O is not adopted as a shortcut because it conflicts with common Open behavior unless the registry later proves an unambiguous safe mapping.
+- **Command:** focused preference persistence, sequenced event reducer/render, accessibility and native-shell badge tests.
+- **Evidence:** exact preference storage, event-gap behavior, source labels, diff digest and taskbar platform result in CURRENT-RUN.md.
+- **Stop:** if an event source is missing or stale, show unavailable/unknown instead of fabricating activity or progress.
 
 ## Implementation language and optimization notes
 
@@ -451,7 +561,7 @@ Gaps: B-28 native-row qualification, inert-control removal, applied local prefer
 
 ## Dependency order
 
-T02, T03, T04, T05 start immediately (hardening existing code). T01 -> T06 -> T07, T09, T10, T11; T01, T06 -> T08; T01 -> T12; T01, T04 -> T13 (blocked on Features 001 and 005) -> T14; T05, T14 -> T15; T07-T12, T14 -> T16; T02, T03, T15, T16 -> T17 -> T18. Owner-approved additions: T06 -> T19 (shell reachability, P-05), T06 -> T20 (decomposition, P-07+P-19), T06 + T20 -> T21 (Settings merge, P-08), T06 + T19 -> T22 (Workspace Dashboard, P-16). T18, T19, T20, T21, T22 -> T23 (VERIFIED depends on all).
+T02, T03, T04, T05 start immediately (hardening existing code). T01 -> T06 -> T07, T09, T10, T11; T01, T06 -> T08; T01 -> T12; T01, T04 -> T13 (blocked on Features 001 and 005) -> T14; T05, T14 -> T15; T07-T12, T14 -> T16; T02, T03, T15, T16 -> T17 -> T18. Owner-approved additions: T06 -> T19 (shell reachability, P-05), T06 -> T20 (decomposition, P-07+P-19), T06 + T20 -> T21 (Settings merge, P-08), T06 + T19 -> T22 (Workspace Dashboard, P-16). USER-DELEGATED revision 1.1 target: T19 -> T24 (grouped shell/New action), T24 -> T25 (Recents), T24 -> T26 (Needs You), T24 + T25 -> T27 (Quick access, gated on owner search sources); T03/T11 + Feature 001-T34 + Feature 008 exact VCS diff -> T28 (display preferences/activity grouping). T18-T22 and T24-T28 -> T23 (VERIFIED depends on all).
 
 ## Cross-package dependencies
 
@@ -465,6 +575,9 @@ T02, T03, T04, T05 start immediately (hardening existing code). T01 -> T06 -> T0
 | T14 | Feature 019 updater | Update must call the quiescence gate |
 | T17 | Feature 019 release matrix and installer; Feature 001 qualified route | Packaged E2E per row |
 | (dashboard) | Feature 018 usage and diagnostics; Feature 017 backup | Former Usage task moved; categories render unavailable here |
+| T25 Recents | Features 001/014 Conversations, 005/015 Tasks, 007 Artifacts/Saved Views and Goal owner | Requires existing owner reads/cursors/timestamps; no Feature 011 composite API |
+| T26 Needs You | Features 001/002/006/010/014 | Read and mutate only through each exact owner; notification sender remains separately gated |
+| T27 Quick access | Features 001/003/005/007/014 and any added owner search package | Shortcut migration waits until every advertised source is safely searchable |
 
 Cross-package task numbers are named by package and outcome because those packages' TASKS.md are being renumbered in the same release-planning change. Feature 012 sequences after Feature 001 Stop, not after this package.
 

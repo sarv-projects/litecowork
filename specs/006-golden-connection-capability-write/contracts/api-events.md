@@ -11,9 +11,13 @@
 - `POST /v1/capability-grants` and `POST /v1/capability-grants/{grant_id}/revoke`: served only for the current bounded Task-planning `workspace.resource.read` grant over explicit Resource refs. They do not implement this feature's connector account/read/write grant.
 - `GET /v1/tasks/{task_id}/invocations` and `GET /v1/capability-invocations/{invocation_id}`: served read-only projections. They do not create, transition to DISPATCHED or dispatch an Invocation.
 
-## Target-only operations and missing lifecycle
+## Served Connection lifecycle (2026-11-29 CODE/SERVED partial)
 
-`listConnections`, `getConnection` and `disconnectConnection` remain target-only (`GET /connections`, `GET /connections/{connectionId}`, `POST /connections/{connectionId}/disconnect`). No composed account-Connection device-authorization begin/poll/cancel or refresh route is served. No served golden-provider read or consequential-write invocation operation exists. `docs/schemas/served-route-inventory.json` is the composed-route authority for this checkout; generated TypeScript operation types alone do not prove a mounted handler.
+Authenticated Operator mounts now exist for `GET /v1/connections`, `GET /v1/connections/{connectionId}`, `POST /v1/connections/{connectionId}/disconnect`, device-authorization `begin` / `poll` / `cancel`, and `GET /v1/connections/device-authorization/availability` (non-secret Connect readiness). Responses omit SecretRef IDs and token material. Begin and poll fail closed with `503 DEPENDENCY_UNAVAILABLE` when the GitHub App client ID or keystore gate is unavailable. Disconnect commits local `REVOKED` + `OWNER_ACTION_REQUIRED` and does not claim remote GitHub revoke. `docs/schemas/served-route-inventory.json` remains the composed-route authority.
+
+## Still missing
+
+No served golden-provider read or consequential-write invocation operation exists yet (T08/T09 Operator mounts). Token refresh and live GitHub App device qualification remain open.
 
 ## Target Connection flow
 

@@ -2,9 +2,19 @@ feature_id: "008"
 status: "IN_REVIEW"
 # TARGET only: the contextual object-tab shell reads existing owner objects and local layout state.
 # Tab selection/restore has no edge that starts a provider, grants authority or dispatches work.
+ # Current A-156/T34 visibility: on wide layouts selected existing Conversation and same-Workspace Task detail show the companion workspace unless the saved Workspace-local preference is false; saved true opens it on other wide routes. Blank New Chat stays full-width by default, and the narrow overlay drawer remains user-opened. Exact active owner-authorized object tabs retain their own view behavior. Untouched width follows measured .workspace-shell width; user-resized width is persisted device-locally and clamped to the current container. This is presentation only and creates no provider/capture/process authority. A-155/T33 is historical.
+# A-152/T32 supersedes A-151's New-card placement: a file/URL field is followed by Terminal, Changes, Side chat and Files. All remain visible; current unserved paths are disabled with blockers, while Files remains enabled. Desktop/Computer stays in the searchable + chooser and becomes an object tab only for an owner-confirmed LIVE session with separate local-view consent; it is not a generic New action and does not start capture. The card group uses four columns >639px, two at <=639px, one at <=319px. AC-027 governs future session-driven selection and per-session dismissal, without focus/chat-scroll/draft loss. The + chooser remains the separate full searchable catalog. Its future global Take over/Stop run strip follows the Computer LLD and appears only from owner-confirmed agent-owned mediated input. Take over fences input; Stop run separately requests owner-run cancellation and waits for owner-confirmed quiescence. Sending a message does neither. No route, provider, capture, control or authority is added by this UI correction.
+# A-153/T32 corrects only the chooser entry: Desktop opens an idle UI setup tab although provider-action openability remains false; its Choose screen button stays disabled until capture and consent owner paths are served. This tab starts no picker, capture, ComputerSession, provider, consent, permission or frame. `surfaceOpenable` is presentation-only and distinct from `openable`; all other unserved actions remain disabled. No domain wiring edge, route, schema, event or authority is added, and the New four-card composition is unchanged.
+# Other contextual auto-open requires a current-Workspace, owner-confirmed authorized view reference; no raw provider event/uncommitted content may trigger it. A saved false suppresses that auto-open.
+# A shell-opened in-flight pane with no viewable result closes at settlement; user-opened/object/draft/active views stay. No timer-based hiding.
+# Only an already-authorized LIVE Computer session may auto-select a live preview under AC-027; no focus theft and respect per-session dismissal.
+# A-130 current code uses one UI-only registry for object labels/IDs/chooser groups/fallback; it owns no provider readiness, auth or service calls.
 nodes:
   - id: "ui"
     owner: Desktop UI
+    kind: component
+  - id: "workbench-object-registry"
+    owner: Desktop UI presentation mapping (no authorization or provider authority)
     kind: component
   - id: "settings-ui"
     owner: Desktop Settings shell (target Browser & Computer category; revision 1.1 TARGET, not currently mounted)
@@ -52,6 +62,10 @@ nodes:
     owner: existing exact-version Artifact and editor owner (not a new runtime)
     kind: component
 edges:
+  - id: "e-ui-workbench-object-registry"
+    from: "ui"
+    to: "workbench-object-registry"
+    kind: local-object-label-tab-id-chooser-and-close-fallback
   - id: "e-ui-op"
     from: "ui"
     to: "operator"
@@ -267,3 +281,13 @@ recovery:
 # schema, migration or new authority owner; none is served. Keep Browser and Computer
 # sections distinct, and expose no interactive settings until the owner operations
 # and their receipts/recovery paths exist.
+# A-127 (2026-11-26) TARGET: exact VCS snapshot -> Workbench comment drafts -> reviewed
+# Task batches through Feature 015 typed CHAT_ONLY receipt; Conversation batches remain
+# visible drafts until settled. No write/Trust authority comes from annotations.
+# A-127/A-128 MCP Apps TARGET: authorized CapabilityInvocation + pinned ui:// resource
+# -> dedicated Workbench guest host -> bounded AppBridge -> existing owner authorization.
+# Host/WebView sandbox strategy is platform-specific; no MCP_APP enters RichPresentation.
+# Semantic tool result remains available if guest loading is unavailable or rejected.
+# Neither lane has production component/bridge/API/storage callers at this revision.
+
+# A-154/T32 makes card breakpoints container-based: four columns >639px, two at 320-639px, one <=319px. The measured 350px drawer has 309px of card content. The Computer idle setup renders one status card, without a repeated generic unavailable notice. Presentation-only; no wiring edge, provider, route, state, schema or authority changes.

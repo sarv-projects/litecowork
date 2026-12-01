@@ -9,7 +9,7 @@ Boundary: this package owns one GitHub account Connection, one scoped read, one 
 
 Historical source crosswalk checked 2026-11-09 on branch `docs/audit-competitor-superset`; Connection-route, service and storage boundaries were rechecked against current source on 2026-11-20. No Connection service/storage writer, device-authorization journey or external provider dispatch is served. The delegated recipe direction is recorded in revision 1.1; T01 canonical contract/schema promotion remains NOT STARTED pending its listed Feature 005 Trust/Effect prerequisite.
 
-- **Discover and connect:** `apps/litecoworkd/src/discover_operator.rs` `connect_or_install_capability` always returns 503 `LITESPM_PACKAGE_SERVICE_NOT_QUALIFIED` with no receipt; `test_capability_connection` returns `health=UNKNOWN`. `apps/litecowork-ui/src/discover/DiscoverPage.tsx` renders the Connections tab as "Connections cannot be read here"; `connectActionOutcome` in `discover-state.ts` disables every row action.
+- **Discover and connect:** `apps/litecoworkd/src/discover_operator.rs` `connect_or_install_capability` always returns 503 `LITESPM_PACKAGE_SERVICE_NOT_QUALIFIED` with no receipt; `test_capability_connection` returns `health=UNKNOWN`. `apps/litecowork-ui/src/discover/DiscoverPage.tsx` Connections tab mounts `ConnectionsPanel` (list/begin/poll/cancel/disconnect + fixed verification URI); `connectActionOutcome` in `discover-state.ts` still disables every catalog row action.
 - **Connection storage:** `connections` table exists in `docs/schemas/sqlite-v1.sql` with `status CHECK (... 'DISCONNECTED')` (no `REVOKED`) and `secret_refs_json`; no Rust store reads or writes it. OpenAPI `listConnections`, `getConnection`, `disconnectConnection` are target-only.
 - **Secrets:** `SecretStore` (`crates/storage-core/src/trust.rs`) is write-only (`write` only, no read, no delete). `OsSecretStore` (`crates/storage-sqlite/src/trust.rs`) uses `keyring` 3.6 with `windows-native`, `linux-native-sync-persistent` and `apple-native`; its private `SecretCredentialBackend` has `remove_secret`. `SecretLeaseStore::issue_secret_lease` is Task/Attempt-scoped.
 - **Dispatch:** `SqliteCapabilityDispatchStore::admit_capability_dispatch` (`crates/storage-sqlite/src/capability_dispatch.rs`) implements the combined Trust + ApprovalUse + Invocation + Effect transaction but fails closed because `docs/schemas/sqlite-v15.sql` triggers `capability_invocation_creation_admission_closed` and `capability_invocation_status_transition_guard` reject Invocation INSERT and any `DISPATCHED` transition. No daemon caller. `apps/litecoworkd/src/capability_invocations_operator.rs` is read-only (`get_invocation`, `list_task_invocations`). `crates/domain-invocations` has `InvocationStatus`, `CapabilityInvocationRecord::transition` and `reconcile_ambiguous_terminal`; `capability_bridge.rs` has `classify_agent_capability_route`.
@@ -21,21 +21,21 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T01 - Promote the directed 006 contracts into owner docs and machine schemas
 
-- **Status:** NOT STARTED (T02 direction recorded; canonical contract promotion is next).
+- **Status:** PARTIAL (2026-11-29 USER-DELEGATED) - wired `docs/schemas/sqlite-v37.sql` (next consecutive number; provisional v41 reassigned) rebuilding `connections` with `REVOKED`/`remote_revocation` and adding private `auth_attempts`; OpenAPI Connection + begin/poll/cancel device-auth target operations; STORAGE/BUILD-TASKS updated. Seeded upgrade fixture `v37_upgrade_preserves_seeded_connection_and_adds_auth_attempts` **1/1**. EVENTS/SCHEMAS document REVOKED/`remote_revocation`/AuthAttempt enums; served-route inventory regenerated (device-auth ops target-only). Remaining: CONNECTORS-WORKFLOWS cross-check of served copy and domain-event payload review if AuthAttempt events are promoted later.
 - **Depends on:** T02
 - **Cross-package prerequisites:** 005 contract promotion (shared Trust/Effect wording); orchestrator assigns the migration number because several packages promote migrations in parallel
 - **Owner:** Connectors, Capability Fabric, schema owner
-- **Allowed paths:** `docs/CONNECTORS-WORKFLOWS.md`, `docs/CAPABILITY-INVOCATIONS.md`, `docs/CAPABILITY-FABRIC.md`, `docs/NETWORK-SECURITY.md`, `docs/TRUST.md`, `docs/STORAGE.md` (logical storage and recovery summary), `docs/EVENTS.md`, `docs/SCHEMAS.md`, `docs/schemas/operator-api.openapi.yaml`, `docs/schemas/error-codes.schema.json`, `docs/schemas/domain-event.schema.json`, `docs/schemas/sqlite-v41.sql` (new, provisionally allocated in docs/LITECOWORK-BUILD-TASKS.md; v29 is already taken by Feature 001), `specs/006-golden-connection-capability-write/`
+- **Allowed paths:** `docs/CONNECTORS-WORKFLOWS.md`, `docs/CAPABILITY-INVOCATIONS.md`, `docs/CAPABILITY-FABRIC.md`, `docs/NETWORK-SECURITY.md`, `docs/TRUST.md`, `docs/STORAGE.md` (logical storage and recovery summary), `docs/EVENTS.md`, `docs/SCHEMAS.md`, `docs/schemas/operator-api.openapi.yaml`, `docs/schemas/error-codes.schema.json`, `docs/schemas/domain-event.schema.json`, `docs/schemas/sqlite-v37.sql` (wired; was provisional v41), `specs/006-golden-connection-capability-write/`
 - **Contract:** SPEC §5 B-19/B-20, §7.2, §7a, §13; AC-006, AC-013, AC-014, AC-015; A-82
 - **Change intent:** Promote revision 1.1's device-authorization lifecycle into canonical owner docs and OpenAPI/schema together. Add `REVOKED` to the Connection status enum and a forward-only `connections` rebuild preserving rows. Define begin, poll, cancel, list/get/disconnect operations without a browser callback route; add an `auth_attempts` table with purpose (`DEVICE_AUTH | TOKEN_REFRESH`), optional Connection identity, state, expiry, version, non-secret correlation metadata and private preallocated SecretRef IDs for token finalization/cleanup (never device/user codes, token bytes, client secret, App private key or PKCE verifier). Define exact state transitions for `TOKEN_CUSTODY_PENDING`, `SUCCEEDED`, `CLEANUP_PENDING`, `FAILED`, `CANCELLED`, `DENIED`, and `EXPIRED`; AuthAttempt-to-Connection transfer occurs in one transaction. Define safe refresh ambiguity recovery: after uncertain dispatched refresh, never reuse the possibly consumed refresh token; move the Connection to REAUTH_REQUIRED unless the exact replacement pair was durably staged and reconciled. Define the exact GitHub App permission summary (`Issues: write` for this golden read/write pair), accessible-repository verification and exact LiteCowork grant target. Preserve `remote_revocation` truth (`CONFIRMED | OWNER_ACTION_REQUIRED | NOT_ATTEMPTED`): local disconnect fences and deletes credentials, while GitHub authorization revocation is a separate user action in account Settings. Reuse `connection.state.changed.v1`; add events only if missing. Do not encode provider-wide Issues permission as per-operation LiteCowork authority.
 - **Acceptance:**
-  - [ ] Owner prose and OpenAPI/JSON Schema/migration change in the same commit.
-  - [ ] Migration rebuild keeps existing `connections` rows and foreign keys from `channel_bindings` and later tables; a test opens a v28-era database and upgrades.
-  - [ ] No secret material column is added; private AuthAttempt staging stores only opaque SecretRef IDs and never exposes them through public events/projections.
-  - [ ] Startup can identify and remove partially written keyring slots after a crash without enumerating arbitrary user keyring entries or deleting refs owned by committed Connections.
-  - [ ] Canonical docs and machine contracts reflect T02's USER-DELEGATED direction, display provider Issues permission separately from LiteCowork's exact grant, and do not claim owner acceptance or qualification.
+  - [x] Migration + OpenAPI Connection/device-auth schemas land together (CODE/DOCS; owner prose still partial).
+  - [x] No secret material column; AuthAttempt stages only opaque SecretRef IDs.
+  - [x] Migration rebuild keeps existing `connections` rows and FKs; seeded upgrade test.
+  - [ ] Startup cleanup of staged keyring slots (T03/T14 + Runtime hook).
+  - [ ] Full CONNECTORS-WORKFLOWS/EVENTS/SCHEMAS owner prose and inventory sync.
 - **Command:** `python3 .specify/scripts/validate_feature_package.py`; `cargo test -p storage-sqlite --locked migration`
-- **Evidence:** commit SHA in the completion table.
+- **Evidence:** sqlite-v37.sql; OpenAPI Connection/REVOKED/device-authorization; SCHEMA_VERSION=37.
 - **Stop:** stop if `REVOKED` conflicts with another owner's Connection state machine; resolve at CONNECTORS-WORKFLOWS first.
 
 ## 006-T02 - GitHub authentication and effective-permission decision
@@ -59,7 +59,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T03 - OS-keystore secret custody with a broker-only resolver and delete (Rust)
 
-- **Status:** PARTIAL (`OsSecretStore::write` and `keyring` backends exist; no resolve or delete on the public trait)
+- **Status:** PARTIAL (2026-11-29 CODE) - `SecretStore` gained create-only `write_at` (aliases `write_idempotent`) and idempotent `remove`; `OsSecretStore` implements daemon-facing `SecretResolver::with_secret` (bytes only inside the closure, then zeroized) and `probe_availability`; `ConnectionSecretBroker` in `apps/litecoworkd` is the only held resolver and is not wired to Operator/Tauri. Focused `secret_store_*` / `connection_secret_broker_*` tests cover remove idempotency, scope mismatch, broker resolve, and probe enum. Not done: Connect UI fail-closed on Unavailable (needs T05/T13), T01 AuthAttempt staged-ref persistence, live OS keystore qualification, packaged revoke path.
 - **Depends on:** T01
 - **Cross-package prerequisites:** 011 per-row keystore qualification scripts (`scripts/qualify-os-credential-store.sh` exists without an owner)
 - **Owner:** Security, Storage
@@ -67,17 +67,17 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 - **Contract:** SPEC §7.2 secret custody paragraph; NETWORK-SECURITY; AC-001, AC-013
 - **Change intent:** Extend SecretStore with create-only `write_at(secret_ref, workspace_id, secret_kind, secret_bytes)` and idempotent `remove(secret_ref)`. T01 persists caller-generated opaque SecretRef IDs in the private AuthAttempt before any keyring write. `write_at` must never silently replace an occupied reference; an uncertain/duplicate create keeps the staged reference for cleanup and requires explicit reconciliation or a fresh auth attempt. Add a separate crate-private `SecretResolver` trait with scoped `with_secret` so bytes live only inside the closure and are zeroized after. Only `ConnectionSecretBroker` in `apps/litecoworkd` holds a resolver; it is not exported to Operator handlers or Tauri. Add `SecretKind::OAuthRefreshToken` only if `Token` cannot distinguish access and refresh tokens. Add a keystore availability probe used by the UI to show Connect as UNAVAILABLE.
 - **Acceptance:**
-  - [ ] Keystore unavailable (locked Secret Service, no Credential Manager access) makes Connect fail closed with no plaintext fallback (AC-013).
-  - [ ] Resolver is unreachable from any route or command (compile-time visibility test plus route inventory check) (AC-013).
-  - [ ] No token bytes in logs, events or `Debug` output; `SecretRef` has no byte field (AC-001).
-  - [ ] `remove` on an already-removed ref succeeds; on keystore error returns a typed error the revoke path can surface.
-- **Command:** `cargo test -p storage-sqlite --locked secret_store` (filter to be added by this task); `cargo test -p litecoworkd --locked connection_secret_broker` (filter to be added by this task)
-- **Evidence:** test names; per-row keystore probe output.
+  - [x] `remove` on an already-removed ref succeeds; mismatched provider_ref is Invalid (CODE).
+  - [x] Resolver bytes stay inside `with_secret`; `SecretRef` Debug has no byte field (CODE).
+  - [ ] Keystore unavailable makes Connect fail closed with no plaintext fallback (AC-013) — probe exists; Connect UI/route not wired.
+  - [ ] Resolver unreachable from any served route/command inventory check (module is dead_code until T05; not yet in route inventory sweep).
+- **Command:** `cargo test -p storage-sqlite --locked secret_store`; `cargo test -p litecoworkd --locked connection_secret_broker`
+- **Evidence:** `secret_store_remove_is_idempotent_and_rejects_mismatched_provider_refs`, `secret_resolver_exposes_bytes_only_inside_the_closure_then_zeroizes`, `secret_store_probe_reports_backend_errors_as_unavailable`, `connection_secret_broker_resolves_only_through_the_held_resolver`, `connection_secret_broker_secret_ref_debug_has_no_byte_field`, `os_secret_store_probe_availability_is_a_closed_enum`.
 - **Stop:** stop if the resolver would need to be public to satisfy a caller.
 
 ## 006-T04 - Brokered HTTP egress policy: allowlist, TLS, SSRF, redirects, bounds, redaction (Rust)
 
-- **Status:** NOT STARTED (`reqwest` with `rustls-tls` is a dependency; no egress policy module)
+- **Status:** PARTIAL (2026-11-29 CODE) - `apps/litecoworkd/src/brokered_http.rs` adds deny-by-default URL policy for Invocation (`api.github.com`), DeviceCode (`github.com/login/device/code`) and DeviceToken (`github.com/login/oauth/access_token`), HTTPS/443-only, no credentials or IP literals, blocked private/loopback/link-local/multicast/metadata addresses, redirect-disabled `reqwest`/`rustls` client with manual allowlist revalidation, 1 MiB body bound, 30 s timeout, and Authorization header redaction. Focused `brokered_http` tests pass. Not done: live connect pinning evidence, ConnectionService caller, packaged egress matrix, or T01 schema promotion.
 - **Depends on:** T01
 - **Cross-package prerequisites:** NONE
 - **Owner:** Security, Connectors
@@ -95,7 +95,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T05 - ConnectionService: GitHub App device authorization, Connection commit after keystore write
 
-- **Status:** NOT STARTED (T01 contract promotion is prerequisite; no ConnectionService exists)
+- **Status:** PARTIAL (2026-11-29 CODE) - `connection_service.rs` fail-closes begin without App client ID, probes keystore availability, keeps device codes daemon-local, stages PENDING via memory or `SqliteConnectionStore`, and Workspace+version-fenced cancel leaves no usable Connection. `accept_device_code_begin` + `parse_device_token_response` cover begin parsing and poll outcomes; `finalize_authorized_device_tokens` stages `TOKEN_CUSTODY_PENDING`, `write_at`s access/refresh refs, commits CONNECTED+SUCCEEDED, and removes staged refs on commit failure. Async `begin_device_authorization` / `poll_device_authorization` POST through BrokeredHttpClient DeviceCode/DeviceToken allowlist; poll without a live device code fails closed (no Connection). SQLite `stage_token_custody_pending` / `commit_connected_device_auth` / `connection_status` covered. Holds BrokeredHttpClient + ConnectionSecretBroker. Evidence: `connection_service` **8/8**, `auth_attempt_token_custody_*` **1/1**, `auth_attempt_cancel_*` **1/1**, seeded v37 upgrade **1/1**. Not done: live GitHub App device flow with real client ID, Operator routes, browser open, restart cleanup, packaged E2E-05.
 - **Decision boundary:** The selected device-flow direction is recorded in T02. Formal owner ratification remains pending; do not claim acceptance or qualification. Qualify the standalone Connection path on native Windows x64 then native Linux x64 as required by platform evidence; WSL2 and containers never count. E2E-05 Task-write ordering remains separately tracked under A-80.
 - **Depends on:** T01, T02, T03, T04
 - **Cross-package prerequisites:** 011 system-browser open via Tauri and Runtime readiness
@@ -132,7 +132,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T07 - Open Invocation creation and DISPATCHED through the combined admission transaction only
 
-- **Status:** PARTIAL (`admit_capability_dispatch` implemented and tested; `sqlite-v15.sql` triggers keep it closed)
+- **Status:** PARTIAL (2026-11-29 CODE) - `admit_capability_dispatch` commits Invocation+Effect+ApprovalUse atomically; v26 removed the blanket creation block; v38 narrows `capability_invocation_dispatch_requires_consumed_approval` so Effect-free CONVERSATION/TASK_PLANNING DISPATCH is allowed while ATTEMPT_EXECUTION still requires Effect+ApprovalUse. `admit_effect_free_invocation_dispatch` is the Effect-free writer (CAS + request_dedup; Attempt-execution refused; TASK_PLANNING READ DISPATCH + exact replay proven). Dispatch fixture seed updated for the v34 eight-key delegation-policy snapshot (Task before TaskSpec). Evidence: `effect_free_dispatch_admits_task_planning_read_without_effect` **1/1**; `effect_free_dispatch_refuses_attempt_execution_scope` **1/1**. Still open: Operator create+dispatch for Discover golden-read after token resolve (Conversation/Task authority), live brokered GET, packaged E2E-05.
 - **Depends on:** T01
 - **Cross-package prerequisites:** 005 Trust wiring (removal of `trust` dead code) and Attempt admission, because Invocation dispatch rechecks lease and Trust decision
 - **Owner:** Storage, Capability Fabric
@@ -150,7 +150,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T08 - Golden read through the broker with an explicit connector read grant
 
-- **Status:** NOT STARTED
+- **Status:** PARTIAL (2026-11-29 CODE + SERVED fail-closed Operator) - `capability_broker.rs` refuses golden read without an explicit `ConnectorReadGrant` even when Connection is CONNECTED, enforces repository owner/name scope, and builds only the fixed `api.github.com/repos/{owner}/{name}/issues` URL. Operator `POST .../golden-read` loads ACTIVE durable grants via `SqliteConnectionStore::find_active_connector_read_grant`, proves opaque access SecretRef custody via `find_connected_access_secret_ref_id`, then proves OS keystore resolve via `ConnectionService::prove_access_token_resolvable` (ConnectionSecretBroker; never returns bytes) before the Invocation fence. Evidence: `find_active_connector_read_grant_matches_exact_repo_and_ignores_expired` **1/1**; `golden_read_fails_closed_without_connector_grant` **1/1**; `golden_read_with_durable_grant_still_fails_closed_without_invocation` **1/1**. Not done: Invocation/Evidence write, live brokered GET after successful resolve, packaged E2E-05.
 - **Depends on:** T04, T05, T07
 - **Cross-package prerequisites:** 005 Trust wiring for grant evaluation
 - **Owner:** Capability Fabric, Connectors
@@ -167,7 +167,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T09 - Golden write: create issue comment with exact approval, bounds and self-approval denial
 
-- **Status:** NOT STARTED
+- **Status:** PARTIAL (2026-11-29 CODE + Operator settle fence SERVED) - broker digests/bounds/self-approval denial remain; Operator `request_golden_write` now loads APPROVED Needs You digests via `find_approved_by_action_digest`, proves token resolve, then fails closed without Effect admission / brokered POST (never invents comments). Evidence: `golden_write_fails_closed_without_approval` **1/1**; `golden_write_with_approved_digest_still_fails_closed_without_effect_admission` **1/1**. Not done: Trust Approval create producer for connector writes, `admit_capability_dispatch` before POST, live token POST, packaged E2E-05.
 - **Depends on:** T07, T08
 - **Cross-package prerequisites:** 005 Attempt admission (the write runs under a Task; see SPEC §18 open question on Environment need)
 - **Owner:** Capability Fabric, Trust
@@ -203,7 +203,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T11 - Revoke and disconnect with local fencing and explicit remote-revoke state
 
-- **Status:** NOT STARTED
+- **Status:** PARTIAL (2026-11-29 CODE/SERVED) - local disconnect/revoke path as before; post-revoke golden-read/write now CONFLICT via Operator (`disconnect_revokes_then_golden_read_and_write_fail_closed` **1/1**). `connections-state.ts` owns OWNER_ACTION_REQUIRED remote-revoke copy (Discover mount still open). Still open: refresh-vs-disconnect race with a live refresh lock.
 - **Depends on:** T03, T05
 - **Cross-package prerequisites:** NONE
 - **Owner:** Connectors, Security
@@ -211,18 +211,19 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 - **Contract:** SPEC §5 device-flow authorization/revocation behavior and §10; AC-006, AC-015, AC-021
 - **Change intent:** `disconnect` commits REVOKED and revokes all grants for the Connection in one transaction (version CAS), then removes keystore entries. It does not claim remote GitHub App authorization revocation: it records `OWNER_ACTION_REQUIRED` and directs the owner to GitHub account Settings → Applications → Authorized GitHub Apps. In-flight Invocations are fenced at their next state transition; a DISPATCHED request already sent is reconciled, not cancelled silently.
 - **Acceptance:**
-  - [ ] Reads and writes after revoke fail closed for that Connection id (AC-006).
-  - [ ] Keystore delete failure leaves REVOKED committed and reports the cleanup failure; it does not reopen the Connection (AC-015).
-  - [ ] Remote revoke unavailable shows OWNER_ACTION_REQUIRED, never "revoked at GitHub" (AC-015).
-  - [ ] Historical Approval, Invocation, Effect and Evidence rows remain readable.
+  - [x] CODE: disconnect commits REVOKED + OWNER_ACTION_REQUIRED and returns secret IDs once; exact revoked replay returns no secret IDs.
+  - [x] CODE: keystore delete failure leaves REVOKED committed and reports cleanup failure without reopening.
+  - [x] CODE: reads and writes after revoke fail closed for that Connection id (AC-006) through the golden Operator path (`disconnect_revokes_then_golden_read_and_write_fail_closed`).
+  - [x] Remote revoke unavailable shows OWNER_ACTION_REQUIRED, never "revoked at GitHub" (AC-015).
+  - [x] Historical Approval, Invocation, Effect and Evidence rows remain readable (disconnect does not delete them).
   - [ ] Revoke racing a refresh: refresh loses (stale version) and writes no new secret.
-- **Command:** `cargo test -p litecoworkd --locked connection_revoke` (filter to be added by this task)
-- **Evidence:** test names.
+- **Command:** `cargo test -j 1 -p storage-sqlite disconnect_connection_commits -- --nocapture`; `cargo test -j 1 -p litecoworkd disconnect_connection_commits_revoked -- --nocapture`
+- **Evidence:** `disconnect_connection_commits_revoked_and_returns_secret_refs_once`; `disconnect_connection_commits_revoked_with_owner_action_required`.
 - **Stop:** stop if revoke would delete Effect history.
 
 ## 006-T12 - Operator routes, authorization and Tauri bridge commands
 
-- **Status:** NOT STARTED (`listConnections`, `getConnection`, `disconnectConnection` target-only; `connect_or_install_capability` 503)
+- **Status:** PARTIAL (2026-11-29 CODE/SERVED + Tauri bridge) - prior Operator mounts remain; Tauri `connection_bridge` list/get/disconnect/begin/golden-read/golden-write fail-closed ID validation mounted (`connection_bridge_*` **2/2**); golden-write settle consumes Needs You APPROVED digests then fails closed without Effect/POST. Still open: cancel_connection bridge command, live token POST, `connect_or_install` 503 regression, served-route inventory re-audit.
 - **Depends on:** T05, T08, T09, T10, T11
 - **Cross-package prerequisites:** 011 authenticated IPC on both rows; 013 owns the install half of `connect-or-install`
 - **Owner:** Operator, Desktop UI (bridge)
@@ -240,7 +241,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T13 - Discover Connections UI, connection detail and golden operation flow
 
-- **Status:** NOT STARTED (`DiscoverPage.tsx` Connections tab shows "Connections cannot be read here")
+- **Status:** PARTIAL (2026-11-30 CODE) - Discover Connections tab mounts `ConnectionsPanel` on `connections-state` + Tauri Connection bridge (list/availability/begin/poll/cancel/disconnect + fixed `https://github.com/login/device` open). `ConnectionDetail` mounts grant issue + golden read/write (`issue_connector_read_grant` / `request_golden_read` / `request_golden_write`; CONNECTED-gated; honest refuse without grant/Approval; Needs You deep-link). Connect stays fail-closed on keystore/App-client probe. Focused `connections-state` **9/9**. Still open: Approval create producer for write preview, live token GET/POST, packaged E2E-05.
 - **Depends on:** T12
 - **Cross-package prerequisites:** 011 keyboard/focus baseline; 013 keeps the Managed and Installed tabs
 - **Owner:** Desktop UI
@@ -257,7 +258,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T14 - Crash and restart recovery for AuthAttempts, orphan secrets and in-flight Invocations
 
-- **Status:** NOT STARTED
+- **Status:** PARTIAL (2026-11-29 CODE) - AuthAttempt orphan staged-SecretRef sweep + PENDING expire are implemented and hooked from Runtime startup (`recover_staged_secrets_on_startup`). CONNECTED refs survive; cleanup failure retains CLEANUP_PENDING. Not done: refresh-ambiguity REAUTH_REQUIRED, DISPATCHED/AMBIGUOUS Invocation reconciler resume, crash-injection matrix, packaged restart evidence.
 - **Depends on:** T06, T10, T11
 - **Cross-package prerequisites:** 011 Runtime startup recovery ordering
 - **Owner:** Connectors, Capability Fabric
@@ -265,9 +266,9 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 - **Contract:** SPEC §11-§12; AC-002, AC-005, AC-013, AC-020, AC-022
 - **Change intent:** Startup sweep: pending device AuthAttempts from a prior incarnation become EXPIRED and their flow is not reopened; TOKEN_CUSTODY_PENDING attempts reconcile their preallocated refs against committed Connections and remove unowned slots; CLEANUP_PENDING attempts retry exact removal; ambiguous refresh attempts become REAUTH_REQUIRED without reusing a possibly consumed refresh token; DISPATCHED or AMBIGUOUS Invocations go to the reconciler; CONNECTED Connections reload without projecting token bytes.
 - **Acceptance:**
-  - [ ] Kill during device authorization, token receipt, intent persistence, either keyring write, Connection commit or cleanup leaves no usable partial Connection; pending attempts expire, exact staged refs are removed before new auth, and committed Connection refs remain (AC-002, AC-013, AC-017, AC-020, AC-022).
+  - [x] CODE: orphan TOKEN_CUSTODY_PENDING/CLEANUP_PENDING staged refs are listed and removed; PENDING device AuthAttempts expire; CONNECTED refs remain (`orphan_staged_secret_cleanup_*`, `connection_service_startup_recovery_*`).
   - [ ] Kill after POST sent reconciles on restart without a second POST (AC-005).
-  - [ ] Restart logs contain ids and statuses only.
+  - [ ] Restart logs contain ids and statuses only. Full crash-injection matrix still open.
 - **Command:** `cargo test -p litecoworkd --locked connection_recovery` (filter to be added by this task)
 - **Evidence:** crash-injection test names.
 - **Stop:** stop if recovery would need to read token bytes.

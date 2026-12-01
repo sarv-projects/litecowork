@@ -45,6 +45,10 @@ Feature 005 T01 wires migration v33 (`task_session_environment_binding_v33`): nu
 
 ## Current implementation boundary (execution cross-checked 2026-11-19; promotion cross-checked 2026-11-23)
 
+### Attempt-private Git workspace target (A-127)
+
+The private repository/worktree is Runtime-owned Environment state, not a new Workspace, Task or Artifact aggregate. Its attested identity is bound to the existing Environment/Attempt/Runtime-incarnation identity and exact base commit/tree digest. Any durable receipt field must be promoted in the owning Environment schema before a writer is implemented; a path or Git ref alone is not authority. Attempt-specific working files and private VCS metadata are deleted only after exact terminal receipt, provider identity and observed quiescence. Unknown/cancelled/restarted scopes remain retained and unavailable for reuse until recovery resolves them. An include-list is a reviewed input-selection record only; credentials are not staged Resource content and require a separate secret owner/grant.
+
 - Task and TaskSpecRevision are the only records committed by the current Task-create flow. The Task envelope is not a persisted Plan, Step, Attempt, Environment, Grant, Effect or Evidence record.
 - Explicit Conversation promotion is CODE/SERVED through `create_task`: it commits the Task's existing `conversation_id`, the initial TaskSpec's exact ordered source message IDs, `task.created.v1`, and the existing idempotency receipt in the single Task transaction. Storage revalidates the source pair and source Resource pins there. This adds no entity, migration, event type or Conversation mutation. Its UI request cache is in-memory only, and the packaged restart journey is not qualified.
 - PlanRevision/Step, Attempt/ExecutionLease, CapabilityGrant, Effect and Evidence records are canonical target owner records and have storage/domain code, but the production Task admission/Execution pipeline is not connected in the daemon.

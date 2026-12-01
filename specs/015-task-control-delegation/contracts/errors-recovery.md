@@ -23,6 +23,9 @@ Canonical codes: [docs/schemas/error-codes.schema.json](../../../docs/schemas/er
 | Budget STOP_NEW_DELEGATION | `DELEGATION_BUDGET_EXHAUSTED` | 409 | accepted target |
 | Shared writable Environment requested | `DELEGATION_ENVIRONMENT_SHARING_DENIED` | 403 | accepted target |
 | No qualified Environment (Windows row) | `ENVIRONMENT_UNAVAILABLE` | 503 | yes |
+| Review batch references a stale base/result revision, diff digest, or selected-line digest | `STALE_VERSION` | 409 | canonical generic stale-version code; exact source identity is included in the safe error details |
+| Review batch path/range/comment count or byte bound is invalid | `INVALID_ARGUMENT` or `LIMIT_EXCEEDED` | 400 or 413 | canonical codes; validation occurs before control-request persistence or provider dispatch |
+| Review batch Task is not eligible for CHAT_ONLY steering | `POLICY_DENIED` | 403 | canonical code; no TaskSpec, Approval, Effect or provider state changes |
 | Foreign Workspace or Task | `NOT_FOUND` | 404 | yes |
 
 `ChildAdmissionDenial` variants map in one exhaustive function: `StaleTask` to `STALE_TASK_VERSION`, `StalePlanOrSpec` to `STALE_SPEC_REVISION`, `StepNotReady` to `STEP_NOT_READY`, `ParentAttemptNotCurrent`, `ParentSessionNotCurrent`, `ParentLeaseNotCurrent` and `InvalidLineage` to `STALE_FENCE`, `DepthLimitReached` to `DELEGATION_DEPTH_EXCEEDED`, `ConcurrencyLimitReached` to `DELEGATION_CONCURRENCY_EXCEEDED`, `ProfileNotEnabledForCoworker` to `DELEGATION_PROFILE_NOT_ENABLED_FOR_COWORKER`, `ProfileUnavailable` and `ProfileRevisionMismatch` to `DELEGATION_PROFILE_INCOMPATIBLE`, `AuthorityPrerequisitesUnproven` to `POLICY_DENIED`, `WorkspaceMismatch` to `NOT_FOUND`, `InvalidInput` to `INVALID_ARGUMENT`.
@@ -38,6 +41,8 @@ Canonical codes: [docs/schemas/error-codes.schema.json](../../../docs/schemas/er
 | Timeout after worker dispatch | Effect AMBIGUOUS; Feature 005 reconciler settles it before any replacement |
 | Late ResultEnvelope after handoff or replacement | Fenced observation; no state change |
 | Duplicate command replay | Stored receipt returned; no second effect |
+| Review diff changes after local preview or while submitting | Return `STALE_VERSION`; preserve the local comments and preview, fetch the exact current diff, require explicit re-anchor/review, and submit with a new idempotency identity. No partial TaskControlRequest or provider dispatch is committed. |
+| Review batch is accepted, but response is lost | Retry the identical canonical body with the same idempotency key; return the exact stored receipt. A changed body with that key returns `IDEMPOTENCY_CONFLICT`. |
 | Cancel racing child completion | Earlier committed outcome wins; cancel settles the rest |
 | Pause racing cancel | One CAS wins; cancel supersedes a pending pause |
 | Quiescence never observed | Bounded wait then forceful stop of LiteCowork-owned processes only; Task stays in the requested state with a typed blocker until settled |

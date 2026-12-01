@@ -420,6 +420,118 @@ Do not execute native prompts, install/update/remove software, access/change use
 | Conversation-scoped UserRequest continuation | API, STATE-MACHINES, STORAGE, TRUST | 001-T12 | AC-017 / AC-018 / AC-019 |
 | Fail closed/route qualification | TESTING, ACCEPTANCE-AND-E2E-PLAN | 001-T09 / 001-T19 | AC-015 / AC-016 |
 | Durable dispatch outbox and startup sweep | STORAGE, FAILURE-RECOVERY | 001-T10 / 001-T08 | AC-022 |
+
+## 17. A-127 dispatch registry, event-safe rendering and linked Side Conversation (TARGET)
+
+**Status:** User-delegated V1 direction recorded 2026-11-26. Revision 1.1 remains the last
+accepted contract; revision 1.2 remains IN_REVIEW; this A-127 addendum is TARGET until
+Conversation, Agent Runtime, Storage, Security and UI review and the canonical contracts
+are promoted. It does not change the accepted single-flight, native-harness ownership,
+exact-replay, or Trust boundaries.
+
+### 17.1 Registry-selected adapter dispatch
+
+The production turn supervisor resolves the exact Workspace AgentBinding to the registered
+AgentModule/version, fresh descriptor digest and AgentAdapter before reserving a native
+session. Dispatch identity is host-derived from Workspace, Conversation, turn, retry
+ordinal, Runtime incarnation, AgentBinding/Profile, module/version and descriptor snapshot.
+Provider events remain untrusted until correlated against that tuple. Core selects by
+registry identity and declared capability, never a provider-name conditional.
+
+The pinned OpenCode v2 HTTP/SSE adapter remains a distinct adapter. `AcpClient` may become
+one `AgentAdapter` implementation, but ACP compatibility does not establish a usable
+Conversation module. The exact ACP AgentModule must separately prove native auth/setup,
+session concurrency, prompt/response correlation, permission, continuation, cancellation,
+output, reconnect and recovery. The module's fresh `AgentControlDescriptor` owns exact
+Model, Effort, slash-command, permission-mode and output controls; generic ACP metadata may
+not fabricate native values. Unsupported capabilities remain unavailable and preserve the
+draft. This direction is implemented by 001-T33 with 002-T17/T20, then qualified only by
+001-T09 for an exact provider row.
+
+### 17.2 Stream-safe rendering and activity
+
+The authenticated bridge validates and reduces all ordered frames and advances its cursor
+before a UI paint is coalesced. A presenter may batch successive delta paints to one frame;
+it must preserve exact accumulated text and flush on gap/resync, permission/UserRequest,
+owner control, failure, final response, stop or terminal settlement. Standard/Compact/
+Activity is a local display preference from Feature 011. Activity mode reveals only
+normalized public or explicitly agent-reported records, never hidden reasoning. Grouping
+is visual only and retains every ordered record and source label. The UI may not derive
+filesystem change counts from agent activity; exact `+N/-M` comes from Feature 008's VCS
+diff. See 001-T34 and `docs/MOTION.md`.
+
+### 17.3 Linked Side Conversation
+
+A Side Conversation is an ordinary, separately persisted Conversation linked to its source
+Conversation by an immutable origin record. It is not an `OWNER_SIDE_NOTE`, side channel,
+provider session fork, Task, Coworker or second turn on the source Conversation. The owner
+chooses exact already-committed source messages and Resource revisions; LiteCowork builds a
+bounded context preview from those records and shows its source chips before Send. Selected
+message excerpts enter the child only as visible quoted text in its ordinary USER message;
+selected Resource revisions remain exact ordinary ResourceRefs and must pass normal
+authorization/materialization. There is no hidden prompt field or extra context injection.
+No private native transcript, hidden reasoning, provider handle or credential is copied. The
+origin link records only source identity, selected committed references and their digest;
+it grants no read/write access after source revocation/deletion and is not itself a durable
+Context Used receipt for Workspace roots.
+
+Creating and sending the linked Conversation uses the ordinary atomic first-turn receipt,
+dispatch outbox, exact selected binding and single-flight rule for the child Conversation.
+The active source turn continues unchanged. Concurrent provider work is allowed only if the
+exact AgentModule advertises and passes an independent-session concurrency probe. Side
+Conversation is labeled read-only only when the module establishes a no-tools/read-only
+native mode for that exact session; direct native actions outside LiteCowork's mediation
+are not claimed to be intercepted. If no enforced read-only mode or separate session slot
+exists, the app may open a local context/draft panel but must not Send an AI request while
+claiming read-only. ACP alone is not that guarantee.
+
+The owner can close or delete the child Conversation independently. The source Conversation
+does not acquire a second active turn, its Stop/Retry state is unchanged, and side content is
+not inserted into its transcript or next prompt unless the user explicitly copies visible
+text into an ordinary draft. Restart reopens the linked child through canonical history and
+reauthorizes each source; revoked, deleted or stale sources appear unavailable and are not
+silently replaced with newer content. Implementation requires a canonical `SideConversationOrigin`
+record/projection/event, migration allocation through the central allocator, exact source
+authorization, a no-tools descriptor contract and recovery tests before enabling Send. A module
+with independent concurrent sessions may start the child alongside the parent. Otherwise, a
+module that supports separate sequential sessions queues the child until the parent turn settles;
+it never interrupts or steers the parent to free a slot. If separate-session creation is not
+supported, retain the visible draft and explain why it cannot be sent. See 001-T35/T36.
+
+### 17.4 EARS acceptance additions
+
+- **AC-033:** WHEN a turn is admitted, THE SYSTEM SHALL select the adapter from the exact
+  registered AgentModule and fresh descriptor, correlate every event to its immutable
+  Workspace/Conversation/turn/retry/Runtime/module tuple, and SHALL NOT infer provider
+  capabilities from protocol compatibility or display brand.
+- **AC-034:** WHEN successive correlated `turn.delta` frames arrive, THE SYSTEM SHALL
+  process every frame in order and may coalesce only view paints; on a stream gap, control,
+  permission, final or terminal event it SHALL flush the latest exact projection without
+  fabricated text or dropped content.
+- **AC-035:** WHEN a Side Conversation is created, THE SYSTEM SHALL commit an ordinary child
+  Conversation with exact authorized origin references and a context digest; it SHALL NOT
+  mutate the source Conversation, copy provider-private state, bypass first-turn idempotency
+  or send through a module without a proven read-only/no-tools mode. A module without concurrent
+  session support SHALL queue the child's native dispatch until the source turn settles when
+  separate sequential sessions are supported; it SHALL NOT interrupt the source turn.
+- **AC-036:** WHEN linked source content is revoked, deleted, unavailable or changed, THE
+  SYSTEM SHALL reauthorize the exact origin on reopen and preserve an explicit unavailable
+  state rather than substitute different content.
+- **AC-037:** WHEN a user opens a linked Side Conversation, THE SYSTEM SHALL show a contextual
+  Workbench view with exact source chips, bounded preview and explicit Send; closing the view
+  SHALL preserve the child Conversation, and child content SHALL NOT enter the source transcript
+  unless the user explicitly copies visible text into a parent draft.
+
+### 17.5 Owner task trace
+
+| Requirement | Owner task | Cross-package dependency | Evidence gate |
+|---|---|---|---|
+| Registry-selected Conversation dispatch | 001-T33 | 002-T03/T17/T20 | Fixture CODE, then T09 packaged provider route |
+| Render coalescing and truthful activity grouping | 001-T34 | 011 local display mode, 008 exact VCS diff | Reducer/render/accessibility and stream recovery |
+| Linked child Conversation origin and atomic first turn | 001-T35 | 002 exact no-tools/concurrency descriptor; 001-T36 Workbench UI | schema/route/storage denial, duplicate, revoke, restart, packaged journey |
+
+No E2E journey is QUALIFIED by these TARGET additions. E2E-01/02 and exact release rows
+remain governed by `docs/ACCEPTANCE-AND-E2E-PLAN.md` and Feature 019.
 | Storage single-flight admission | STATE-MACHINES, STORAGE, API | 001-T11 | AC-023 |
 | Composer attachments and B-08 materialization | STORAGE, TRUST, CONTEXT (with Feature 003) | 001-T14 | AC-020 |
 | Usage record write path (B-10) | OBSERVABILITY, SCHEMAS (dashboard in Feature 018) | 001-T15 | AC-021 |
