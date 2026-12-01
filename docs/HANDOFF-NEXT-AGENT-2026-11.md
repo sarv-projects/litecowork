@@ -735,21 +735,15 @@ The Windows rows, the `src-tauri` build, the first live OpenCode run (closes 001
 | v30 | 001-T25 REPORTED Conversation turn activity records | wired |
 | v31 | 014-T03 `conversation_history_state` side table | wired (storage only) |
 | v32 | 012-T05 `conversation_control_events`, `conversation_owner_side_notes` | wired (storage only) |
-| v33, v34 | 002-T04 descriptor store, 002-T07 auth observations | allocated, unwritten (renumbered from v30, v31) |
-| v35 | 003 `context_attachments`, `retrieval_receipts` | allocated (renumbered from v32) |
-| v36 | 005 | allocated |
-| v37 | 007 | allocated |
-| v38 | 009 | allocated |
-| v39 | 013 | allocated, DEFERRED |
-| v40 | 006 | allocated |
-| v41 | 008 | allocated |
-| v42 | 015 | allocated |
-| v43 | 020 | allocated |
-| v44 | 010 | allocated |
-| v45 | 017 | allocated |
-| v46 | 018 | allocated only if needed |
+| v33 | 005-T01 nullable Task AgentSession Environment binding | wired |
+| v34 | 015-T22 resolved Task delegation-policy snapshots | wired |
+| v35 | 002-T07 Runtime-local auth observations | wired |
+| v36 | 002-T08 Runtime-local credential submission recovery receipts | wired |
+| v37 | 006-T01 `connections` rebuild (`REVOKED`, `remote_revocation`) and `auth_attempts` | wired |
+| v38 | 006-T07 Effect-free connector READ dispatch trigger narrowing | wired (`SCHEMA_VERSION = 38` as of 2026-12-01) |
+| v39+ | Remaining feature migrations (003, 007, 008, 009, 010, 013 deferred, 015, 017, 018, 020) | reserved/provisional — see `docs/STORAGE.md` and `docs/LITECOWORK-BUILD-TASKS.md` |
 
-Packages 004, 011, 016 and 019 plan no migration. The 014 search index and purge tables and the 002-T08 credential receipt need numbers after v46. Rules: the first package to bump `SCHEMA_VERSION` also wires earlier ones (migrations apply in order); a package merging out of order takes the next free number and updates the table in the same change; a merged migration is never renumbered or edited.
+Packages 004, 011, 016 and 019 plan no migration. The 014 search index and purge tables need numbers after the currently reserved slots (002-T08 credential receipt is wired in v36). Rules: the first package to bump `SCHEMA_VERSION` also wires earlier ones (migrations apply in order); a package merging out of order takes the next free number and updates the table in the same change; a merged migration is never renumbered or edited.
 
 ## 7. Pitfalls
 
@@ -758,7 +752,7 @@ Packages 004, 011, 016 and 019 plan no migration. The 014 search index and purge
 3. **Always use `--lib` for the storage-sqlite filter.** `cargo test -p storage-sqlite <filter>` without `--lib` also builds and runs the integration target `tests/agent_registry_cache.rs` and doc-tests, which is slow and can mask a zero-match filter. Use `cargo test -p storage-sqlite --lib <filter>`; check the "N passed" line is non-zero so a typo does not read as success.
 4. **Run the full suite before any migration commit.** A new migration or a `SCHEMA_VERSION` bump changes version assertions, table lists, fixture snapshots, generated SQL checks and the schema contract tests in several crates, not only the one you edited. Run `cargo test -p storage-sqlite --lib`, `cargo test -p litecoworkd --bin litecoworkd`, then `python3 scripts/validate_architecture.py` before committing a migration.
 5. **Stale-DEGRADED runtime test lesson.** Commit 00c4542 made the Runtime record DEGRADED with blocker `OPERATOR_ENDPOINT_FAILED` when the Operator endpoint dies after READY. Existing runtime process tests expected a stale READY after the endpoint died and failed once this was true. The lesson: when you make a status truthful, fix the tests that encoded the stale value instead of weakening the new behavior, and re-run the whole runtime test family.
-6. **Migration renumbering.** Current mapping: v30 is 001, v31 is 014, v32 is 012, v33 and v34 are 002, v35 is 003, then 005=v36, 007=v37, 009=v38, 013=v39, 006=v40, 008=v41, 015=v42, 020=v43, 010=v44, 017=v45, 018=v46. Many packages once wrote "sqlite-v29.sql or the next free number" and 012 once named v30; collisions were resolved on 2026-11-10 across 25+ spec files (DATA-MODEL, PLAN, README, RESEARCH, TASKS). If you add or move a migration, update `docs/LITECOWORK-BUILD-TASKS.md` and every package that names the number in the same change. A merged migration is never edited or renumbered.
+6. **Migration renumbering.** Wired mapping as of 2026-12-01 (`SCHEMA_VERSION = 38`): v30 is 001, v31 is 014, v32 is 012, v33 is 005, v34 is 015, v35 and v36 are 002, v37 and v38 are 006; see `docs/STORAGE.md` and `docs/LITECOWORK-BUILD-TASKS.md` for v39+ reservations. Many packages once wrote "sqlite-v29.sql or the next free number" and 012 once named v30; collisions were resolved on 2026-11-10 across 25+ spec files (DATA-MODEL, PLAN, README, RESEARCH, TASKS). If you add or move a migration, update `docs/LITECOWORK-BUILD-TASKS.md` and every package that names the number in the same change. A merged migration is never edited or renumbered.
 7. **Validator duplicate full task ID failure.** `.specify/scripts/validate_feature_package.py` fails when a full `NNN-TNN` ID appears twice in one package TASKS.md. In notes and Reference lines write "task T12 of package 011". PROPOSED DeepSeek rows are labelled `PROP-Pnn` for the same reason.
 8. **Obsolete `stash@{0}` check.** See section 3: diff before dropping; never pop.
 9. **Gate output churn.** Gates rewrite `docs/audit/*` with LF endings; run `git checkout -- docs/audit` last. `docs/COMPLETE-ACTIVE-CORPUS-INVENTORY.md` is regenerated and kept.

@@ -1,7 +1,7 @@
 {
-  "documents_read": 380,
-  "lines_read": 83456,
-  "sha256_document_index": "c1cfb31dd673b6cb216c8ad067e274139e4d1a0e46c99268071756b4ad675392",
+  "documents_read": 392,
+  "lines_read": 87056,
+  "sha256_document_index": "8b7d452f1099bca3dde03f8f7114c39c640f8fe517c3159a81bc07e1e1e487a9",
   "contract_assertions": 36,
   "issues": []
 }

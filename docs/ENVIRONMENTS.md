@@ -368,6 +368,80 @@ and supports deterministic review/merge, but it is not a filesystem or process s
 boundary. Native-agent execution still requires an independently qualified OS containment
 provider and exact read/write root enforcement.
 
+**Attempt-private worktree target (A-127):** when an admitted Task Attempt is based on a Git
+Workspace, Environment preparation may create a detached worktree at the exact accepted
+base commit and bind that worktree to the exact Task/Attempt/Runtime incarnation. Parallel
+Attempts receive distinct directories and refs. The provider records the base commit and
+worktree identity in its private attestation/receipt; it does not infer the base from the
+current branch after admission. Workbench Diffs read the resulting exact base/result
+revisions. The host alone owns merge, branch promotion, discard and cleanup. Cleanup waits
+for positive current-incarnation process quiescence and resolved Task/Effect state.
+
+A normal linked Git worktree may share repository objects and common metadata with the
+source repository. It is therefore a change-management convenience, not a boundary against
+malicious Git operations. The Environment must restrict writes to the exact Attempt work
+root and its private VCS metadata, keep shared host metadata read-only or route mutating Git
+operations through an owner-controlled service, and deny symlink/path escapes. If the
+provider cannot enforce that layout, use a separately scoped repository copy or report the
+worktree execution mode unavailable; do not expose the host `.git` directory as writable.
+Worktrees do not isolate local databases, external services, shared caches, named pipes,
+Unix sockets or TCP ports. Those require separate Environment/service/port policy and must
+be disclosed in the Workbench before execution.
+
+Ignored-input patterns modeled on `.worktreeinclude` are optional, explicit, and scoped
+under the selected Workspace. They may stage only individually reviewable, non-secret files
+as exact read-only Resource inputs. They do not copy `.env`, credential stores, browser
+profiles, SSH material, cloud credentials, agent configuration, or arbitrary ignored files
+automatically. A secret needed by a task must use a separately reviewed SecretStore-backed
+grant and an Environment-specific projection; it never becomes an ordinary worktree input.
+The `.worktreeinclude` name and pattern convention come from Claude Code's product-specific
+worktree feature; Git itself does not copy ignored files when it creates a linked worktree.
+LiteCowork adopts only the reviewed-input concept, with stricter per-file preview and secret
+exclusion. See [Feature 005 worktree research](../specs/005-safe-task-path/RESEARCH.md#git-worktree-ignored-input-comparison-2026-11-26).
+
+### Child process, host-secret and Operator IPC boundary (A-127)
+
+An admitted Environment applies to the entire spawned native-agent process tree, not only
+the shell command used by one harness. The provider must observe the same process/container
+scope before admission, retain it across the exact Task/Attempt transaction and reconcile
+all descendants before releasing leases or accepting a candidate. Parent exit or a native
+cancel acknowledgement alone is not quiescence.
+
+Task Environments do not mount the user's home directory. In addition to exact staged input
+roots, the default deny surface explicitly includes SSH material (`~/.ssh` and agent
+sockets), cloud credentials (`~/.aws` and other declared cloud CLI stores), GitHub CLI
+credentials, browser profiles/cookies, native-agent auth/config stores, OS keyring/session
+sockets, LiteCowork's Runtime/Operator endpoint and unrelated Workspace roots. Path checks
+must resolve symlinks/reparse points and account for case, UNC/device paths, mount points
+and alternate names before exposure. Environment-specific required runtime files are a
+small reviewed allowlist, never an ambient home mount.
+
+The daemon's authenticated Operator IPC is not available inside an untrusted Task
+Environment. Linux launch profiles must omit the Runtime socket path and any host session
+socket, and use a distinct enforced identity/user namespace where the threat model needs
+peer-credential separation. Windows must use an isolation identity/DACL that denies the
+child access to LiteCowork named pipes. A child cannot receive an Operator bearer token,
+Tauri command surface, broad Runtime socket or ambient IPC handle. If the selected provider
+cannot keep these endpoints outside the child boundary, Task dispatch fails closed.
+
+Linux V1 continues to use the existing Bubblewrap, private mount/network namespaces,
+read-only staged roots, bounded writable tmpfs, recursive cgroup ownership and observed
+quiescence contract. Landlock and seccomp are defense-in-depth candidates, not assumed
+current code or substitutes for these four observed Environment dimensions. Add either to a
+released profile only with a versioned policy, per-kernel feature detection, compatibility
+fixtures and exact same-scope denial evidence; a missing required feature fails closed.
+
+Windows provider selection is capability-based and pinned. Microsoft MXC ProcessContainer
+is an adoption candidate for exact Windows builds where its PSEC contract can enforce the
+complete requested filesystem/network policy. Unsupported PSEC returns typed unavailable;
+there is no silent policy downgrade. A separate AppContainer/restricted-token/WFP provider
+may support a different exact row only if it independently enforces and attests all required
+dimensions. Job Objects are useful for descendant lifetime/resource accounting but do not
+replace filesystem or network enforcement. MXC itself is not vendored or pinned until its
+license, release, distribution, telemetry configuration, update cadence and adversarial
+conformance are reviewed. macOS Seatbelt remains a future provider because macOS is outside
+the current V1 release matrix.
+
 ### Container
 Disposable or persistent container with bounded resource/network policy.
 
@@ -574,3 +648,27 @@ See [DESKTOP-REFERENCE-IMPLEMENTATION-AUDIT.md](DESKTOP-REFERENCE-IMPLEMENTATION
 ## Requested live-computer scope revision - 2026-11-12
 
 The selected screen/window Computer surface is specified in [Computer observation and control LLD](COMPUTER-OBSERVATION-AND-CONTROL-LLD.md) and Feature 008. Observation, disclosure to a native agent/model and injected input require separate explicit permissions and incarnation-scoped provider support. A manual-host desktop is not an attested Task Environment. Screen capture/input capability must not bypass native Task containment, network, filesystem or credential boundaries. No provider is qualified by this scope revision.
+
+
+## Platform Task-provider compatibility gate — 2026-11-26 (A-129)
+
+Similar policy names across operating systems do not establish equivalent enforcement. Task admission requires an exact provider/build attestation and observed denial tests for filesystem scope, network egress, the entire process tree, host credentials and LiteCowork's Operator/Tauri IPC. A capability probe alone is advisory; a launch that cannot enforce the whole requested profile is `UNAVAILABLE`.
+
+| Platform candidate | V1 disposition | Required evidence |
+|---|---|---|
+| Linux Bubblewrap + cgroup/process-scope | First Task-provider path; still not production-integrated or qualified | Probe the actual launch policy and host prerequisites, including AppArmor and user namespaces. Do not weaken system policy. Confirm mount/network isolation, child-tree identity, Operator IPC denial, held-scope recovery and quiescence on native Ubuntu 24.04 before admission. Landlock/seccomp are optional defense-in-depth until a pinned profile is specified and attested. |
+| Windows MXC ProcessContainer/PSEC v1.1.0 | Candidate only on exact serviced builds; not source-integrated or qualified | Record exact Windows build/servicing and PSEC capabilities; test the exact request and denied accesses. The final product artifact must omit automatic MXC diagnostic routing and packaged network observation must confirm absence. `telemetry.enabled=false`, consent withdrawal and administrative policy do not disable MXC's required events. If the privacy gate cannot be proven, choose a separately complete AppContainer/restricted-token/WFP provider or keep Task unavailable. Job Objects provide lifecycle/resource limits only. |
+| macOS MXC Seatbelt v1.1.0 | Not eligible for V1 Task admission; no current V1 release row | Upstream cleanup is best-effort and cannot prove that every descendant stopped after cancellation/timeout/restart. A different provider or OS-backed mechanism must prove complete quiescence, path/secret/IPC denial, egress and recovery before a macOS Task row can be added to Feature 019. Do not change Task semantics to fit Seatbelt. |
+
+The pinned MXC v1.1.0 telemetry documentation describes a source-release no-routing build by setting MXC_TELEMETRY_COMPONENT_PATH to an empty value. This is only a build input: LiteCowork must inspect the final packaged artifact and observe the packaged network behavior before the Windows Task provider can be eligible.
+
+The Linux, Windows and macOS dispositions are based on the pinned [MXC v1.1.0 Windows support table](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/process-container/os-version-support.md), [MXC telemetry contract](https://github.com/microsoft/mxc/blob/v1.1.0/docs/telemetry.md), [MXC Seatbelt contract](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/seatbelt/seatbelt-backend.md) and the [A-129 alignment decision](CONTRADICTION-AND-ALIGNMENT-REGISTER.md). They define TARGET eligibility rules only; none establishes integration, a native platform run or QUALIFIED evidence.
+
+
+## Semantic Digital Twin, 6-level interaction hierarchy & placement amendment - 2026-11-29 (TARGET / PROPOSED; B-48)
+
+Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md) (`DEC-09`, `CA-009`); target design only, gated behind Wave W0 closure:
+
+- **Semantic Digital Twin (`WorldObservation`):** Represents authorized computer/application/browser/process state as scoped, expiring observations over existing `Resource` revisions (`observation_id`, `resource_ref`, `revision`, `source`, `observed_at`, `expires_at`, `state_digest`, `sensitivity`, `visibility_scope`) — never a second authoritative DB and never continuous whole-desktop screenshots.
+- **6-Level Universal Semantic Interaction Hierarchy (`InteractionCapability`):** Under equivalent authorization and semantics, prefer: (1) direct application/service API → (2) native document/DB interface → (3) Browser DOM/CDP → (4) OS accessibility (UI Automation / Accessibility / AT-SPI) → (5) computer vision/screenshot → (6) coordinate action. `prepare`/`execute` revalidate `ActionTarget` (`resource_id`, `observation_revision`, `environment_generation`, `semantic_selector`, `expected_state`) immediately before consequential input.
+- **Nested Deadline Hierarchy (`CA-009`) & Distributed Placement:** Enforce `Task deadline > Capability invocation > Provider request > Individual OS operation` so inner timeouts settle or report `CancellationOutcome` before transport abort. `DeviceCapabilityManifest` and `ExecutionTarget` (`local`, `wsl`, `ssh`, `container`, `cloud`, `filesystemNamespace`) govern cross-device placement without conflating path namespaces across machines.

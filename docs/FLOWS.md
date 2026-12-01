@@ -4478,6 +4478,79 @@ separate from native agent command namespaces.
 Native-only extensions remain usable under their native harness semantics but are labeled
 as native and do not receive fabricated LiteCowork/LiteSPM Effect evidence.
 
+## F144 — Review an exact Workbench diff and send comments safely
+
+1. User opens a real owner-provided VCS diff bound to exact immutable base/result source
+   identities and a canonical diff digest.
+2. User selects changed lines and writes one or more local comments. Each draft binds path,
+   diff side, line range, exact selected-line digest, and displayed source revisions.
+3. If the diff changes, mark the anchor stale, preserve its text locally, show old/new context,
+   and require explicit re-anchor or discard. Never silently move a comment to a nearby hunk.
+4. The user reviews every comment, destination, source revision and encoded size in one visible
+   preview. `Ctrl/Cmd+Enter` works only when the final visible review action is focused, never
+   in a comment editor or globally.
+5. On an eligible Task, submit the closed `SteerTaskRequest::ReviewBatch` variant to the
+   existing `/v1/tasks/{taskId}/steer` owner route with `CHAT_ONLY`, exact Task/TaskSpec/diff
+   fences and idempotency. It creates no TaskSpec revision, Approval, Effect or file write.
+6. Deliver only the user-approved content through the selected AgentModule's declared steering
+   path. If unsupported, keep the review as a visible ordinary Conversation draft; only after
+   the active turn settles may the user explicitly Send it.
+7. A stale submission returns `STALE_VERSION`, retains the draft for re-review and performs no
+   provider dispatch. Exact retry returns the original receipt; a changed body/key conflicts.
+
+## F145 — Open a linked Side Conversation from selected committed context
+
+1. User chooses **Ask in side chat** from a Conversation or the contextual Workbench.
+2. Select only committed source messages and exact authorized Resource revisions; show a
+   bounded preview, source identities and the destination agent before creating a child.
+3. Reauthorize source Workspace, Conversation, message and Resource identities at admission.
+   Put selected message excerpts visibly in the child's ordinary USER draft; retain exact
+   ResourceRefs. No private transcript, hidden reasoning, credential or native session handle
+   transfers.
+4. Send creates one separate linked Conversation with its own single-flight lane and durable
+   origin receipt. It does not add a message, steer or stop the parent.
+5. Permit dispatch only if that exact AgentModule proves a no-tools/read-only mode. If it lacks
+   a concurrent session slot, show **Queued until this response finishes** and dispatch after
+   parent settlement; if read-only or session admission is unsupported, keep the draft unsent.
+6. Close/reopen changes only the view. Side replies remain in child history; only an explicit
+   copy creates a visible draft in the parent.
+
+## F146 — Connect and use a user-selected MCP server
+
+1. User opens Settings or More → Customize → Connections and selects Remote Streamable HTTP
+   or an exact already-installed local stdio executable. The screen never downloads or
+   installs a server package.
+2. Review the exact endpoint/executable, arguments, Workspace, authentication/SecretStore
+   references, process/network policy and requested permissions. Saving creates one canonical
+   disconnected Connection; opening this screen does not connect or launch anything.
+3. User explicitly Connects. The host validates egress/SSRF/TLS or local executable identity,
+   performs bounded version negotiation and records the observed server/capability revision.
+4. Search and review bounded tool/resource descriptors. Installation, Connection, assignment,
+   grant, activation and invocation remain separate. A selected use is admitted through the
+   existing CapabilityBroker/Invocation/Effect owners.
+5. Timeout-after-dispatch is UNKNOWN until exact reconciliation; no blind replay. Disconnect,
+   revoke, Workspace change and Runtime restart invalidate exact transports/leases and require
+   fresh authorization.
+
+## F147 — Open an authorized MCP App in the contextual Workbench
+
+1. A successful MCP tool result includes the version-pinned `ui.resourceUri` metadata for an
+   exact `ui://` resource on the same authenticated Connection. The host fetches only from that
+   Connection and pins the source Invocation and local resource digest.
+2. User opens the resulting contextual Workbench object. The host reauthorizes the Connection,
+   Grant, Runtime incarnation, Invocation and resource before loading the isolated view.
+3. The desktop uses the exact MCP Apps host profile that has been proven for that Tauri/WebView
+   platform. A web proxy profile and native direct-frame profile are not interchangeable; the
+   frame never shares LiteCowork's privileged origin or receives general IPC/credentials.
+4. The AppBridge checks frame source/origin, nonce, connection, resource, invocation and method.
+   `tools/call` and `resources/read` return through the same server and existing capability
+   owners; every consequential action keeps ordinary Trust/Approval/Effect/recovery gates.
+5. `ui/message` creates an editable composer draft. `ui/update-model-context` creates a visible
+   pending proposal. Neither sends or applies context automatically.
+6. On denial, resource drift, CSP/frame/host failure, revoke, Workspace switch or restart, tear
+   down the frame and retain the ordinary semantic tool result. Reopening reauthorizes and
+   reloads the same resource; it never repeats the tool call.
+
 ## Coworker chat-first and proactive responsibility target flows
 
 The accepted user-experience flows CF01–CF18 are specified in [Coworker flows](COWORKER-FLOWS.md), including creation, optional setup, task-time connectors, reviewed schedules, proactive no-change, Needs You, sleep/recovery, external sends, revocation, chief switch, drift, pause, verification, notifications, handoffs, generated integrations, quiet memory, and global stop. These are proposed reconciliation requirements and NOT existing executable F-number flow implementations. Existing F18/F19/F40/F41/F55/F72 remain the transactional owners; new contracts must pass schema/authorization/replay tests before activation. The concrete UI control matrix is [archive/legacy-implementation-c7e9c05/UI](archive/legacy-implementation-c7e9c05/UI.md).

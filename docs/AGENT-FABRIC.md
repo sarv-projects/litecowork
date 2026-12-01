@@ -484,6 +484,44 @@ authoritative; ACP v2 draft behavior must be negotiated and version-gated.
 
 Native subagents remain agent-owned. LiteCowork may record reported lifecycle if surfaced, but must not assign host grants/leases/environments to invisible native children or represent them as host-controlled Attempts.
 
+## Registry-selected production dispatch and cross-provider conformance (A-127 TARGET)
+
+Conversation dispatch resolves the exact enabled `AgentBinding` to its AgentProfile,
+registered AgentModule/version and fresh `AgentControlDescriptor` before choosing an
+adapter. The binding, module/version, descriptor digest, Workspace, Conversation, turn,
+retry ordinal and Runtime incarnation are host-derived dispatch identity; none may be
+chosen or rewritten by provider output. The selected adapter receives only the exact
+admitted turn/context and the native session reference owned by its AgentHost. Core uses
+the registry and closed capability values, never a provider-brand conditional.
+
+`AgentModule` remains the behavior boundary: native modules own installation observation,
+authentication, model catalogs, native configuration, exact option descriptors, session
+startup/reuse and provider-specific permission/continuation behavior. `AgentAdapter` is the
+protocol/session transport seam used by Conversation dispatch. `AcpClient` can implement
+that seam for a declared ACP module, but ACP is not itself a complete module or a universal
+feature guarantee. An ACP module must still declare the exact launch identity and prove
+which descriptor options, permission requests, cancellation, concurrent sessions, output
+formats, reconnect/replay and shutdown semantics are supported. Missing or unproven
+capabilities stay unavailable. An ACP `request_permission` is normalized only within that
+module's declared permission path; it does not imply support from the current OpenCode HTTP
+adapter. Native descriptors are never fabricated from generic ACP initialization fields.
+
+Every module/version has a conformance record bound to the exact OS/provider/build/auth
+tuple. It covers initialize/start, descriptor freshness, prompt correlation, ordered
+streaming, tool/activity provenance, permission allow/deny/defer, continuation, stop and
+observed quiescence, ambiguous dispatch, cancellation race, crash/restart and exact session
+reconciliation. A fixture or protocol handshake establishes CODE only. A module is
+INTEGRATED only after the product's durable Conversation path works with the real harness;
+it is QUALIFIED only after its exact release-row USER journey and recovery evidence pass.
+
+The AgentModule registry, not an ever-growing conditional in `AgentTurnSupervisor`, is the
+extension point. The first dispatcher refactor preserves the pinned OpenCode HTTP/SSE
+adapter as a distinct module and adds ACP through the same interface only after the published
+protocol revision, schema/source digest and implementation are pinned. An SDK is not assumed.
+It does not label OpenCode HTTP as ACP, enroll an arbitrary ACP binary,
+copy a provider transcript/session between harnesses, or claim a provider count based on
+protocol compatibility alone. See Feature 001 T33 and Feature 002 T17/T20.
+
 ## V1 detailed design integration — 2026-10-12
 
 Native per-harness session startup, version fencing, authentication, and native input
@@ -495,3 +533,13 @@ session startup or native composer adaptation. Switching selected AgentBinding m
 migrate private provider session state or silently modify a running Attempt. UI option
 switching remains separate from
 persisted session/Task transition receipts.
+
+
+## Extrapolated agent augmentation & multidimensional manifest amendment - 2026-11-29 (TARGET / PROPOSED; B-46, B-47)
+
+Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md) (`DEC-02`, `DEC-05`, `CA-005`, `CA-020`); target design only, gated behind Wave W0 closure:
+
+- **Multidimensional `AgentIntegrationManifest`:** Replaces linear `T0`–`T4` integration tiers with observed per-capability `SupportState` (`native_session_resume`, `live_steering`, `structured_tool_events`, `native_approval_control`, `dynamic_capability_attachment`, `skill_loading`, `rich_presentation`, `interactive_apps`, `native_delegation`, `independent_containment`) bound to `(agent_installation_ref, executable_digest, adapter_revision, protocol_versions, qualification_refs)`.
+- **Native Policy Coverage Manifest (`PolicySourceObservation` — `CA-005`):** Every adapter declares per-source observability (`Enforced`, `Observed`, `PartiallyObserved`, `Opaque`, `NotApplicable`) across OS-managed preferences, org/server policies, project subagents, skill/command frontmatter, and plugin hooks. The Capability Compiler refuses permission-altering optimizations whenever any relevant policy source is `Opaque`.
+- **Transactional Session Preparation (`SessionPreparationPlan` — `CA-020`):** MCP/extension setup before first prompt is a distinct transaction yielding `READY`, `PARTIALLY_APPLIED`, `CONFLICT`, `ROLLED_BACK`, or `OUTCOME_UNKNOWN`. Required capability projections must reach `READY` before dispatch; optional failures degrade gracefully without blocking ordinary native chat.
+- **Agent Augmentation Lifecycle (`AgentAugmentation`):** `inspect -> compile -> prepare -> apply -> qualify -> remove` over the 6-group compulsory logical profile (`Workspace`, `Capability`, `Work`, `Presentation`, `Lifecycle`, `Guidance`) for *fully integrated* agents via LiteSPM (`B-46`), tracking protocol, behavioral (standardized integration probes), and enforcement qualification separately.

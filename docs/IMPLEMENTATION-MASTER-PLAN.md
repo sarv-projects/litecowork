@@ -2,6 +2,8 @@
 
 **Authority:** This plan orders delivery. Root ARCHITECTURE.md, PRODUCT.md, V1-PRODUCT-RELEASE-CONTRACT.md, domain owner contracts, accepted ADRs and docs/schemas remain normative. Current source evidence is maintained in IMPLEMENTATION-STATUS.md.
 
+See the [V1 release backlog](V1-RELEASE-BACKLOG.md) for the journey-by-journey view and the current audit follow-up.
+
 ## 1. Delivery rule
 
 Build complete vertical user journeys, not isolated capability counts. A design, schema, type, mock, unit test, catalogue item, mounted route or visible screen is not a qualified user journey.
@@ -23,9 +25,17 @@ The sequence below is dependency-aware, not a claim that work is absent or alrea
 - Select the exact GA OS/build and first native agent/version/auth route.
 - Reconcile the 2026-11-23 superset design package against current owners and code using [the dated disposition](audit/SUPERSET-DESIGN-DISPOSITION-2026-11-23.md); do not carry forward its stale baseline, duplicate task IDs, unverified provider claims or migration numbers.
 
-**Current evidence:** the latest completed full desktop UI run (2026-11-25) is red at **627 passed / 22 failed / 5 skipped (654 total)** on Windows, using Node 22.23.1 and pnpm 12.10.1. A prior run recorded **641/23/5 (669 total)**; the 15-test inventory discrepancy remains unreconciled, so the totals are not a trend. All eleven previously timed-out Vite SSR files pass focused runs on pinned Node 24.21.0 in isolation (**81 assertions passed**), including quota observation, profile history and Needs You after scoped test-runner timeout/cleanup updates. A subsequent 2026-11-26 serial full-suite attempt was interrupted before its final TAP summary; the retained log had a **674 passed / 10 failed / 5 skipped checkpoint**, not a completed suite result. Its remaining failures include one CSS fetch timeout, mounted Needs You and Resource cases, indexed search, narrow navigation and renderer-v2; DevTools startup caused five dependent skips. Resolve and classify those failures, then finish a full run and reconcile the differing test inventories. Exact commands, names, timings and limitations are in CURRENT-RUN.md and IMPLEMENTATION-STATUS.md.
+**Current evidence (latest completed aggregate 2026-11-27; targeted correction 2026-11-29):** the pinned Windows desktop UI run is red: **713 passed / 15 failed / 5 skipped (733 total)** with Node 24.21.0 and pnpm 12.10.1. Six Vite SSR-import files timed out while fetching CSS/TypeScript modules before assertions; mounted Needs You, Request-detail, Resource-editor and Task-attention flows also had browser startup/initial-request failures, while a narrow drawer test failed on an obsolete source pattern. The responsive test now passes in isolation and a later shell browser run passed More keyboard focus before failing at the Library navigation step. The result of the subsequent rendered rerun was not collected. Two stale static expectations are now source-confirmed and corrected: Settings navigation is owned by `NAVIGATION_ROUTES`, and Tauri package flags are target-platform-specific. Their focused suites pass **8/8** and **12/12** on the current Node 22.23.1 shell; the aggregate has not been rerun, so its recorded total remains unchanged. Workbench geometry and opened-object tab tests passed within the earlier full run, but the missing LIVE Computer preview/control behavior is still unserved. The full test inventory changed since earlier checkpoints; do not compare counts as a trend. Exact names, durations and classification are in CURRENT-RUN.md and IMPLEMENTATION-STATUS.md. Reproduce and resolve the remaining red results, then run a complete pinned full suite again.
 
 **Exit:** reproducible green baseline and explicit release matrix. The current baseline is not green; see IMPLEMENTATION-STATUS.md.
+
+### P0.5 — Compact shell and owner-backed navigation composition (A-126)
+
+The source baseline already has a compact visible rail: sixteen `Page` identifiers in `App.tsx` are internal routes, not sixteen permanent sidebar anchors. The proposed Feature 011 revision 1.1 keeps five common anchors (New, Projects, Recents, Needs You, More) plus footer Settings, preserves all current route IDs, and groups secondary destinations without changing their domain owners. This is an information-architecture consolidation, not a reduction in V1 capability scope and not proof that unavailable routes are functional.
+
+Deliver in dependency order: **011-T24** grouped destinations, explicit New Chat/New Task, local display-only pins and Settings headings; **T25** source-backed Recents with per-owner bounded pages, cursors, timestamps, freshness and failure; **T26** separate Needs You decision and delivery views; **T27** Quick access and Ctrl/Cmd+K migration only after every advertised search scope is owner-backed; **T28** display-only transcript density and truthful activity grouping only after Feature 001 ordered-activity and Feature 008 exact-diff inputs exist. **011-T23** Package VERIFIED depends on T24–T28 plus the earlier package, platform and packaged-user gates. Feature 011 revision 1.0 remains ACCEPTED/LOCKED; A-126 revision 1.1 remains USER-DELEGATED TARGET / IN_REVIEW. No new public API, schema, event, migration or Core authorization boundary is introduced by local navigation metadata. See [Workspace Experience Revision §11](WORKSPACE-EXPERIENCE-REVISION-2026-11.md), [Feature 011 SPEC §17](../specs/011-desktop-shell-ipc-settings-runtime/SPEC.md#17-revision-11-proposal--compact-navigation-recents-and-attention-composition), and its [task sequence](../specs/011-desktop-shell-ipc-settings-runtime/TASKS.md#011-t24---grouped-navigation-and-explicit-new-actions-a-126).
+
+**Current implementation:** 011-T24 is DONE for USER-DELEGATED CODE/UI scope: route grouping, explicit New actions, capped local pins and truthful Settings group headings pass 24 focused source assertions, TypeScript/build, rendered shell 6/6 and Conversation 17/17 checks. 011-T25 is DONE for its USER-DELEGATED CODE/UI scope: bounded owner-backed Recents reads and composition, current-Workspace masking, per-source statuses/retry/cursors, Saved Artifact filtering, exact owner detail re-reads and same-owner stale-item repair are implemented. Focused source checks pass 16/16; focused Rust list-limit checks pass 2/2 for Conversation and Goal; TypeScript exits 0. The production-built rendered Recents group passes 16 checks, including all four owner deep links, deletion/revocation and version-change repair, all four independent Load more cursors, lazy Saved-source readiness recovery and late Workspace-response fencing. 011-T26 is DONE for USER-DELEGATED CODE/UI: existing decision and delivery owner views render as Needs You tabs, the legacy Notifications identifier and Settings link open Delivery & updates, and More contains no duplicate Notifications entry. It adds no count, sender or API. Focused source/owner checks passed 47/47; TypeScript exited 0; the production-built rendered Needs You group passed 3 checks; structural validation passed for 21 packages. Formal revision 1.1 acceptance, full UI-suite resolution, packaged UI/provider integration and native qualification remain open. T27/T28 source-gated slices and T23 remain open. No packaged UI, notification sender, cross-owner search or QUALIFIED evidence is claimed; exact results and remaining gates are in CURRENT-RUN.md.
 
 ### P1 — Durable native Conversation
 
@@ -102,8 +112,11 @@ The sequence below is dependency-aware, not a claim that work is absent or alrea
 
 ### P7 — Real Workbench providers
 
-- Keep the default right Workbench visible in compact Start state.
+- Keep the right workspace contextual, outside permanent navigation. Under user-delegated A-156/T34, selected existing Conversation and same-Workspace Task detail show the companion workspace unless saved false; blank New Chat remains full-width by default, saved true opens wide routes, and exact active objects may show their own view. Under A-141, New tab is closeable while another object tab remains and returns as the sole-tab fallback; plus can reopen it. A-142 excludes New tab from concrete-object visibility. User-delegated A-152 is the current New composition: a file/URL search followed by **Terminal, Changes, Side chat, Files** cards. Keep all four visible, disable actions without a served owner route and show concise prerequisites; only Files opens in this build. Desktop/Computer is a contextual live-session object in `+`, not a generic start action; its live view requires a real owner-confirmed session and separate local-view consent. The Computer LLD calls for a persistent global Take over/Stop run strip during agent-owned mediated input; Take over fences input and Stop run separately requests owner cancellation. No message send does either. With no saved pane width, the default follows the measured `.workspace-shell`; pointer/keyboard resize is persisted locally and clamped to current split bounds. Exact Resource revision, HTTP(S)-only manual preview, no-provider/no-capture/no-authority and owner reauthorization rules remain. Ordinary Conversation activity stays central, and no idle timer hides user-opened work.
+- Under user-delegated A-147/A-151 T32, configure the plus chooser's empty-query actions Files, Terminal, Changes, Canvas, Side chat and Desktop/Computer directly below its search; Desktop opens only its harmless idle setup surface; its Choose screen action stays disabled until the capture and consent owner paths are served. Activity, Browser preview and Subagents stay in collapsed searchable More views. Preserve owner checks, disabled readiness, exact Resource revisions, manual HTTP(S)-only preview and the Files-filter fallback. The New-tab opener and the plus chooser have separate roles; neither changes provider readiness or qualification. The New-card container uses four columns above 639 CSS px, two from 320–639 px, and one at 319 px or below, so the measured 309 px card area in a 350 px drawer remains readable.
 - Replace simulated terminal with daemon-owned PTY/ConPTY sessions, process identity, bounded output/backpressure, detach/reattach and stop/recovery.
+- A-153 right-pane correction: `+ > Desktop` opens an idle setup surface while the Computer provider remains unavailable; keep **Choose screen** disabled until the native capture/consent owner path exists. The surface creates no session or capture and does not satisfy E2E-08. Preserve New's Terminal, Changes, Side chat, Files row and the distinct Take over versus Stop run owner semantics.
+- A-154 responsive drawer correction: the rendered 350 px drawer has a 309 px New-card area, so use a one-column layout at <=319 CSS px instead of the former <=299 threshold; retain all four actions and one non-duplicated Desktop setup status card. This remains UI-only CODE evidence, not Computer provider availability.
 - Replace iframe-only Browser label with a truthful preview until a real isolated browser provider exists.
 - Qualify real Browser profile/session, site grants, epochs, takeover/return and stale-handle revocation.
 - Add Computer use only with exact OS permission, display/session identity and human takeover.
@@ -247,8 +260,9 @@ Delivery follows the existing P0–P11 gates and feature dependencies:
    Runtime/mobile continuity remains V2 under the current release contract.
 
 Do not assign the supplied task IDs or SQLite v49/v50 slots. Existing 007/008/011/016 tasks
-already use many of those IDs, and the migration allocator is v36 wired with v37–v47 reserved
-or provisional. Each extension must add owner-specific tasks, allowed paths, cross-layer traces,
+already use many of those IDs, and the migration allocator is v38 wired (v37/v38 wired for Feature
+006; see `docs/STORAGE.md` and `docs/LITECOWORK-BUILD-TASKS.md` for remaining reserved/provisional
+slots). Each extension must add owner-specific tasks, allowed paths, cross-layer traces,
 acceptance and migration changes in the owning SDD before implementation.
 
 **First authorized implementation slice (2026-11-23; 011-T19, A-123):** complete the compact
@@ -287,3 +301,81 @@ CURRENT-RUN.md and Feature 002 TASKS.
 ## 6. Current implementation and immediate work
 
 The current release posture is pre-release and not qualified. The current implementation record, exact route inventory, test outcomes and release blockers live in IMPLEMENTATION-STATUS.md. Durable Conversation first-send admission/outbox and prior-incarnation recovery have CODE/SERVED evidence; the next Conversation gaps are claim ambiguity and packaged OpenCode send/stream/stop/retry/restart qualification. User-delegated Feature 015 T22 adds SQLite v34 resolution, transaction revalidation, backfill and canonical guards for immutable TaskSpec policy snapshots. Focused native-Windows storage tests now cover Workspace-default, Coworker-default and Coworker-override source resolution, exact worker profile/model policy, TaskSpec revision, Workspace-head race, legacy null preservation, invalid cross-Workspace migration rollback and v28-v34 replay; Tauri projection (2/2), Work UI (2/2), TypeScript, API and 20-package structural checks pass. The task remains CODE-only and does not implement Task execution or qualify heterogeneous delegation. Feature 002-T08 now has CODE/SERVED authenticated credential-route wiring for Runtime-keyed replay, reservation, idempotent keyring mutation and settlement. T08 remains IN PROGRESS: no current V1 module declares a LiteCowork-owned credential slot, the seeded-PENDING test is not a daemon restart, and native OS-keyring/provider sign-in/bind/send qualification remains open. Other critical release priorities remain native Windows WorkspaceRoot support, one integrated Task execution slice, real Workbench Terminal/Diffs/Browser providers, and the feature gates listed in their task ledgers.
+
+## 7. A-127 BYOA dispatch, Environment and contextual interaction sequence
+
+A-127 records user-delegated V1 direction for the requested cross-agent and workspace upgrades.
+The decision preserves the full capability target while keeping protocol, provider, OS and
+release evidence precise. The detailed design lives in `docs/AGENT-FABRIC.md`,
+`docs/ENVIRONMENTS.md`, `docs/MOTION.md`, `docs/ACP-PRESENTATION-PIPELINE-LLD.md` and the
+owner Feature 001/002/005/008/011/012/016 packages. These are TARGET designs until the owner
+tasks and canonical contracts are promoted; no source integration or qualification follows
+from this plan entry.
+
+Implement in this dependency order:
+
+1. **Registry dispatch:** Feature 002-T17 pins the published ACP protocol revision/schema-source digest and completes its adapter; an SDK is not assumed;
+   Feature 001-T33 removes the production OpenCode-only dispatch type and selects the exact
+   registered AgentModule/AgentAdapter by fresh descriptor, preserving the existing
+   OpenCode HTTP/SSE path as a distinct adapter. Feature 002-T20 adds exact module conformance
+   for auth, native controls, permission, continuation, concurrency, stop, output and
+   recovery. No agent is enabled by ACP compatibility alone. Validate with unit/fault
+   fixtures first, then the packaged Conversation E2E-01 and relay E2E-02 paths for each
+   exact provider row.
+2. **Complete Environments:** resolve B-35 in 005-T16 as a complete-policy decision. Keep
+   Linux Bubblewrap/cgroup as the existing base; assess Landlock/seccomp only as explicit
+   defense-in-depth profiles. Evaluate a pinned MXC PSEC Windows provider only on exact
+   capable builds; retain a separately conformant full AppContainer/WFP provider for any
+   earlier supported Windows row. No Job-only or restricted-token-only fallback. Hide the
+   LiteCowork Operator IPC and host credentials from the entire child tree. Run native
+   adversarial SYSTEM checks before enabling Task execution.
+3. **Attempt worktrees:** Feature 005-T21 provisions a unique, base-digest-pinned work area
+   inside each admitted Task Attempt Environment and fences private Git metadata and denied
+   host paths. It does not isolate shared databases or ports; those remain shared dependencies
+   unless a separately qualified provider isolates them. Feature 008's VCS tasks supply the
+   real diff view and merge owner path. Verify change isolation, process-tree quiescence,
+   shared database/port disclosure, exact diff provenance and restart cleanup before E2E-04/08.
+4. **Review interaction:** Feature 008-T28 adds diff comments anchored to exact revisions;
+   stale anchors require re-review. Feature 015's typed Task steering is the only in-flight
+   steering path; otherwise a reviewed bundle becomes an ordinary Conversation draft and
+   waits for the existing single-flight turn to settle before Send. Feature 001-T36 creates
+   a separate linked ordinary Side Conversation only when the selected module proves a
+   no-tools/read-only session and fresh context/Conversation admission; accepted
+   `OWNER_SIDE_NOTE` remains non-answering and non-steering. Validate focus, keyboard,
+   authorization, source revision and cancellation/recovery behavior.
+5. **Conversation presentation:** Feature 001-T34 plus 011-T28 coalesce only React paints
+   after all sequenced events are reduced, add Standard/Compact/Activity modes, truthful
+   public activity groups and per-event expansion, exact VCS counters and opt-in
+   content-free taskbar attention. No hidden reasoning, lost frames, grouped approval or
+   fabricated progress. Run source/reducer/render/accessibility tests and Windows/Linux
+   packaged journeys.
+6. **MCP Apps:** Feature 023 owns generic MCP server connection, protocol transport,
+   capability mediation and the AppBridge data path; Feature 008-T29 owns the isolated
+   right-Workbench object. MCP Apps remain separate from Feature 016 RichPresentation.
+   Feature 013 LiteSPM remains deferred and is not bypassed: this path may connect a user-
+   supplied remote endpoint or an already-installed local executable, but never installs a
+   package. Prove the selected WebView host model and per-platform security before enablement.
+   Verify hostile frame messages, source/nonce binding, CSP, tool authorization, navigation,
+   quotas, semantic fallback, Workspace switch and restart on every supported WebView row.
+
+Every task updates its owner SDD, UI behavior contract, WIRING, data/security contract,
+traceability and CURRENT-RUN evidence together. The new journeys extend, not replace, the
+existing V1 Conversation, Task, Context, Workbench, Artifact, relay, privacy and platform
+release gates. `QUALIFIED` remains exact-build/provider/auth/OS evidence only.
+
+## 8. A-129 platform-provider compatibility gate
+
+The 2026-11-26 review of the supplied ACP, sandbox, worktree and interaction proposal found
+that its dispatch and UX direction is already assigned to Features 001/002/005/008/011/015/
+023 through A-126–A-128. The new implementation constraint is provider compatibility across
+platforms. Keep Linux Bubblewrap/cgroup first; complete the exact Windows provider only after
+its OS capability and MXC diagnostic-routing gates pass; do not treat macOS Seatbelt's
+best-effort cleanup as Task quiescence. The active V1 release set remains Feature 019's
+Windows/Linux rows. A future macOS row requires a complete provider and a Feature 019
+contract change. See Feature 005 §7g, T16/T17 and `docs/ENVIRONMENTS.md`.
+
+This review does not authorize changing the Task process-tree contract or claiming a provider
+from a capability name or API probe. For every row, implement and observe exact filesystem,
+egress, process-tree, host-secret and IPC denial; recover after cancellation, timeout and
+restart; then run the packaged journey on the exact OS/build. If a requested dimension is
+unknown or not enforced, keep that Task row unavailable.

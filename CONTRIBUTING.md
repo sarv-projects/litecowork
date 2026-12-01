@@ -78,8 +78,8 @@ qualification gates separate. Delegation is not owner acceptance or qualificatio
 3. Add focused acceptance coverage for behavior changes.
 4. Run the narrowest relevant formatting, lint, type, and test checks; report exact
    commands and outcomes.
-5. Review the complete diff, stage intended paths only, and commit a clear
-   software-focused message.
+5. Review the complete diff. Stage only intended paths and commit or push only
+   when explicitly requested, as required by AGENTS.md.
 
 Do not add a dependency without documenting why existing options do not fit. Never
 commit local archives, extracted reference files, caches, credentials, or generated

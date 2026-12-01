@@ -504,7 +504,7 @@ mobile surface, model, paid plan, or private benchmark.
 | Inherit parent model or use a worker's configured model | Model policy is explicit and route-qualified | Disable inheritance unless the exact agent supports it and the worker independently authenticates that route |
 | LiteSPM installs MCPs, skills, and plugins | Catalog/install lifecycle is separate from connections, grants, and worker launch | Never model LiteSPM as the multi-agent scheduler or claim every item supports every agent |
 | Coding and general cowork automation examples | Automation gallery creates a draft only | Template detail must show inputs, account/connector needs, local host, output and approval points before save |
-| Attractive cowork experience instead of coding-agent control panel | The shell is three-pane with conversation center and compact, visible Workbench | Default to useful end-user language and artifact views; expose logs, diffs and agent diagnostics progressively |
+| Attractive cowork experience instead of coding-agent control panel | The conversation remains central and the Workbench is contextual. Current desktop source starts closed unless its Workspace-local preference is explicitly true; A-126 / Feature 008 revision 1.1 records the contextual New tab and owner-confirmed object behavior, with the consented LIVE Computer exception still TARGET. | Use end-user language and artifact views first; keep the Workbench available for real objects/live observation, expose logs/diffs/diagnostics progressively, and never use a timer to hide user-opened work. Current Browser/Terminal/Computer provider gaps remain explicit. |
 | “Plus/Pro-equivalent” artifacts, generative UI, and content | No product-wide parity can be promised from docs or vendor marketing | Define route-matched paired quality and responsiveness benchmarks; publish tested routes and limitations |
 | Multi-provider auth without subscription proxying | Route matrix separates native sign-in, API keys, quotas, and agent-owned sessions | Each integration needs documented vendor-supported auth; no cookie/session/token copying or hidden fallback |
 
@@ -989,3 +989,15 @@ Elastic (Nango), and SUL (n8n) items remain **reference/UX study only — no cod
 OpenLoomi) items are permissive with attribution; re-check each file's license and whether the
 pinned behavior still exists before adapting. Clones live in `repo_take/` (gitignored, never
 staged); the LiteCowork repo itself was not re-cloned.
+
+## Navigation and contextual-workspace source check — 2026-11-27
+
+This check validates interaction patterns from the supplied benchmark; it does **not** validate the submitted sidebar counts or a market-wide three-to-seven limit.
+
+| Official source | Verified product pattern | LiteCowork disposition |
+|---|---|---|
+| [OpenAI ChatGPT release notes, July 16 2026](https://help.openai.com/en/articles/6825453-chatgpt-release-notes) | Desktop Chat and Work conversations appear together in Recents; Projects are visible in the desktop app; Codex remains a separate view. | Keep one local Workspace shell and typed Conversation/Task entries in Recents. Do not copy cloud sync, product-mode split, or imply Tasks are Conversations. |
+| [Cursor 3.0](https://cursor.com/changelog/3-0) and [Cursor 3.4](https://cursor.com/changelog/3-4) | The Agents Window uses contextual Files, Changes, Browser, Terminal and Canvas surfaces; compact chat exposes adjustable tool-detail density. | Keep execution objects in the contextual Workbench and progressive activity detail optional. Provider/tool behavior remains owner-gated and truthful. |
+| [Goose session management](https://github.com/aaif-goose/goose/blob/main/documentation/docs/guides/sessions/session-management.md) | Its desktop sidebar offers a bounded recent-session list, history and keyboard entry points. | LiteCowork's ten-row rail preview remains a deliberate bounded first page with View all; do not fetch beyond owner cursors just to fill the rail. Ten is a LiteCowork product choice, not a claimed competitor norm. |
+
+**Consolidation decisions:** Automations and Routines remain one More hub; Coworkers and Discover remain under Customize; Resource files and Artifacts share Library only where their owner paths are served; Tasks and Goals remain typed filters in Recents; Notifications is targeted as a Delivery & updates tab inside Needs You while decision/permission state remains separately owned. No combined badge is shown without exact source identity, deduplication and freshness. The right Workbench is contextual and should reveal the relevant object; its idle auto-collapse is still a target decision, not current implementation. Saved Views belong in Library only after their actual save/reopen/update contract is served. These mappings are recorded in Feature 011; the cross-product counts in the supplied comparison remain **unverified** because snapshots and counting rules are not comparable.

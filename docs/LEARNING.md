@@ -822,3 +822,13 @@ Prefer existing `domain-responsibility`, `storage-core`, `storage-sqlite`,
 migration establishes a new crate and prevents duplicate writers. Target §18 API
 routes and §19 events require actual producers, router mounts, stored state and
 revocation/system tests before a served or qualified claim.
+
+
+## Outcome-aware capability evolution, procedure compilation & objective readiness amendment - 2026-11-29 (TARGET / PROPOSED; B-48)
+
+Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md) (`DEC-11`, `DEC-12`, `DEC-14`, `CA-007`); target design only, gated behind Wave W0 closure:
+
+- **Outcome-Aware `SkillEvaluation` (`CA-007`):** Track `exposure_count`, `selection_count`, `completed_evaluations`, `verified_successes`, and `regression_count` keyed by `(skill_revision, harness_build, task_category)`. Never treat invocation frequency as effectiveness.
+- **Capability Evolution Laboratory (`CapabilityEvolutionCandidate`):** Generalize learning from single workflows to versioned capability compositions, agent-created candidate packages, and presentation templates (`Discovered -> Proposed -> Sandboxed -> Evaluated -> AwaitingApproval -> Active -> Suspended -> Retired`). Promotion requires held-out evaluation against baseline and human review; learning never modifies trusted core code or enlarges permissions implicitly.
+- **Semantic Procedure Compiler (`ProcedureStep`):** Compile explicitly authorized demonstrations into typed steps (`DETERMINISTIC`, `CAPABILITY`, `NATIVE_AGENT`, `HUMAN`) with preconditions, postconditions, and failure policies — upgrading fragile GUI clicks to structured API/document operations when semantic equivalence is proven.
+- **Continuous `ObjectiveReadiness` & `RepairProposal` (`DEC-14`):** Deterministically monitor accepted objectives for stale dependencies, version drift, and blockers without continuous LLM polling; predicted `IntentHypothesis` requires explicit confirmation unless covered by pre-existing scoped authority; `RepairProposal` executes strictly as ordinary authorized Tasks and Effects.

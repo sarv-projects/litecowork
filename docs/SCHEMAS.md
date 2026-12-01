@@ -35,7 +35,7 @@ Closed local Runtime wire formats are defined separately from Core domain values
 
 The [Saved View Artifact envelope](schemas/saved-view-artifact.schema.json) is a TARGET contract for Feature 007 revision 1.1, not a served or source-validated write format. It reuses the canonical RichPresentation schema and may carry an optional explicit numeric `input_snapshot` as immutable ArtifactVersion content; the default remains omitted. It does not change the component's transient/non-submitting behavior. Saving/opening alone never sends values; a separate Ask-a-follow-up host action may include user-selected values only as visible ordinary composer text after exact preview and Send. Under A-84, T02 promotes the target schema, API, generated types and validators for implementation. Feature 007/016 cross-owner review and T01 formal acceptance remain package/release gates; they are not relabeled as complete by user-directed code.
 
-The canonical [RichPresentation schema](schemas/rich-presentation.schema.json) and its [CalcAst schema](schemas/calc-ast.schema.json) are one format family; one schema ID describes both renderer profiles. Renderer contract v1 is the established five-kind profile. Renderer v2 adds source-bound `METRIC`, static `CHART` and bounded `SAFE_CALCULATOR` under B-40/A-84. T03/T04 provide Rust/TypeScript contract-parity CODE through a shared corpus, including exact source/result bindings for the calculator and grounded METRIC/CHART context; T05 provides the bounded pure CalcAst reducer; T06 provides CODE/UI for source-bound METRIC/CHART components; T07 provides CODE/UI for the transient local calculator renderer. T08 now provides a CODE-level post-settlement publisher for exact TABLE/TEXT_SLICE blocks. No structured provider-intent ingress is wired, so renderer-v2 METRIC/CHART/SAFE_CALCULATOR is not reachable from native-agent answers. The closed metric context prevents renderer-added unit/scale/interval/aggregation claims, but does not fact-check the provider's semantic answer or finish T20/T24 derived-metric behavior. JSON Schema shape validation alone does not enable a block.
+The canonical [RichPresentation schema](schemas/rich-presentation.schema.json) and its [CalcAst schema](schemas/calc-ast.schema.json) are one format family; one schema ID describes both renderer profiles. Renderer contract v1 admits exactly `TEXT_SLICE`, `LAYOUT`, `CARD`, `CALLOUT` and `TABLE`. Renderer v2 adds source-bound `METRIC`, static `CHART` and bounded `SAFE_CALCULATOR` under B-40/A-84. The Rust and TypeScript validators enforce these same profile allowlists. T03/T04 provide parity CODE through a shared corpus, including exact source/result bindings for the calculator and grounded METRIC/CHART context; T05 provides the bounded pure CalcAst reducer; T06 provides CODE/UI for source-bound METRIC/CHART components; T07 provides CODE/UI for the transient local calculator renderer. T08 provides a CODE-level post-settlement publisher for exact TABLE/TEXT_SLICE blocks. No structured provider-intent ingress is wired, so renderer-v2 blocks are not reachable from native-agent answers. Citations/actions and provenance resource/artifact/evidence references must remain empty until qualified owner binders exist. `PresentationItemKind.MCP_APP` is a separate read-projection vocabulary, not a RichPresentation block or a mounted iframe. The closed metric context prevents renderer-added unit/scale/interval/aggregation claims, but does not fact-check the provider's semantic answer or finish T20/T24 derived-metric behavior. JSON Schema shape validation alone does not enable a block.
 
 ## Identifiers
 
@@ -113,7 +113,7 @@ PresentationPolicyDecision = PLAIN | RICH_PREFERRED
 RichPresentationAvailability = AVAILABLE | FETCHING | UNAVAILABLE | POLICY_OMITTED | UNSUPPORTED_VERSION | INTEGRITY_FAILED
 HostInstructionDeliveryMode = NATIVE_SYSTEM | NATIVE_DEVELOPER | SESSION_GUIDANCE | CONTEXT_ATTACHMENT | UNSUPPORTED
 HostSkillAuthorityClass = GUIDANCE_ONLY
-RichPresentationBlockOrigin = SEMANTIC_MESSAGE | MODEL_INTENT | TOOL_RESULT_TEMPLATE | ARTIFACT_BINDING | RESOURCE_BINDING | CORE_PROJECTION | MCP_APP
+RichPresentationBlockOrigin = SEMANTIC_MESSAGE | MODEL_INTENT
 SuggestionTaskAcceptanceReceipt = {
   workspace_id: WorkspaceId,
   disposition: SuggestionAcceptanceDisposition,
@@ -494,10 +494,17 @@ ArtifactContent =
 SecretLeaseStatus = ACTIVE | REVOKED | EXPIRED
 ConnectionStatus = CONNECTING | CONNECTED | DEGRADED | REAUTH_REQUIRED | DISCONNECTED |
   REVOKED
+ConnectionRemoteRevocation = CONFIRMED | OWNER_ACTION_REQUIRED | NOT_ATTEMPTED
 # REVOKED is terminal for that Connection identity in v1 and is specified by
-# CONNECTORS-WORKFLOWS.md. No Connection route is served yet: the whole /v1/connections
+# CONNECTORS-WORKFLOWS.md. SQLite v37 persists `remote_revocation` separately from
+# ConnectionStatus. No Connection route is served yet: the whole /v1/connections
 # family is target-only in docs/schemas/served-route-inventory.json, so no current
 # producer writes REVOKED. Do not present a connected account as revoked until one does.
+AuthAttemptPurpose = DEVICE_AUTH | TOKEN_REFRESH
+AuthAttemptState = PENDING | TOKEN_CUSTODY_PENDING | SUCCEEDED | CLEANUP_PENDING |
+  FAILED | CANCELLED | DENIED | EXPIRED
+# AuthAttempt rows stage opaque SecretRef IDs only (never device codes, user codes,
+# or token bytes). Persistence is SQLite v37; public AuthAttempt events remain unpromoted.
 ChannelBindingStatus = ACTIVE | DEGRADED | REVOKED
 HandoffPhase = REQUESTED | DRAINING_SOURCE | CHECKPOINTING | REPLICATING |
   RECONCILING | LEASE_RELEASE | TARGET_PREPARE | TARGET_LEASE | TARGET_ATTEMPT |

@@ -44,13 +44,13 @@ LiteCowork never dresses up a hope as a result. An agent saying it finished is n
 
 - **Reported** is what the agent or a provider event says happened.
 - **Observed** is what LiteCowork actually saw (a route responded, a file changed on disk).
-- **Verified** is a completed, evidence-backed outcome qualified for the exact build, operating system, agent and provider version, and authentication route that produced it.
+- **Verified** is a work outcome whose required postcondition an independent check confirmed. Release qualification applies separately to an exact build, operating system, agent and provider version, and authentication route.
 
 A mounted route, a package listing, a probe, a UI tile or a passing structural check is none of these on its own. **Unknown is not success:** where LiteCowork cannot confirm an outcome it says so, and surfaces that are not qualified are shown explicitly unavailable rather than faked.
 
 ## Full product scope
 
-Are all the capabilities covered or not, and if not, why? The single, capability-by-capability answer, with a COVERED, PARTIAL or DEFERRED verdict and a one-line reason for each of the 17 capabilities, plus the UI shell, the deferred V1.1/V1.x/V2 boundaries, and the 12 qualification journeys, is in:
+Are all the capabilities covered or not, and if not, why? The single, capability-by-capability answer, with a COVERED, PARTIAL or DEFERRED verdict and a one-line reason for each of the 17 capabilities, plus the UI shell, the deferred V1.1/V1.x/V2 boundaries, and the 16 adopted qualification journeys, is in:
 
 - [V1 product feature coverage](docs/V1-PRODUCT-FEATURE-COVERAGE.md)
 

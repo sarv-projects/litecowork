@@ -87,6 +87,14 @@ PresentationItemKind =
   MCP_APP | ERROR
 ```
 
+`PresentationItemKind.MCP_APP` is a generic read-projection discriminator only. It is not
+the canonical RichPresentation block kind, does not authorize fetching a `ui://` resource,
+and does not mount an iframe. A real MCP App is a tool-originated Workbench object owned by
+Features 008/023, bound to the exact Connection, CapabilityInvocation, resource digest and
+Runtime incarnation. Until that owner path and its packaged sandbox checks are implemented,
+the renderer must keep the semantic tool result available and show the app view as
+unavailable. See `ACP-PRESENTATION-PIPELINE-LLD.md` §12.
+
 Each kind has a closed, validated payload shape owned by its projection/provider
 contract. Arbitrary HTML, script, shell commands, filesystem paths, credentials, provider
 session handles, and unbounded binary data are not PresentationItem payloads. Large content
@@ -599,3 +607,12 @@ Do not use RichPresentation v1 as an executable UI container. The versioned decl
 The owner selected Saved Views for V1 and directed a Feature 007 B-21 amendment. Feature 007 revision 1.1 proposes an ArtifactVersion-backed, non-executable snapshot of one eligible committed RichPresentation, with exact Conversation/message/presentation lineage and a semantic fallback. It preserves declared defaults unless the user explicitly opts to save compatible numeric inputs into immutable ArtifactVersion content. The component remains transient and non-submitting under B-40; values are not sent to an agent or included in events/receipts. Saved Views live as a filter/group inside Library, use explicit Save/Open/Update/Archive actions, and add no permanent navigation destination or second store. The detailed contract is [Feature 007 Saved View](../specs/007-professional-artifacts/contracts/saved-view.md).
 
 This is TARGET only. A-84 records user-delegated implementation direction; cross-owner review, formal Feature 016 T01 acceptance, canonical API/schema promotion, handlers, projection, receipt recovery and packaged qualification remain open. The current source has no Saved View route or Library control; capability-based UI must remain unavailable until the owning path is served, reauthorized and recoverable. Implementation code alone does not establish qualification.
+
+
+## Intelligent UI 2.0, bidirectional state & semantic voice amendment - 2026-11-29 (TARGET / PROPOSED; B-48)
+
+Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md) (`DEC-10`, `CA-011`, `CA-021`); target design only, gated behind Wave W0 closure:
+
+- **4 Rendering Routes & 7 Presentation Levels:** Route rendering cleanly across (1) automatic semantic rendering, (2) declarative `RichPresentation`, (3) MCP Apps (isolated renderer + mediated bridge), and (4) isolated generated applications (`InteractiveArtifactRuntime`), spanning Levels 1–7 from semantic text through persistent executable personal applications without granting arbitrary model JS desktop privileges.
+- **Bidirectional Typed State (`InterfaceDocument`, `InteractionEvent`, `PresentationAction`):** Generated surfaces bind to canonical typed tool/resource results (`CA-011`) and emit host-validated `InteractionEvent`s (`surface_id`, `surface_revision`, `control_id`, `expected_state_revision`). Every `PresentationAction` (`LOCAL_STATE`, `DRAFT_PROPOSAL`, `AUTHORIZED_COMMAND`) traverses the exact same Trust/EffectHost boundary as a native agent tool call; trusted approval/runtime chrome is never spoofable.
+- **Reverse Tool-to-Interface, `SemanticAnnotation` & `VoiceEvent` (`CA-021`):** Auto-generate direct forms/boards from installed MCP input schemas; resolve visual/chart/document annotations to typed resource references (`TextRange`, `DocumentRegion`, `UIElementReference`, `ChartDataReference`, `ImageRegion`); project surfaces across Desktop, Mobile, TUI, and Voice where `VoiceEvent` consumes only trusted semantic summaries (never raw tool output; never authoritative approval).

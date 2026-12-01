@@ -421,26 +421,35 @@ without the ordinary per-skill/user approval for that execution authority. Readi
 file as an ordinary Resource does not activate it. This does not define LiteSPM's package
 or API schema.
 
-MCP Apps are optional Workbench views. The client advertises App support during protocol
-capability negotiation; the server may then expose a `ui://` resource in tool metadata.
-LiteCowork fetches that resource through the authenticated provider, pins the server
-identity and URI, computes a digest over the fetched bytes for change/provenance tracking,
-and validates the declared CSP. That computed digest is not a publisher signature or
-provider-supplied integrity proof. LiteCowork renders it in an isolated sandboxed iframe
-with scripts enabled for the AppBridge, but without `allow-same-origin`, forms, popups,
-downloads, or top navigation by default. It has no host DOM, cookies, storage, local files,
-SecretStore, or native IPC access. The AppBridge exposes only structured tool results and
-explicitly granted host actions; external links use a host confirmation path. All
-tool/resource requests return through the host and CapabilityBroker, create durable
-CapabilityInvocations, and use Effect/fence/approval handling when consequential. The
-host enforces declared `connectDomains` and `resourceDomains` against egress policy,
-limits navigation and payload sizes, and tears down the frame when its scope ends. It
-shows server/package identity, version/digest, grants, and Workspace/Task scope in
-Inspector. If App support is unavailable or rejected by policy, the ordinary tool result
-remains usable without embedding the UI.
+## MCP Apps (TARGET; separate from RichPresentation)
 
-MCP Apps degrade to their ordinary tool/resource result when the Operator host does not
-support embedded views.
+The pinned MCP Apps 2026-01-26 protocol links a tool result to a `ui://` resource. LiteCowork's
+target host binds that resource to the exact authenticated Connection, tool and source
+Invocation, fetches it only from that same server, and computes a local content digest for
+change/provenance checks. The digest is not a publisher signature. Every AppBridge tool or
+resource request returns through the same Connection, CapabilityBroker, CapabilityInvocation
+and Effect/Approval owners; `ui/message` creates only an editable draft and
+`ui/update-model-context` creates a visible pending proposal. The frame receives no privileged
+Tauri IPC, host DOM, host cookies/storage, local files, SecretStore reference or broad Runtime
+endpoint. External navigation is a host-reviewed action. Semantic Conversation content
+remains available if the App cannot load.
+
+The Web host profile in the protocol requires a distinct-origin sandbox proxy and restricted
+inner frame; the desktop/native profile has a distinct direct-frame path. LiteCowork uses Tauri
+WebViews, so it must prove one exact profile per supported platform, including origin
+separation, nested-frame behavior, CSP, navigation, source/nonce binding and teardown. A
+generic rule such as “remove `allow-same-origin`” is not a conformance contract: the flag has
+different implications depending on origin and host profile. The frame must never share
+LiteCowork's privileged origin. If a platform cannot prove the selected profile, MCP App views
+remain unavailable there.
+
+**Current evidence (2026-11-26):** `/v1/mcp-apps/frames` and `/v1/mcp-apps/messages` are
+served partial plumbing. They do not currently fetch a tool-linked `ui://` resource, bind it
+to a real MCP Connection and tool Invocation, or mount an AppBridge Workbench view. Do not
+describe these routes as an integrated MCP App host. Feature 023 owns the Connection,
+transport and authorization data plane; Feature 008-T29 owns the contextual Workbench object.
+Feature 013 LiteSPM package lifecycle remains separately deferred and is not bypassed by this
+target.
 
 ## References
 

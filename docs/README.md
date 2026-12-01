@@ -57,6 +57,7 @@ Do not create a second schema authority. Promote machine contracts in schemas/ a
 - [DEEPSEEK-HARNESS-PLUGIN-ARCHITECTURE-DEEP-DIVE-2026-11.md](DEEPSEEK-HARNESS-PLUGIN-ARCHITECTURE-DEEP-DIVE-2026-11.md): line-level read of the DeepSeek Harness plugin subsystem (profile/bundle composition, crash-safe pnpm operations, capability seam, client plugin loading/HMR), with proposed task P-27.
 - [OPEN-DESIGN-CAPABILITY-DEEP-DIVE-2026-11.md](OPEN-DESIGN-CAPABILITY-DEEP-DIVE-2026-11.md): line-level read of nexu-io/open-design (Apache-2.0) - capability-grant model, manifest adapters, pure apply pipeline, a second ACP client, live artifacts and GenUI; proposed task P-28.
 - [ZCODE-PARADEV-CODING-COCKPIT-DEEP-DIVE-2026-11.md](ZCODE-PARADEV-CODING-COCKPIT-DEEP-DIVE-2026-11.md): line-level read of the paradev persistent terminal daemon and worktree model and the ZCode atomic install and MCP-Apps UI; proposed tasks P-29, P-30.
+- [EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md): consolidated `TARGET / PROPOSED AMENDMENT` platform architecture and source-level competitive audit (`DEC-01`–`DEC-16`, `CA-001`–`CA-022`, `COMP-001`–`COMP-022`, `FI-01`–`FI-25`, Waves W0–W9); extends existing canonical owners without replacing them or claiming implementation.
 - V1-FUNCTION-CONTRACT-LEDGER.md: user-facing function contracts.
 - V1-SETTINGS-CONTRACT-LEDGER.md: individual settings behavior and persistence.
 - V1-UI-ACTION-STATE-LEDGER.md: UI actions, eligibility, loading, empty, failure and recovery states.

@@ -1544,12 +1544,14 @@ nonce the desktop injects into the isolated frame. The route issues the frame co
 only: it fetches no App bytes and dispatches no tool call.
 
 `POST /v1/mcp-apps/messages` validates one App bridge message against the host-issued
-frame. The frame identity, the exact origin, the host-issued nonce, the bridge method
-allowlist, the payload size bound, and the credential check are all enforced before
-anything is accepted. A forged message, a CORS escape, a replayed nonce, an unknown
-method, or a payload that carries a credential is refused. The route validates and
-normalizes the message only; a tool call is dispatched solely through the
-CapabilityInvocation path with its own grant, Effect, and audit.
+frame. The frame identity, the exact origin, equality with the host-issued per-frame
+nonce, the bridge method allowlist, the payload size bound, and the credential check
+are all enforced before anything is accepted. A forged message, a CORS escape, a wrong
+or missing nonce, an unknown method, or a payload that carries a credential is refused.
+This route does not maintain a single-use replay ledger for the nonce: a matching nonce
+remains acceptable until the frame expires. The route validates and normalizes the
+message only; a tool call is dispatched solely through the CapabilityInvocation path
+with its own grant, Effect, and audit when that owner path exists.
 
 ## Resource intake
 

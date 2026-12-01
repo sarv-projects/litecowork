@@ -193,3 +193,12 @@ Revision 9 says integrated LiteSPM is not qualified until the required P0 rows a
 LiteSPM evidence labels such as DESIGNED, IMPLEMENTED, WIRED, TESTED, VERIFIED and SHIPPED belong to LiteSPM's own repository. LiteCowork uses CODE, SYSTEM and USER qualification. WIRED is not QUALIFIED; a published marketplace page is not an installed/connected package manager.
 
 The existing docs/LITESPM-LITECOWORK-INTEROP-LLD.md remains the detailed owner-facing interop contract and must be updated consistently when the upstream protocol is pinned. This plan is a delivery map, not a declaration that ACSR or the shared service is already implemented.
+
+
+## Proposed Feature 013 promotion & crash-recoverable package mutation amendment - 2026-11-29 (TARGET / PROPOSED; B-46)
+
+Extends this plan per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md) (`DEC-02`, `CA-008`, `CA-020`); awaits owner ratification under `B-46` and remains gated behind Wave W0 closure:
+
+- **Scope Amendment (`DEC-02`):** Proposes promoting [Feature 013](../specs/013-litespm-package-lifecycle-bridge/README.md) from owner-deferred (`A-62`) to Wave 1 BYOA augmentation for *fully integrated* agents (preserving native-only chat when LiteSPM is absent or declined). Onboarding strictly separates (1) agent discovery, (2) managed-profile package installation, (3) runtime availability/qualification, and (4) operation-level Trust authorization.
+- **Crash-Recoverable `PackageMoveIntent` (`CA-008`):** Persist a durable mutation intent (`operation_id`, `package_revision`, `source_locator`, `destination_locator`, `expected_source_digest`, `state`) before filesystem moves, archival, restoration, or agent-config writes, reconciling all four `(Present/Absent)` crash states on restart.
+- **Upstream LiteSPM Coordination:** Build on LiteSPM's existing 13-tool stdio MCP shim (`search_catalog`, `get_extension`, `prepare_install`, `request_install`, `list_installed`, `adopt_capability`, `search_capabilities`, `describe_capability`, `load_skill`, `read_skill_resource`, `invoke_capability`, `get_invocation`, `cancel_invocation`) and extend `ARCH/35` profiles/leases with host-specific profile compilation, digest locks, drift detection, and clean removal preserving preexisting user agent config.

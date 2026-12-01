@@ -108,9 +108,12 @@ Previously published enhancements remain owner-readable after Workspace archive.
 
 `RichPresentationDocument` is stored as bounded RFC 8785 JCS JSON with a SHA-256 digest.
 It has a closed versioned block schema, `presentation_id`, `message_id`, semantic content
-digest, root blocks, citation refs, navigation action refs, and optional accessibility
-summary. It embeds neither binary files nor arbitrary HTML, JavaScript, CSS, URLs for
-media fetches, nor React component code.
+digest, root blocks, host-generated per-block provenance, and optional accessibility
+summary. The `citations` and `actions` fields are reserved but must be omitted or empty in
+the current profiles; non-empty values are rejected because no qualified citation or
+action binder exists. Provenance source-reference arrays are likewise empty. The document
+embeds neither binary files nor arbitrary HTML, JavaScript, CSS, URLs for media fetches, nor
+React component code.
 
 `semantic_content_digest` is SHA-256 over RFC 8785 JCS bytes of the committed Message's
 immutable `{content, resource_refs}` value. It therefore binds semantic text and resource
@@ -133,22 +136,21 @@ MessageTextSliceRef {
 Every final block receives host-assigned provenance:
 
 ```text
-BlockOrigin = SEMANTIC_MESSAGE | MODEL_INTENT | TOOL_RESULT_TEMPLATE |
-              ARTIFACT_BINDING | RESOURCE_BINDING | CORE_PROJECTION | MCP_APP
+BlockOrigin = SEMANTIC_MESSAGE | MODEL_INTENT
 
 BlockProvenance {
   origin: BlockOrigin
-  agent_session_id?: AgentSessionId
-  invocation_id?: CapabilityInvocationId
-  resource_refs: PinnedResourceRef[]
-  artifact_refs: ArtifactVersionRef[]
-  evidence_refs: EvidenceId[]
-  verification_refs: VerificationRunId[]
+  resource_refs: []
+  artifact_refs: []
+  evidence_refs: []
+  verification_refs: []
 }
 ```
 
-The host assigns `origin`. Model input cannot set `CORE_PROJECTION`, `ARTIFACT_BINDING`,
-or `MCP_APP` provenance.
+The host assigns `origin`. Renderer-v1/v2 currently admit only semantic-message and
+validated model-intent origins. Core projections, Artifact/Resource bindings, Evidence,
+Verification and MCP Apps are separate host-owned objects and cannot be represented by
+inventing RichPresentation provenance.
 
 The canonical document carries a host-generated `block_provenance[]`, keyed by a unique
 RFC 6901 JSON Pointer path into `root_blocks` (for example `/0/children/1`). Every rendered
@@ -159,22 +161,25 @@ and authorization. Intent input cannot set it. `CORE_PROJECTION`, `ARTIFACT_BIND
 
 ## Block families
 
-The renderer schema separates model-safe blocks from host-bound blocks.
+The current renderer profiles are closed and display-only. The canonical JSON Schema,
+Rust validator and TypeScript validator admit the same eight kinds across two versioned
+profiles: renderer-v1 has the original five; renderer-v2 adds three source-bound kinds.
+There is no host-bound block family in either profile.
 
 ```text
-ModelSafeBlock =
-  TEXT_SLICE | LAYOUT | CARD | CALLOUT | TABLE | CHART | DIAGRAM |
-  MEDIA | CHECKLIST | DELIVERABLE_GROUP | ARTIFACT_COLLECTION
+RendererV1Block = TEXT_SLICE | LAYOUT | CARD | CALLOUT | TABLE
 
-HostBoundBlock =
-  HOST_PROJECTION | MCP_APP
+RendererV2Block = RendererV1Block | METRIC | CHART | SAFE_CALCULATOR
 ```
 
-The v1 wire schema has exactly 13 `kind` variants. `CODE`, `GALLERY`, and `TIMELINE`
-are not RichPresentation v1 wire kinds. A gallery- or timeline-like arrangement may be
-composed from registered blocks only where their source and semantics satisfy the v1
-schema; it must not be emitted as an invented variant. Adding a new block kind requires a
-schema/renderer-contract revision and owner review.
+`CODE`, `GALLERY`, `TIMELINE`, `DIAGRAM`, `MEDIA`, `CHECKLIST`, `DELIVERABLE_GROUP`,
+`ARTIFACT_COLLECTION`, `HOST_PROJECTION` and `MCP_APP` are not admitted RichPresentation
+kinds. The first group remains future TARGET capability work; any future kind requires an
+owner-reviewed schema/profile revision, matching Rust and TypeScript validation, a
+registered accessible renderer/fallback, bounded state and actions, hostile-input tests,
+and an acceptance path. `HOST_PROJECTION` remains a typed read projection under
+Presentation Runtime/Workbench ownership. MCP Apps remain tool-originated Workbench objects
+under Features 008/023, not agent-generated component-tree nodes.
 
 ### Block schema and renderer status
 
@@ -182,27 +187,28 @@ schema/renderer-contract revision and owner review.
 The table separates profile declaration from current desktop support and Rust CODE; it does not
 claim a component exists merely because the schema names a kind or a storage validator accepts it.
 
-| Block kind | v1 schema | Current desktop and Rust validator |
+| Block kind | Canonical profile | Current desktop and Rust validator |
 |---|---|---|
 | `TEXT_SLICE` | Declared | Supported |
 | `LAYOUT` | Declared | Supported |
 | `CARD` | Declared | Supported |
 | `CALLOUT` | Declared | Supported |
 | `TABLE` | Declared | Supported |
-| `METRIC` | Renderer-v2 CODE/UI | Rust/TypeScript contract validator and desktop component; exact source cell with visible grounded unit/scale/interval/aggregation context; unchanged value; provider structured-intent ingress not wired |
-| `CHART` | Renderer-v2 CODE/UI | Rust/TypeScript contract validator and desktop static SVG/table component; provider structured-intent ingress not wired |
-| `SAFE_CALCULATOR` | Renderer-v2 CODE/UI | Rust/schema/TypeScript reducer and desktop calculator; bounded local inputs, no host calls or persistence; provider structured-intent ingress not wired |
-| `DIAGRAM` | Declared | Not supported by the current validators/renderer |
-| `MEDIA` | Declared | Not supported by the current validators/renderer |
-| `CHECKLIST` | Declared | Not supported by the current validators/renderer |
-| `DELIVERABLE_GROUP` | Declared | Not supported by the current validators/renderer |
-| `ARTIFACT_COLLECTION` | Declared | Not supported by the current validators/renderer |
-| `HOST_PROJECTION` | Declared; requires a trusted host binder | Not supported by the current validators/renderer |
-| `MCP_APP` | Declared; requires the separate qualified MCP Apps host boundary | Not supported by the current validators/renderer |
+| `METRIC` | Renderer-v2 only | Rust/TypeScript validator and desktop component; exact source cell with visible grounded unit/scale/interval/aggregation context; unchanged value; provider structured-intent ingress not wired |
+| `CHART` | Renderer-v2 only | Rust/TypeScript validator and desktop static SVG/table component; provider structured-intent ingress not wired |
+| `SAFE_CALCULATOR` | Renderer-v2 only | Rust/schema/TypeScript validator and desktop calculator; bounded local inputs, no host calls or persistence; provider structured-intent ingress not wired |
+| `DIAGRAM` | Future TARGET only; rejected by both profiles | No active schema admission, validator or renderer |
+| `MEDIA` | Future TARGET only; rejected by both profiles | No active schema admission, validator or renderer |
+| `CHECKLIST` | Future TARGET only; rejected by both profiles | No active schema admission, validator or renderer |
+| `DELIVERABLE_GROUP` | Future TARGET only; rejected by both profiles | No active schema admission, validator or renderer |
+| `ARTIFACT_COLLECTION` | Future TARGET only; rejected by both profiles | No active schema admission, validator or renderer |
+| `HOST_PROJECTION` | Separate PresentationItem/Workbench projection, never a RichPresentation block | Render only through its typed owner contract |
+| `MCP_APP` | Separate tool-originated Workbench object, never a RichPresentation block | Feature 023 resource/bridge/rendering path is not implemented; generic activity projection may show unavailable |
 
-The detailed behavior below for CHART, DIAGRAM, MEDIA, deliverable, checklist, citation and
-action families is target contract material unless the table marks the kind as supported.
-Schema declaration alone does not make those features available in the current desktop.
+Any detailed behavior below for DIAGRAM, MEDIA, deliverable, checklist, citation and action
+families is future TARGET material unless explicitly identified as current CODE. Those
+families are not admitted by the current canonical schema. A target description never
+implies schema admission or a usable desktop path.
 
 The pure `domain-presentation` Rust validator, called by SQLite on publish/read, accepts the
 five renderer-v1 display-only kinds and the user-directed renderer-v2 METRIC, CHART and
@@ -235,17 +241,18 @@ Calculator fields are bounded and transient, use the pure reducer, expose a poli
 keyboard reset, and keep fallback text visible. Contract completion of the broader derived-metric cases owned by T20/T24 and a production
 publisher/provider ingress remain prerequisites before renderer-v2 reaches provider answers.
 Schema declaration does not replace owner-side source binding, provenance checks, or runtime
-qualification. A document containing a schema-declared kind that the current validators do
-not support is rejected as a complete RichPresentation and the client renders the complete
-semantic message. The per-block Markdown fallback in T18 applies to semantic text only; it
+qualification. A document with an unknown, out-of-profile or unbound kind is rejected as a
+complete RichPresentation and the client renders the complete semantic message. The
+per-block Markdown fallback in T18 applies to semantic text only; it
 does not yet provide per-block RichPresentation fallback. Introduce such behavior only with
 an explicit contract/version and compatible Rust, TypeScript, schema, stream and acceptance
 updates.
 
-Agents may request a host-bound projection by kind only where the host API permits it;
-the compiler resolves the actual projection from authenticated Core state. Agents cannot
-emit a trusted block payload or set its status. Generated approval controls and arbitrary
-mutating actions are never supported.
+Future host presentation may place a separate typed `PresentationItem` beside the rich
+answer only when its projection owner supplies an authenticated, current source record.
+That is not a RichPresentation block and an Agent's requested kind cannot fabricate its
+payload, status or authority. Generated approval controls and arbitrary mutating actions
+are never supported.
 
 ### Citations
 
@@ -271,14 +278,15 @@ message.) A citation is a source reference, not proof that the associated claim 
 
 ### Tables and charts
 
-Tables and charts use bounded `StructuredDataBinding` values, not unbounded copied data.
-Chart `binding` is required and selects exactly one source: a capability result with its
-Invocation/result binding, a pinned Resource revision, or a semantic-message table slice.
-The compiler resolves the source under Workspace authorization before publication; the
-schema's reference alone is not authority. Chart data points and series count have
-explicit schema limits. Numeric values must be finite JSON numbers; NaN and Infinity are
-rejected. Charts include an accessible summary and textual/table fallback. Unsupported
-result schemas use a bounded safe text or JSON fallback rather than guessing a renderer.
+Current renderer-v2 tables and charts use a bounded binding to an exact committed semantic
+Markdown table slice. Invocation-result and Resource-revision sources are future TARGET;
+the current profile does not admit those references. The validator binds the source under
+the committed message digest; a schema reference alone is never authority. Series count
+and points have explicit limits. Numeric values must be finite JSON numbers; NaN and
+Infinity are rejected. Charts include a source-bound accessible table. Invalid shape,
+binding or geometry returns the complete semantic answer rather than guessing a renderer.
+Capability-result and pinned-Resource chart sources require their owner binders and a later
+canonical schema/profile revision before implementation.
 
 ### Diagrams and media
 

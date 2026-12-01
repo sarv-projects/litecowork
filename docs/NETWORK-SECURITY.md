@@ -11,7 +11,20 @@ container's local firewall configuration alone is not a sufficient egress bounda
 
 All sandbox egress is deny-by-default. A Task or provider requests an explicit
 destination/protocol exception; TrustService authorizes the scope and the external egress
-broker enforces it. The broker applies these rules to every request:
+broker enforces it.
+
+For the V1 GitHub golden Connection (Feature 006), LiteCowork's brokered HTTPS client
+allowlists only `https://api.github.com` for Capability Invocations, only
+`https://github.com/login/device/code` for device-code begin, and only
+`https://github.com/login/oauth/access_token` for device poll/refresh. HTTPS on port 443
+is required; IP literals, embedded credentials, non-allowlisted hosts/paths, and DNS
+answers in loopback/private/link-local/multicast/metadata ranges are refused before
+connect. Redirects are disabled on the HTTP client and must be revalidated against the
+same allowlist. Authorization header values are redacted before any diagnostic path.
+Source: `apps/litecoworkd/src/brokered_http.rs` (CODE; ConnectionService caller and
+packaged qualification remain separate).
+
+The broker applies these rules to every request:
 
 1. Parse and normalize URL scheme, host, port, and user-info; reject unsupported schemes,
    embedded credentials, malformed hosts, and disallowed ports.

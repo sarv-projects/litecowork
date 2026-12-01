@@ -390,3 +390,11 @@ This section records what the active source actually serves; it does not weaken 
 - Native Save As is an exact-version managed-blob local write <=10 MiB with native picker, digest/type/size checks and atomic staged replacement. It creates no Artifact/Resource version, domain event or durable ExportReceipt. It is distinct from the target export-receipt flow.
 - DOCX/XLSX/PPTX/PDF upload creates Resources; Office qualification is a runtime capability probe, not an editor/parser/export engine. ZIP intake does not publish extracted files as Artifacts. Linked external content remains provider-unavailable for content reads/download.
 - `ArtifactLibrary` and `ArtifactWorkbench` consume committed Artifact records; the Library has no Artifact creation entry point. `TaskArtifactOutputs` is read-only and depends on Task execution/publication, which remains unavailable in Feature 005.
+
+
+## Living computational artifacts & evidence challenge amendment - 2026-11-29 (TARGET / PROPOSED; B-48)
+
+Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md) (`DEC-12`); target design only, gated behind Wave W0 closure:
+
+- **Living Computational Artifacts (`ArtifactDependencyEdge`):** Model immutable revision-pinned edges `(dependent_revision, dependency_revision, selector?, kind: SOURCE|TRANSFORM|CALCULATION|CLAIM|PRESENTATION, recomputation: DETERMINISTIC|NATIVE_AGENT|MANUAL, invalidation_policy)` over existing `Artifact` and `Resource` owners. Detect cycles, invalidate only affected sub-nodes on source change, run deterministic recomputations without invoking an LLM, and always produce a new reviewed candidate version rather than silently mutating historical artifacts.
+- **Cross-Agent Evidence Challenge (`EvidenceChallenge`):** Allow an independent agent or verifier to challenge a recorded claim (`target_claim_id`, `reason`, `contradicting_evidence`, `proposed_verification?`), creating a formal verification requirement rather than letting agents debate endlessly without evidence.

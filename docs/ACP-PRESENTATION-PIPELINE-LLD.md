@@ -129,6 +129,64 @@ A Saved View is selected for V1 as a non-executable Library Artifact derived fro
 
 Feature 007 revision 1.1 is IN_REVIEW and its first Artifact create path is not currently served. The draft route/media/schema names remain TARGET until T01/T02 promotion; no source route, event producer, storage type or UI control is implemented. Cross-owner review must confirm that Artifact invariants remain intact. If a material conflict appears, resolve it through the owners and product decision before implementation rather than silently bypassing the selected V1 direction. Remembered answer inputs and Interactive Artifact Runtime app data remain separate records and owners.
 
+## 12. MCP Apps as separate Workbench objects (A-127 TARGET)
+
+MCP Apps are a tool-server-provided UI resource, not a RichPresentation block and not an
+agent-authored universal component tree. A connected MCP tool may declare its UI through
+the versioned MCP Apps metadata and a `ui://` resource. LiteCowork may display that view
+only when the exact server connection, tool invocation and owner authorization are known.
+The semantic tool result remains a normal Conversation Activity/result projection and is
+still readable when the UI is unsupported, disabled, rejected or fails to load.
+
+The app opens as a contextual object in the right Workbench and uses a dedicated
+MCP-AppHost bridge. It does not become a permanent navigation destination, replace the
+native answer renderer, create a second conversation transcript, or execute inside the
+main React tree. The host fetches the bounded UI resource over the authorized MCP
+connection, validates its MIME/type/size/CSP metadata and uses the pinned MCP Apps
+origin/sandbox model. The stable 2026-01-26 specification distinguishes web hosts from
+desktop/native hosts. A web host MUST use a sandbox proxy on a different origin; that
+proxy uses `allow-scripts` and `allow-same-origin`, then loads the untrusted View in a
+restricted inner frame with CSP derived from the resource metadata. Desktop/native hosts
+have a direct-iframe path. LiteCowork uses Tauri WebViews, so implementation must choose
+and prove the exact hosting model per platform rather than applying the web-host proxy
+requirements everywhere or treating “remove `allow-same-origin`” as a complete MCP Apps
+implementation. The untrusted View must never share LiteCowork's privileged host origin.
+If a platform cannot prove the selected protocol-compliant origin, sandbox, nested-frame
+and CSP behavior, the view stays unavailable there.
+The View receives no Tauri IPC, host DOM, cookies, host local storage, local file path,
+Environment mount, credential, bearer token or broad Runtime endpoint.
+
+The bridge accepts only the version-pinned MCP Apps JSON-RPC methods required by the host:
+initialization/lifecycle, bounded tool input/result notifications, authorized `tools/call`,
+authorized `resources/read`, and user-reviewed `ui/message` / `ui/open-link` requests.
+Each message is validated against the exact `event.source`, expected proxy/view origin,
+per-frame random nonce, Workspace, MCP connection, tool invocation, resource digest, frame
+instance and active Runtime incarnation. Browser origin is one check, not the sole identity
+or authorization proof. Unknown methods, oversized frames, stale instance IDs, malformed
+JSON-RPC, foreign invocation references, unapproved domains and late messages are rejected
+and logged only as redacted fixed diagnostics. A View request never creates LiteCowork authority by itself: tool calls pass
+through the existing CapabilityInvocation/Effect/Connection owner and any required
+Needs You decision. `ui/message` fills a visible editable composer draft; the person must
+review and press the ordinary Send control. External links are opened only after validated
+HTTPS policy and user action.
+
+The host caps frame count, bytes, memory/time where the WebView supports it, rejects remote
+script/module imports by default unless the exact resource's reviewed CSP allows them, and tears the frame and bridge down on invocation end,
+Workspace switch/revocation, Runtime incarnation change or user close. Reopen re-fetches or
+revalidates the exact resource and reauthorizes the tool context; no iframe state is
+implicitly persistent across restart. The exact upstream protocol revision and SDK commit
+must be pinned in Feature 008 RESEARCH. MCP Apps do not activate Feature 013/LiteSPM, do not
+make direct-native calls into LiteCowork Effects, and do not alter the canonical
+`rich-presentation.schema.json`. The MCP Apps 2026-01-26 protocol is a design baseline only;
+the exact upstream source commit and any SDK version must be pinned and conformance-tested
+before implementation. Do not interpret `allow-same-origin` as permission to load an MCP
+resource at the LiteCowork host origin.
+
+Implementation depends on an actually connected MCP server/transport, tool authorization
+broker, packaged Tauri/WebView sandbox proof on each supported row, and hostile message,
+CSP, navigation, origin/source-confusion, resource-limit and restart tests. Until those
+exist, the tool's semantic result is shown and the app view is explicitly unavailable.
+
 ## 10. Acceptance fixtures and evidence
 
 Revision 0.4 proposed AC-001..AC-041 cover the accepted B-40 foundation plus the pending whole-scope review: semantic fallback and validated ingress; no execution of observed native tool calls; answer commit before publication; truthful source-bound metrics; rejected unknown operations; one controller across inline/Canvas expansion; explicit, consented remembered inputs; durable-state replay/conflict/forget races; reviewed ordinary Conversation send and new-message lineage; Saved View Artifact lifecycle; keyboard/focus/screen-reader/high-zoom behavior; quota and changed-version namespace. Fixtures run against the Rust authority and TypeScript mirror where applicable. Real-provider evidence records build/SHA, OS/WebView, provider/version/model/auth route, ingress/pin, owner reviewer and denial/recovery captures. These acceptance IDs remain TARGET until T25 cross-owner review, T01 and T02 close; tests and schemas alone remain CODE/TARGET. No QUALIFIED claim is allowed until packaged desktop SYSTEM and owner USER evidence exists.

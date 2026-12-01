@@ -1246,12 +1246,21 @@ Artifact reference becomes visible. Expired temporary chunks are garbage-collect
   settlement (CODE/SERVED). Current OpenCode and Claude Code modules declare no LiteCowork-owned
   slot, so this does not enable a provider sign-in journey. A seeded PENDING retry is not restart
   evidence; actual daemon-process recovery and OS credential-store qualification remain open.
+- migration 37 (`schemas/sqlite-v37.sql`, Feature 006 T01; USER-DELEGATED contract promotion) —
+  rebuilds `connections` with `REVOKED` and `remote_revocation`, adds private `auth_attempts`
+  (opaque SecretRef IDs only) with identity/version/no-delete triggers.
+- migration 38 (`schemas/sqlite-v38.sql`, Feature 006 T07; USER-DELEGATED) — narrows
+  `capability_invocation_dispatch_requires_consumed_approval` so Effect-free connector READ
+  Invocations under CONVERSATION / TASK_PLANNING may advance CREATED → DISPATCHED without
+  ApprovalUse, while ATTEMPT_EXECUTION DISPATCH still requires a bound Effect and the exact
+  consumed ApprovalUse. Live-authority and store admission fences remain; this DDL change
+  alone does not mount a golden-read provider call.
 - each applied migration records a SHA-256 checksum of its exact embedded SQL bytes and
   the schema-object fingerprint at that migration boundary. Reopening verifies every
   recorded migration name/source checksum and compares the active schema version's
   fingerprint with the current non-internal `sqlite_master` objects; historical
   fingerprints are retained because later migrations intentionally add schema objects.
-  The current wired schema version is 36, so the v36 fingerprint is checked against the full
+  The current wired schema version is 38, so the v38 fingerprint is checked against the full
   current schema. Missing migration records, changed
   source checksums, or changed current schema fail closed.
 - a clean install applies migration 1, writes its migration row, and advances

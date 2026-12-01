@@ -67,7 +67,7 @@ new work. The Activity label remains static unless its source projection changes
 | Renderer fallback appears | Renderer resolution returns unsupported/disabled | Static fallback with reason; no failed-renderer shake or success-like transition |
 | Message expands to Task card | `task.created.v1` projection | Height + opacity, 180ms, enter easing |
 | Default AgentBinding changes | `workspace.default_agent_binding.changed.v1` projection | Update selected label with 120ms fade; no automatic agent-switch animation |
-| Desktop shell first hydration | Layout preferences and current capability probes have resolved | Render compact Workbench Start immediately without a cold-open/slide animation; restore a last tool only after object and authority validation |
+| Desktop shell first hydration / right workspace New surface | Layout preferences and Workspace projection have resolved; current openability is read only from its owner | Show the New surface only after explicit open, saved show or an authorized object view makes the pane visible; route selection alone does not reveal it. Render it without an entrance animation: a distinct file/URL field followed by Terminal, Changes, Side chat and Files cards in that order. Keep all four cards visible and responsive at four/two/one columns; enable only Files in this build, and keep unserved cards disabled with concise prerequisites. Never animate a fake Computer frame or control. The owner-confirmed Computer tab may display fresh frames only after separate local-view consent; the persistent Take over/Stop run strip appears from active owner control state and does not steal focus. Reduced motion removes hover/color transitions and uses instantaneous status changes. Restore an object only after exact owner reauthorization. |
 | Planning status appears | `agent.session.started.v1` for TASK_PLANNING | Opacity 120ms; no lane, spinner, or percentage |
 | Workstream lane appears | persisted Step/Attempt projection reaches RUNNING | Height + opacity, 180ms, enter easing |
 | Capability source attaches | activation/invocation reaches STARTING/DISPATCHED | Opacity 120ms; source text uses actual operation |
@@ -117,6 +117,56 @@ RichPresentation publication is a content-format upgrade, not new work. It never
 turn typing, animates each token, or animates system-state blocks as if the Agent caused
 them. Reduced-motion mode displays the same content/state immediately without transforms,
 fades, playback, or status pulse.
+
+## Conversation rendering, activity grouping and attention (A-127 TARGET)
+
+Provider/IPC event ingestion and view painting are separate. The bridge validates and
+reduces every correlated event in order, advances the exact stream cursor and retains the
+complete semantic text before scheduling a React paint. The view may coalesce successive
+delta projections to one animation frame to reduce render churn, but it may not drop,
+reorder, truncate, synthesize or debounce the underlying events. Flush immediately on a
+sequence gap/resync, permission or UserRequest, owner control, failure, final response,
+stop, cancellation or terminal settlement. A background/hidden WebView may defer painting;
+it must resume from the latest validated snapshot/cursor and never invent missing text.
+Measure latency on the qualified rows before setting a numeric render budget. The submitted
+“Upstash Smooth Streaming” label was not verified as a pinned package or primary-source
+recommendation in this review; do not add a runtime dependency from that name alone. The
+product requirement is local paint coalescing after ordered event reduction, with measured
+latency on supported builds. Do not use a typewriter effect, shimmer, artificial character
+delay or percentage progress.
+
+Conversation display offers three device-local presentation modes: **Standard** keeps the
+default readable spacing and normal public activity; **Compact** reduces spacing while
+preserving all semantic answer text and controls; **Activity** exposes expanded public,
+normalized activity beside the same answer. `Ctrl/Cmd+Shift+O` cycles these modes when focus
+is not inside an editable control; the Shortcut registry and Settings list are the source of
+truth. Use this instead of `Thinking` or `Verbose`: neither label may imply access to private
+reasoning. Changing mode is presentation-only and creates no provider request, Conversation
+event, Task state or authorization.
+
+Consecutive public activity records may collapse to a summary such as “Agent reported 4
+activity events” only when each record retains its exact source, status, timestamp/order and
+turn/session correlation. Opening the group reveals the original records in order. Do not
+label a provider report as a LiteCowork-mediated operation or verified work. Permission,
+UserRequest, failure, cancellation and actionable Needs You records remain individually
+visible and keyboard reachable. Diff counters are derived from the real VCS comparison for
+the exact base/result revisions and digest; provider claims or Activity text cannot supply
+`+N/-M` values.
+
+Needs You may group cards visually by kind or source, but each request retains its own exact
+identity, digest, action and authorization check. A grouped heading, select-all affordance or
+batch animation never approves or resolves multiple requests. A taskbar attention badge is
+optional, content-free, opt-in and derived from a fresh native-shell projection of actionable
+items only; stale snapshots clear or mark the badge unknown, and no message text, provider
+name or Workspace identifier is exposed through the OS surface. Implement badges only on
+platforms where a supported native API is verified; lack of that API leaves the in-app
+Needs You surface intact.
+
+When Workbench diff comments are added, their visual anchor is the exact reviewed diff
+revision and digest. If the source changes, clear the highlight immediately and mark the
+comment draft stale until the user re-anchors it. Submitting a review bundle is a user action
+through the owning Task steering or ordinary Conversation path; no animation or shortcut
+implies acceptance, execution or approval.
 
 ### Workspace creation, policy change, and archive
 Workspace creation appears only after `workspace.created.v1` commits. A replication-policy change updates its displayed label after `workspace.replication_policy.changed.v1`; it must not imply that previously replicated data was deleted. Archive enters a persistent read-only presentation only after `workspace.archived.v1` commits. Blocked archive requests show active Tasks/Automations without an archive transition.
@@ -276,3 +326,12 @@ DESKTOP-SHELL-LLD.md makes the existing 80/120/180/280ms motion tokens concrete 
 ## Interactive Artifact Runtime feedback
 
 The host app animates only observed supervisor state: show Starting after the start command is accepted, Running after the exact-version renderer handshake, Stopping after Stop is accepted, and Stopped only after process-tree quiescence. A timer, renderer-authored progress label or success animation never substitutes for an observation. Keep Run/Stop controls stable outside the untrusted renderer; the preview-to-app transition follows an owner action and does not auto-open on Artifact arrival. On reduced motion, switch states immediately while preserving focus, text status and screen-reader announcements. See [Interactive Artifact Runtime](INTERACTIVE-ARTIFACT-RUNTIME.md).
+
+## Workbench New launcher and Desktop setup (A-153)
+
+The New tab renders the file/URL search and four current core actions (Terminal, Changes, Side chat, Files) immediately. Desktop remains out of that generic launch row. In the separate `+` catalog, opening Desktop reveals a static idle setup tab with **Choose screen** disabled while its native provider and consent route are unserved. Do not animate the idle setup entrance, stagger cards, pulse a fake capture state or imply that an unavailable action is starting. Files may use the existing short hover/focus color and border feedback; disabled cards and Choose screen remain visibly unavailable and cannot be activated. A real Desktop frame requires an owner-confirmed LIVE Computer session and separate local-view consent; opening the idle setup tab invokes no system picker and starts no capture. Reflow from four to two to one columns at the documented container widths; reduced-motion preference removes nonessential transitions. Opening the pane, chooser or idle setup is a user navigation action, not provider progress.
+
+
+### A-154 responsive reflow
+
+The New action cards reflow by container width: four columns above 639 CSS px, two from 320–639 px, and one at 319 px or below. The 350 px drawer's 309 px card area therefore uses a readable single column. Reflow is immediate and does not animate the grid or move focus. Existing 120 ms hover feedback remains, and `prefers-reduced-motion: reduce` removes that nonessential transition. The Desktop setup remains one status card.

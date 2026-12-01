@@ -64,7 +64,7 @@ Owner deferrals recorded 2026-11-10 (register A-62): all LiteSPM parts (Feature 
 
 The revision 1.0 Computer-use deferral (B-32), Windows Environment provider for safe Task execution (B-35), and DOCX/XLSX/Office format engine (beyond Markdown, B-21) remain recorded boundaries. Feature 008 revision 1.1 reopens the selected-laptop Computer scope for owner review; until that review, provider promotion and exact OS qualification finish, the current Computer surface stays unavailable and the release promise remains unresolved.
 
-## Part IV: the 12 qualification journeys
+## Part IV: the original 12 qualification journeys and later adopted additions
 
 Each capability is proven by a user journey, not by a route registration or a UI tile. The golden journeys are owned by [ACCEPTANCE-AND-E2E-PLAN.md](ACCEPTANCE-AND-E2E-PLAN.md); full cross-layer tracing is required per [AGENTS.md](../AGENTS.md) section 4 (user outcome, screen and control, typed UI command, authenticated route, authorization, service owner, transaction, event/receipt, projection, recovery, acceptance evidence).
 
@@ -83,4 +83,4 @@ Each capability is proven by a user journey, not by a route registration or a UI
 | 11 | Render a rich answer with an honest fallback | [016](../specs/016-rich-presentation-intelligent-ui/README.md) | E2E-11 |
 | 12 | Back up and restore a Workspace | [017](../specs/017-data-portability-backup-restore/README.md) | E2E-12 |
 
-The relay (E2E-02 extension), history (E2E-14), Task steer and delegate (E2E-15), usage and support bundle (E2E-16), quiet learning (E2E-17) and the V1 go/no-go (019-T23, all rows) journeys extend this set; the proposed E2E-14..E2E-17 ids are tracked in [ACCEPTANCE-AND-E2E-PLAN.md](ACCEPTANCE-AND-E2E-PLAN.md).
+The relay (E2E-02 extension), history (E2E-14), Task steer and delegate (E2E-15), usage and support bundle (E2E-16), quiet learning (E2E-17) and the V1 go/no-go (019-T23, all rows) journeys extend this set; the adopted E2E-14..E2E-17 IDs are tracked in [ACCEPTANCE-AND-E2E-PLAN.md](ACCEPTANCE-AND-E2E-PLAN.md).

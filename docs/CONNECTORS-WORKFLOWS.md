@@ -207,6 +207,13 @@ Connection {
     | REVOKED
     | DISCONNECTED
 
+  // Local disconnect/revoke always fences credentials. GitHub remote authorization
+  // revoke is a separate owner action; never claim remote revoke when unconfirmed.
+  remote_revocation:
+    CONFIRMED
+    | OWNER_ACTION_REQUIRED
+    | NOT_ATTEMPTED
+
   last_health_at?: Timestamp
   last_health_reason?: string
   created_at: Timestamp

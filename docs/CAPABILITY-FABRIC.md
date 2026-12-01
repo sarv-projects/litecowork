@@ -125,6 +125,19 @@ are pinned and qualified. This document defines LiteCowork's normalized per-Runt
 provider-host view and scoped Activation-use accounting; it does not redefine LiteSPM's
 wire protocol.
 
+### Generic MCP server Connections and MCP Apps
+
+Feature 023 is the USER-DELEGATED TARGET / IN_REVIEW owner package for generic user-selected
+MCP server Connections, bounded MCP Core transports, capability discovery, and the MCP Apps
+AppBridge data plane. It reuses Feature 006's single Connection/SecretStore lifecycle and this
+document's CapabilityGrant/Activation/Invocation boundaries; it does not add a second package
+manager or install path. Feature 008-T29 owns the visible contextual Workbench App object.
+MCP Apps are separate from Feature 016's canonical RichPresentation schema, and ACP
+compatibility does not imply MCP forwarding or mediation. Current frame/message routes are
+partial CODE/SERVED plumbing only: no real Connection-bound discovery/invocation/App journey
+is integrated. See [Feature 023](../specs/023-mcp-server-connections-capability-host/README.md)
+and the current/target boundary in [CAPABILITY-INVOCATIONS](CAPABILITY-INVOCATIONS.md).
+
 ## Capability records
 
 ```text
@@ -454,3 +467,14 @@ Native agent / commands and @ references are not the same as LiteSPM host comman
 ## External desktop plugin lifecycle comparison - 2026-10-31
 
 The [Desktop Reference Implementation Audit](DESKTOP-REFERENCE-IMPLEMENTATION-AUDIT.md) reviews DeepSeek Harness's profile-owned plugin management and ZCode's Main-owned guest sandbox. These are comparisons only: LiteSPM remains the single package ecosystem and provider-process lifecycle owner, while this contract owns LiteCowork capability identity, scoped Grants, Activations, Invocation and Effect mediation. DSH's same-Node-process Host/plugin execution is not a sufficient isolation model for untrusted community packages. Do not add a parallel registry, installer, plugin database or process manager to LiteCowork.
+
+
+## 5-output Agent Capability Compiler & canonical result amendment - 2026-11-29 (TARGET / PROPOSED; B-47)
+
+Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md) (`DEC-03`, `DEC-04`, `DEC-07`, `CA-003`/`004`/`006`/`010`/`011`/`012`/`015`/`016`); target design only, gated behind Wave W0 closure:
+
+- **5 Independent Compiler Outputs:** Generates independently revisioned & qualified **Tool**, **Guidance**, **Policy**, **Result**, and **Lifecycle** projections per `(agent_build, policy, objective)`. Progressive tool compression is **never** an unconditional default (`CA-003`); full exposure, task-scoped exposure, progressive discovery, and native tool-search are distinct qualified strategies. Generic dispatch (`invoke_capability`) is prohibited wherever it obscures native permission matching or recovery semantics (`CA-004`).
+- **Pinned `CapabilityProjection` (`CA-010`):** Captures `(projection_id, session_id, revision, bindings[exposed_name, capability_ref, schema_digest, implementation_digest], policy_revision)`. Upgrades never silently alter an in-flight turn; withdrawn tools refuse unstarted invocations.
+- **Scoped `GuidanceBinding` (`CA-012`):** Active skill projections derive strictly from currently authorized/available capabilities so agents never receive instructions for unauthorized or missing tools.
+- **Canonical Identity, Delivery & Media Separation (`CA-006`, `CA-011`, `CA-015`, `CA-016`):** Persist `InvocationAttribution` independently of truncated/redacted display args; separate canonical typed results from bounded agent summaries, UI charts, and verifier inputs; track `DynamicToolSettlement` (`delivery_status` separate from `effect_disposition`) so transport errors never erase confirmed external effects; validate `MediaResult` against native support, size caps, and `disclosure_policy_ref` without auto-uploading private media.
+- **Typed `CapabilityFailure`:** Every failure reports `(code, disposition: NO_EFFECT|EFFECT_CONFIRMED|EFFECT_UNKNOWN, recovery: REPLAN|REFRESH|REQUEST_APPROVAL|DISCOVER_ALTERNATIVE|RECONCILE|STOP)`.

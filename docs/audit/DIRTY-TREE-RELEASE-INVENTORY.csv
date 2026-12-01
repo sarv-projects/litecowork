@@ -1,0 +1,150 @@
+git_status,path,group,added,deleted,working_text_lines,check_before_release
+??,docs/audit/DOCUMENTATION-REAUDIT-2026-11-29.md,Audit evidence,,,44,Separate historical reports from generated outputs; regenerate outputs from settled inputs.
+??,docs/audit/REPOSITORY-LINE-REVIEW-2026-11-29.md,Audit evidence,,,56,Separate historical reports from generated outputs; regenerate outputs from settled inputs.
+M,docs/audit/V1-MARKDOWN-AUDIT.md,Audit evidence,80,70,407,Separate historical reports from generated outputs; regenerate outputs from settled inputs.
+M,docs/audit/V1-MARKDOWN-INVENTORY.csv,Audit evidence,77,67,380,Separate historical reports from generated outputs; regenerate outputs from settled inputs.
+M,docs/audit/v1-cross-contract-guard.json,Audit evidence,3,3,7,Separate historical reports from generated outputs; regenerate outputs from settled inputs.
+M,docs/audit/v1-design-depth-audit.md,Audit evidence,157,144,456,Separate historical reports from generated outputs; regenerate outputs from settled inputs.
+M,docs/schemas/operator-api.openapi.yaml,Canonical schemas,64,14,10575,Review semantic diff against owner decisions and regenerate clients/inventory where required.
+M,docs/schemas/rich-presentation.schema.json,Canonical schemas,55,313,982,Review semantic diff against owner decisions and regenerate clients/inventory where required.
+??,apps/litecoworkd/src/agents/acp/v1-pin.json,Conversation / ACP,,,46,Separate OpenCode stop/recovery from fixture-only ACP negotiation and bounds.
+M,apps/litecoworkd/src/agents/acp_client.rs,Conversation / ACP,45,16,830,Separate OpenCode stop/recovery from fixture-only ACP negotiation and bounds.
+M,apps/litecoworkd/src/agents/adapter.rs,Conversation / ACP,133,37,1608,Separate OpenCode stop/recovery from fixture-only ACP negotiation and bounds.
+M,docs/ACCEPTANCE-AND-E2E-PLAN.md,Cross-feature documentation,1,1,154,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/ACP-PRESENTATION-PIPELINE-LLD.md,Cross-feature documentation,58,0,192,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/AGENT-FABRIC.md,Cross-feature documentation,38,0,535,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/CAPABILITY-FABRIC.md,Cross-feature documentation,13,0,469,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/CAPABILITY-INVOCATIONS.md,Cross-feature documentation,29,20,489,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/COMPETITIVE-RESEARCH.md,Cross-feature documentation,13,1,1003,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/COMPUTER-OBSERVATION-AND-CONTROL-LLD.md,Cross-feature documentation,8,0,147,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/CONTRADICTION-AND-ALIGNMENT-REGISTER.md,Cross-feature documentation,352,233,352,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/COWORKERS-TARGET.md,Cross-feature documentation,1,1,458,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/DESKTOP-SHELL-LLD.md,Cross-feature documentation,306,280,306,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/ENVIRONMENTS.md,Cross-feature documentation,89,0,665,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/FLOWS.md,Cross-feature documentation,73,0,4587,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/IMPLEMENTATION-MASTER-PLAN.md,Cross-feature documentation,380,289,380,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/IMPLEMENTATION-STATUS.md,Cross-feature documentation,157,7,862,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/MOTION.md,Cross-feature documentation,337,278,337,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/PRESENTATION-RUNTIME.md,Cross-feature documentation,8,0,628,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/PRODUCT.md,Cross-feature documentation,2,0,295,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/RICH-RESPONSE.md,Cross-feature documentation,62,54,385,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/SCHEMAS.md,Cross-feature documentation,2,2,1712,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/V1-DESIGN-INDEX.md,Cross-feature documentation,2,2,83,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/V1-FEATURE-SDD-REGISTER.md,Cross-feature documentation,7,6,86,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/V1-PRODUCT-FEATURE-COVERAGE.md,Cross-feature documentation,2,2,86,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/V1-PRODUCT-RELEASE-CONTRACT.md,Cross-feature documentation,10,3,113,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+??,docs/V1-RELEASE-BACKLOG.md,Cross-feature documentation,,,42,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/V1-UI-ACTION-STATE-LEDGER.md,Cross-feature documentation,160,102,162,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/V1-UI-SCREEN-CONTRACT.md,Cross-feature documentation,445,413,445,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,docs/WORKSPACE-EXPERIENCE-REVISION-2026-11.md,Cross-feature documentation,160,3,365,"Reconcile global, owner, and UI crosswalks after code and contract disposition."
+M,apps/litecowork-ui/src/App.tsx,Desktop shell and owner views,353,166,3846,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/artifacts/ArtifactLibrary.tsx,Desktop shell and owner views,35,7,92,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/conversations/ConversationsPage.tsx,Desktop shell and owner views,17,7,2150,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/goals/GoalsPage.tsx,Desktop shell and owner views,13,3,490,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/goals/desktop-goal-api.ts,Desktop shell and owner views,4,1,83,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/goals/goal-api.ts,Desktop shell and owner views,4,3,259,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/library/LibraryPage.tsx,Desktop shell and owner views,3,3,790,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/needs-you/NeedsYouDeliveryPanel.tsx,Desktop shell and owner views,,,20,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/needs-you/NeedsYouWorkspace.tsx,Desktop shell and owner views,,,87,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/needs-you/needs-you-workspace.css,Desktop shell and owner views,,,79,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/notifications/NotificationsPage.tsx,Desktop shell and owner views,3,3,422,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/recents/RecentsPage.tsx,Desktop shell and owner views,,,188,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/recents/recents-model.ts,Desktop shell and owner views,,,177,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/recents/recents.css,Desktop shell and owner views,,,260,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/recents/use-recents.ts,Desktop shell and owner views,,,180,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/settings/SettingsView.tsx,Desktop shell and owner views,30,15,882,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/settings/local-preferences.ts,Desktop shell and owner views,14,1,107,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/settings/settings-view.css,Desktop shell and owner views,7,0,395,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/shell/NavigationDirectory.tsx,Desktop shell and owner views,,,123,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/shell/navigation-registry.ts,Desktop shell and owner views,,,66,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+??,apps/litecowork-ui/src/shell/navigation.css,Desktop shell and owner views,,,64,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/shell/shortcut-registry.ts,Desktop shell and owner views,8,1,43,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/src/styles.css,Desktop shell and owner views,1,1,1346,"Check Workspace fencing, navigation and projection mapping in rendered and native app."
+M,apps/litecowork-ui/scripts/check-rendered-ui.mjs,Desktop verification,936,25,3198,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/browser/harness.tsx,Desktop verification,337,5,2283,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/daemon-sidecar-build.test.mjs,Desktop verification,11,3,214,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+??,apps/litecowork-ui/tests/goal-api-recents-limit.test.mjs,Desktop verification,,,20,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/keyboard-focus-baseline.test.mjs,Desktop verification,31,0,91,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/local-preferences.test.mjs,Desktop verification,15,2,109,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+??,apps/litecowork-ui/tests/navigation-registry.test.mjs,Desktop verification,,,63,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/needs-you-page-interaction.test.mjs,Desktop verification,12,3,425,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+??,apps/litecowork-ui/tests/needs-you-workspace.test.mjs,Desktop verification,,,51,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+??,apps/litecowork-ui/tests/recents-model.test.mjs,Desktop verification,,,147,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/responsive-layout.test.ts,Desktop verification,0,1,36,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/rich-presentation-corpus.test.ts,Desktop verification,5,7,255,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/settings-merge.test.mjs,Desktop verification,9,4,52,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/shell-reachability.test.mjs,Desktop verification,24,23,126,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+??,apps/litecowork-ui/tests/workbench-layout.test.mjs,Desktop verification,,,68,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+??,apps/litecowork-ui/tests/workbench-object-registry.test.mjs,Desktop verification,,,209,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+??,apps/litecowork-ui/tests/workbench-object-tabs.test.mjs,Desktop verification,,,149,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,apps/litecowork-ui/tests/workbench-truthfulness.test.mjs,Desktop verification,15,24,201,Reproduce on pinned tools; match fixtures to native bridge and preserve behavioral assertions.
+M,specs/001-conversation-session-supervisor/DATA-MODEL.md,Feature 001,3,0,104,Review owning task scope and cross-layer trace against current release plan.
+M,specs/001-conversation-session-supervisor/SPEC.md,Feature 001,112,0,546,Review owning task scope and cross-layer trace against current release plan.
+M,specs/001-conversation-session-supervisor/TASKS.md,Feature 001,79,0,806,Review owning task scope and cross-layer trace against current release plan.
+M,specs/001-conversation-session-supervisor/contracts/api-events.md,Feature 001,30,0,143,Review owning task scope and cross-layer trace against current release plan.
+M,specs/001-conversation-session-supervisor/contracts/ui-behavior.md,Feature 001,7,1,143,Review owning task scope and cross-layer trace against current release plan.
+M,specs/002-native-agent-install-auth-binding/README.md,Feature 002,3,3,40,Review owning task scope and cross-layer trace against current release plan.
+M,specs/002-native-agent-install-auth-binding/RESEARCH.md,Feature 002,25,4,152,Review owning task scope and cross-layer trace against current release plan.
+M,specs/002-native-agent-install-auth-binding/SPEC.md,Feature 002,3,1,491,Review owning task scope and cross-layer trace against current release plan.
+M,specs/002-native-agent-install-auth-binding/TASKS.md,Feature 002,30,10,432,Review owning task scope and cross-layer trace against current release plan.
+M,specs/005-safe-task-path/DATA-MODEL.md,Feature 005,4,0,67,Review owning task scope and cross-layer trace against current release plan.
+M,specs/005-safe-task-path/PLAN.md,Feature 005,11,7,53,Review owning task scope and cross-layer trace against current release plan.
+M,specs/005-safe-task-path/README.md,Feature 005,2,2,30,Review owning task scope and cross-layer trace against current release plan.
+M,specs/005-safe-task-path/RESEARCH.md,Feature 005,26,0,270,Review owning task scope and cross-layer trace against current release plan.
+M,specs/005-safe-task-path/SPEC.md,Feature 005,20,0,644,Review owning task scope and cross-layer trace against current release plan.
+M,specs/005-safe-task-path/TASKS.md,Feature 005,41,19,523,Review owning task scope and cross-layer trace against current release plan.
+M,specs/005-safe-task-path/contracts/ui-behavior.md,Feature 005,4,0,72,Review owning task scope and cross-layer trace against current release plan.
+M,specs/008-workbench-browser-terminal-computer/DATA-MODEL.md,Feature 008,104,66,104,Review owning task scope and cross-layer trace against current release plan.
+M,specs/008-workbench-browser-terminal-computer/PLAN.md,Feature 008,85,66,85,Review owning task scope and cross-layer trace against current release plan.
+M,specs/008-workbench-browser-terminal-computer/README.md,Feature 008,49,40,49,Review owning task scope and cross-layer trace against current release plan.
+M,specs/008-workbench-browser-terminal-computer/RESEARCH.md,Feature 008,20,0,191,Review owning task scope and cross-layer trace against current release plan.
+M,specs/008-workbench-browser-terminal-computer/SPEC.md,Feature 008,439,388,439,Review owning task scope and cross-layer trace against current release plan.
+M,specs/008-workbench-browser-terminal-computer/TASKS.md,Feature 008,747,555,747,Review owning task scope and cross-layer trace against current release plan.
+M,specs/008-workbench-browser-terminal-computer/WIRING.yaml,Feature 008,293,269,293,Review owning task scope and cross-layer trace against current release plan.
+M,specs/008-workbench-browser-terminal-computer/contracts/ui-behavior.md,Feature 008,219,129,219,Review owning task scope and cross-layer trace against current release plan.
+M,specs/011-desktop-shell-ipc-settings-runtime/DATA-MODEL.md,Feature 011,17,1,61,Review owning task scope and cross-layer trace against current release plan.
+M,specs/011-desktop-shell-ipc-settings-runtime/PLAN.md,Feature 011,11,2,82,Review owning task scope and cross-layer trace against current release plan.
+M,specs/011-desktop-shell-ipc-settings-runtime/README.md,Feature 011,2,2,40,Review owning task scope and cross-layer trace against current release plan.
+M,specs/011-desktop-shell-ipc-settings-runtime/RESEARCH.md,Feature 011,25,0,112,Review owning task scope and cross-layer trace against current release plan.
+M,specs/011-desktop-shell-ipc-settings-runtime/SPEC.md,Feature 011,54,1,426,Review owning task scope and cross-layer trace against current release plan.
+M,specs/011-desktop-shell-ipc-settings-runtime/TASKS.md,Feature 011,122,9,636,Review owning task scope and cross-layer trace against current release plan.
+M,specs/011-desktop-shell-ipc-settings-runtime/WIRING.yaml,Feature 011,77,2,228,Review owning task scope and cross-layer trace against current release plan.
+M,specs/011-desktop-shell-ipc-settings-runtime/contracts/ui-behavior.md,Feature 011,47,4,135,Review owning task scope and cross-layer trace against current release plan.
+M,specs/015-task-control-delegation/DATA-MODEL.md,Feature 015,4,3,71,Review owning task scope and cross-layer trace against current release plan.
+M,specs/015-task-control-delegation/SPEC.md,Feature 015,25,7,383,Review owning task scope and cross-layer trace against current release plan.
+M,specs/015-task-control-delegation/TASKS.md,Feature 015,24,4,454,Review owning task scope and cross-layer trace against current release plan.
+M,specs/015-task-control-delegation/contracts/api-events.md,Feature 015,2,2,46,Review owning task scope and cross-layer trace against current release plan.
+M,specs/015-task-control-delegation/contracts/errors-recovery.md,Feature 015,5,0,60,Review owning task scope and cross-layer trace against current release plan.
+M,specs/016-rich-presentation-intelligent-ui/README.md,Feature 016,1,1,39,Review owning task scope and cross-layer trace against current release plan.
+M,specs/016-rich-presentation-intelligent-ui/RESEARCH.md,Feature 016,2,2,193,Review owning task scope and cross-layer trace against current release plan.
+M,specs/016-rich-presentation-intelligent-ui/SPEC.md,Feature 016,3,1,520,Review owning task scope and cross-layer trace against current release plan.
+M,specs/016-rich-presentation-intelligent-ui/TASKS.md,Feature 016,6,5,472,Review owning task scope and cross-layer trace against current release plan.
+M,specs/019-release-engineering-qualification/TASKS.md,Feature 019,11,6,639,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/DATA-MODEL.md,Feature 023,,,38,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/PLAN.md,Feature 023,,,30,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/README.md,Feature 023,,,30,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/RESEARCH.md,Feature 023,,,41,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/SPEC.md,Feature 023,,,188,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/TASKS.md,Feature 023,,,129,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/WIRING.yaml,Feature 023,,,124,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/contracts/README.md,Feature 023,,,22,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/contracts/api-events.md,Feature 023,,,38,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/contracts/errors-recovery.md,Feature 023,,,26,Review owning task scope and cross-layer trace against current release plan.
+??,specs/023-mcp-server-connections-capability-host/contracts/ui-behavior.md,Feature 023,,,45,Review owning task scope and cross-layer trace against current release plan.
+M,specs/README.md,Feature index,2,1,65,Review owning task scope and cross-layer trace against current release plan.
+M,apps/litecowork-ui/src-tauri/src/conversation_bridge.rs,Native bridge,30,1,1904,"Verify native pagination limit, cursor wire shape and compatibility."
+M,apps/litecowork-ui/src-tauri/src/goal_bridge.rs,Native bridge,30,1,164,"Verify native pagination limit, cursor wire shape and compatibility."
+M,CONTRIBUTING.md,Root handoff / contributor docs,2,2,86,"Confirm current evidence, ownership and handoff wording."
+M,CURRENT-RUN.md,Root handoff / contributor docs,304,4,2071,"Confirm current evidence, ownership and handoff wording."
+M,README.md,Root handoff / contributor docs,2,2,93,"Confirm current evidence, ownership and handoff wording."
+M,apps/litecoworkd/src/runtime.rs,Runtime and Windows security,5,3,2659,Check durable startup failure and native DACL behavior with exact host evidence.
+M,crates/windows-local-security/src/lib.rs,Runtime and Windows security,47,8,3676,Check durable startup failure and native DACL behavior with exact host evidence.
+M,.specify/scripts/validate_feature_package.py,Validation tooling,88,12,371,Review manifest/dependency semantics and run focused validators before regeneration.
+M,scripts/audit_v1_design_depth.py,Validation tooling,27,3,222,Review manifest/dependency semantics and run focused validators before regeneration.
+??,tests/test_design_depth_package_manifest.py,Validation tooling,,,46,Review manifest/dependency semantics and run focused validators before regeneration.
+??,tests/test_feature_package_validator.py,Validation tooling,,,76,Review manifest/dependency semantics and run focused validators before regeneration.
+??,tests/test_rich_presentation_schema.py,Validation tooling,,,124,Review manifest/dependency semantics and run focused validators before regeneration.
+M,apps/litecowork-ui/src/workbench/WorkbenchPanel.tsx,Workbench,579,255,966,"Review layout, resource error/retry and focus, then exercise rendered and packaged paths."
+??,apps/litecowork-ui/src/workbench/workbench-layout.ts,Workbench,,,114,"Review layout, resource error/retry and focus, then exercise rendered and packaged paths."
+??,apps/litecowork-ui/src/workbench/workbench-object-registry.ts,Workbench,,,222,"Review layout, resource error/retry and focus, then exercise rendered and packaged paths."
+M,apps/litecowork-ui/src/workbench/workbench-panel.css,Workbench,656,133,1345,"Review layout, resource error/retry and focus, then exercise rendered and packaged paths."
