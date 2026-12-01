@@ -1569,6 +1569,7 @@ mod route_tests {
             store.clone(),
             RUNTIME.to_owned(),
         ));
+        let connection_service = crate::operator::connection_service_for_store(&store);
         let state = super::super::ApiState {
             store,
             principal_id: OWNER.to_owned(),
@@ -1580,6 +1581,10 @@ mod route_tests {
             runtime_inventory_revision: Arc::new(std::sync::atomic::AtomicU64::new(1)),
             stream_shutdown,
             supervisor,
+            connection_service,
+            isolation_store: None,
+            preparation_journal: None,
+            plan_proposal_store: None,
         };
         RouteFixture {
             _directory: directory,
@@ -1599,6 +1604,10 @@ mod route_tests {
             runtime_inventory_revision: state.runtime_inventory_revision.clone(),
             stream_shutdown: state.stream_shutdown.clone(),
             supervisor: state.supervisor.clone(),
+            connection_service: state.connection_service.clone(),
+            isolation_store: state.isolation_store.clone(),
+            preparation_journal: state.preparation_journal.clone(),
+            plan_proposal_store: state.plan_proposal_store.clone(),
         }
     }
 

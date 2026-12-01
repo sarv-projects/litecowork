@@ -2992,6 +2992,10 @@ mod automation_route_tests {
         let (_, stream_shutdown) = tokio::sync::watch::channel(false);
         super::build_operator_router(super::ApiState {
             supervisor: crate::operator::test_supervisor(&store, RUNTIME),
+        connection_service: crate::operator::connection_service_for_store(&store),
+        isolation_store: None,
+        preparation_journal: None,
+        plan_proposal_store: None,
             store,
             principal_id: OWNER.to_owned(),
             runtime_id: RUNTIME.to_owned(),

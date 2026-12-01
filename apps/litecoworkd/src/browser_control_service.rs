@@ -371,7 +371,8 @@ pub fn request_takeover(
     Ok(BrowserControlLease {
         owner: BrowserControlOwner::User,
         owner_principal_id: Some(principal.principal_id.clone()),
-        owner_agent_session_id: None,
+        // Preserve the prior agent session so return_to_agent can restore it.
+        owner_agent_session_id: lease.owner_agent_session_id.clone(),
         control_epoch,
         session_revision,
         in_flight_inputs: 0,
@@ -602,7 +603,7 @@ mod tests {
         assert_eq!(taken.owner, BrowserControlOwner::User);
         assert_eq!(taken.control_epoch, 5);
         assert_eq!(taken.owner_principal_id.as_deref(), Some("principal-1"));
-        assert_eq!(taken.owner_agent_session_id, None);
+        assert_eq!(taken.owner_agent_session_id, Some("agent-session-1".to_owned()));
     }
 
     #[test]

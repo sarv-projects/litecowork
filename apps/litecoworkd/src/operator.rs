@@ -110,6 +110,8 @@ mod artifact_operator;
 mod automation_operator;
 #[path = "capability_invocations_operator.rs"]
 mod capability_invocations_operator;
+#[path = "connection_operator.rs"]
+mod connection_operator;
 #[path = "conversation_operator.rs"]
 mod conversation_operator;
 #[path = "coworker_operator.rs"]
@@ -158,6 +160,8 @@ mod runtime_offers_operator;
 mod skill_operator;
 #[path = "suggestions_operator.rs"]
 mod suggestions_operator;
+#[path = "task_attempt_operator.rs"]
+mod task_attempt_operator;
 #[path = "task_lead_handoff_operator.rs"]
 mod task_lead_handoff_operator;
 #[path = "trust_operator.rs"]
@@ -190,6 +194,36 @@ struct ApiState {
     /// request would hold an empty registry, so a Stop would signal no attempt while
     /// the dispatched turn kept running under a different instance.
     supervisor: Arc<crate::agents::AgentSessionSupervisor>,
+    /// Shared ConnectionService so device codes survive begin→poll. Constructed once
+    /// per Operator; missing App client ID keeps begin fail-closed.
+    connection_service: Arc<crate::connection_service::ConnectionService>,
+    /// Runtime-local IsolationAttestation store for Attempt admission (Feature 005).
+    /// Opened at Operator start; tests may leave this `None` so admit stays fail-closed.
+    isolation_store: Option<Arc<crate::environment_isolation::RuntimeLocalIsolationStore>>,
+    /// Runtime-private preparation journal for held-scope → attestation before admit.
+    preparation_journal:
+        Option<Arc<crate::environment_isolation::RuntimeLocalPreparationJournal>>,
+    /// Runtime-local pending plan proposals staged for owner Accept (pre-PlanRevision).
+    plan_proposal_store: Option<Arc<crate::plan_proposal_store::RuntimeLocalPlanProposalStore>>,
+}
+
+pub(crate) fn connection_service_for_store(
+    store: &SqliteWorkspaceStore,
+) -> Arc<crate::connection_service::ConnectionService> {
+    let client_id = std::env::var("LITECOWORK_GITHUB_APP_CLIENT_ID")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    Arc::new(
+        crate::connection_service::ConnectionService::new_with_store(
+            client_id,
+            storage_sqlite::SqliteConnectionStore::new(store.clone()),
+        )
+        .unwrap_or_else(|_| {
+            crate::connection_service::ConnectionService::new(None)
+                .expect("ConnectionService constructs without App client ID")
+        }),
+    )
 }
 
 /// Test-only supervisor handle for route fixtures. Production builds exactly one
@@ -1267,6 +1301,30 @@ impl OperatorServer {
                 store.clone(),
                 runtime_id.clone(),
             ));
+            let connection_service = connection_service_for_store(&store);
+            let isolation_store =
+                crate::environment_isolation::RuntimeLocalIsolationStore::open(
+                    data_directory,
+                    &runtime_id,
+                    &runtime_incarnation_id,
+                )
+                .ok()
+                .map(Arc::new);
+            let preparation_journal =
+                crate::environment_isolation::RuntimeLocalPreparationJournal::open(
+                    data_directory,
+                    &runtime_id,
+                )
+                .ok()
+                .map(Arc::new);
+            let plan_proposal_store =
+                crate::plan_proposal_store::RuntimeLocalPlanProposalStore::open(
+                    data_directory.join("plan-proposals"),
+                    &runtime_id,
+                    &runtime_incarnation_id,
+                )
+                .ok()
+                .map(Arc::new);
             let state = ApiState {
                 store,
                 principal_id,
@@ -1278,6 +1336,10 @@ impl OperatorServer {
                 runtime_inventory_revision: Arc::new(AtomicU64::new(1)),
                 stream_shutdown,
                 supervisor,
+                connection_service,
+                isolation_store,
+                preparation_journal,
+                plan_proposal_store,
             };
             let sweeper_state = state.clone();
             let trigger_host_context = automation_operator::trigger_host_context(&state);
@@ -1596,11 +1658,13 @@ fn build_operator_router(state: ApiState) -> Router {
         .merge(automation_operator::router())
         .merge(coworker_operator::routes())
         .merge(conversation_operator::routes())
+        .merge(connection_operator::routes())
         .merge(delegation_profiles_operator::routes())
         .merge(goal_operator::routes())
         .merge(skill_operator::routes())
         .merge(discover_operator::routes())
         .merge(notification_operator::routes())
+        .merge(task_attempt_operator::routes())
         .merge(task_lead_handoff_operator::routes())
         .merge(suggestions_operator::routes())
         .merge(presentation_operator::routes())
@@ -1657,7 +1721,11 @@ fn build_operator_router(state: ApiState) -> Router {
         )
         .route(
             "/v1/tasks/{task_id}/plan-revisions",
-            get(list_task_plan_revisions),
+            get(list_task_plan_revisions).post(task_attempt_operator::submit_task_plan),
+        )
+        .route(
+            "/v1/tasks/{task_id}/proposed-plan",
+            get(get_task_proposed_plan),
         )
         .route("/v1/tasks/{task_id}/steps", get(list_task_steps))
         .route(
@@ -4697,9 +4765,11 @@ async fn get_task_planning_readiness(
     let principal_id = state.principal_id;
     let runtime_id = state.runtime_id;
     let runtime_incarnation_id = state.local_incarnation_id;
+    let isolation_store = state.isolation_store.clone();
     tokio::task::spawn_blocking(move || {
         task_planning_readiness_projection(
             store,
+            isolation_store,
             principal_id,
             runtime_id,
             runtime_incarnation_id,
@@ -4748,6 +4818,9 @@ fn parse_task_planning_readiness_request(
 #[allow(clippy::too_many_arguments)]
 fn task_planning_readiness_projection(
     store: SqliteWorkspaceStore,
+    isolation_store: Option<
+        std::sync::Arc<crate::environment_isolation::RuntimeLocalIsolationStore>,
+    >,
     principal_id: String,
     runtime_id: String,
     runtime_incarnation_id: String,
@@ -4799,6 +4872,16 @@ fn task_planning_readiness_projection(
         blockers.push(PlanningDispatchBlocker::TaskStateNotEligible);
     }
     if blockers.is_empty() {
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let isolation_attestation = isolation_store.as_ref().and_then(|store| {
+            store
+                .find_current_for_task(&workspace_id, &task_id, now_ms)
+                .ok()
+                .flatten()
+        });
         let request = PreparePlanningAssignment {
             owner_principal_id: principal_id,
             workspace_id: workspace_id.clone(),
@@ -4808,7 +4891,12 @@ fn task_planning_readiness_projection(
             runtime_incarnation_id,
             now: observed_at.clone(),
         };
-        match prepare_local_task_planning(store, request) {
+        match prepare_local_task_planning(
+            store,
+            request,
+            isolation_attestation.as_ref(),
+            now_ms,
+        ) {
             Ok(preflight) => blockers.extend(preflight.view().dispatch_blockers.iter().copied()),
             Err(StoreError::Conflict { .. }) => {
                 return Err(operator_error(
@@ -5009,6 +5097,77 @@ async fn revise_task_spec(
             .insert(header::HeaderName::from_static("x-correlation-id"), value);
     }
     Ok(response)
+}
+
+#[derive(Serialize)]
+struct ProposedPlanStepView {
+    title: String,
+    objective: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logical_key: Option<String>,
+    dependencies: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct ProposedPlanResponse {
+    items: Vec<ProposedPlanStepView>,
+    task_spec_revision: Option<u64>,
+    agent_session_id: Option<String>,
+}
+
+/// Owner-facing projection of a Runtime-local pending plan proposal.
+/// Missing/expired store rows return an empty `items` list — never invents steps.
+async fn get_task_proposed_plan(
+    State(state): State<ApiState>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let workspace_id = selected_workspace(&headers)?;
+    if !valid_task_query_id(&workspace_id) || !valid_task_query_id(&task_id) {
+        return Err(operator_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "Proposed plan lookup is invalid",
+        ));
+    }
+    ensure_workspace_owner(&state, &workspace_id)?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let proposal = state.plan_proposal_store.as_ref().and_then(|store| {
+        store
+            .load_current(&workspace_id, &task_id, now_ms)
+            .ok()
+            .flatten()
+    });
+    let response = match proposal {
+        Some(proposal) => ProposedPlanResponse {
+            items: proposal
+                .steps
+                .into_iter()
+                .map(|step| ProposedPlanStepView {
+                    title: step.title,
+                    objective: step.objective,
+                    logical_key: step.logical_key,
+                    dependencies: step.dependencies,
+                })
+                .collect(),
+            task_spec_revision: Some(proposal.task_spec_revision),
+            agent_session_id: Some(proposal.agent_session_id),
+        },
+        None => ProposedPlanResponse {
+            items: Vec::new(),
+            task_spec_revision: None,
+            agent_session_id: None,
+        },
+    };
+    let mut http = (StatusCode::OK, Json(response)).into_response();
+    http.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    Ok(http)
 }
 
 async fn list_task_plan_revisions(
@@ -6918,12 +7077,26 @@ fn codex_endpoint_capabilities() -> serde_json::Value {
 
 fn resolve_local_executable(name: &str) -> Option<std::path::PathBuf> {
     let search_path = std::env::var_os("PATH")?;
-    std::env::split_paths(&search_path)
-        .map(|directory| directory.join(name))
-        .find_map(|candidate| {
-            let canonical = std::fs::canonicalize(candidate).ok()?;
-            canonical.is_file().then_some(canonical)
-        })
+    let mut names = vec![name.to_owned()];
+    #[cfg(windows)]
+    {
+        if !name.contains('.') {
+            names.push(format!("{name}.exe"));
+            names.push(format!("{name}.cmd"));
+            names.push(format!("{name}.bat"));
+        }
+    }
+    for directory in std::env::split_paths(&search_path) {
+        for candidate_name in &names {
+            let candidate = directory.join(candidate_name);
+            if let Ok(canonical) = std::fs::canonicalize(&candidate) {
+                if canonical.is_file() {
+                    return Some(canonical);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn codex_native_environment() -> crate::agents::NativeEnvironment {
@@ -9635,6 +9808,7 @@ mod task_planning_readiness_tests {
         let fixture = fixture();
         let denied = task_planning_readiness_projection(
             fixture.store.clone(),
+            None,
             OTHER_OWNER.to_owned(),
             "runtime-readiness".to_owned(),
             "incarnation-readiness".to_owned(),
@@ -9648,6 +9822,7 @@ mod task_planning_readiness_tests {
 
         let cross_workspace = task_planning_readiness_projection(
             fixture.store.clone(),
+            None,
             OWNER.to_owned(),
             "runtime-readiness".to_owned(),
             "incarnation-readiness".to_owned(),
@@ -9661,6 +9836,7 @@ mod task_planning_readiness_tests {
 
         let stale = task_planning_readiness_projection(
             fixture.store.clone(),
+            None,
             OWNER.to_owned(),
             "runtime-readiness".to_owned(),
             "incarnation-readiness".to_owned(),
@@ -9680,6 +9856,7 @@ mod task_planning_readiness_tests {
         let before = row_counts(&fixture.database);
         let response = task_planning_readiness_projection(
             fixture.store.clone(),
+            None,
             OWNER.to_owned(),
             "runtime-readiness".to_owned(),
             "incarnation-readiness".to_owned(),

@@ -2,6 +2,20 @@ mod agent_credentials_operator;
 mod agents;
 mod attempt_process_scope;
 mod backup_operator;
+mod brokered_http;
+#[allow(dead_code)]
+mod connection_secret_broker;
+#[allow(dead_code)]
+mod connection_service;
+#[allow(dead_code)]
+mod capability_broker;
+// Closed FileReplacementTarget proposal builder for mediated file writes.
+// Compiled but not wired: TaskAttemptService mounts it in later 005-T08 slices.
+#[allow(dead_code)]
+mod task_file_proposal;
+#[allow(dead_code)]
+mod task_attempt_service;
+mod task_effect_reconciler;
 // Browser input control and profile/consent policy. Compiled but not wired: no
 // Operator route, provider, or Chrome process is connected yet.
 #[allow(dead_code)]
@@ -20,6 +34,11 @@ mod environment_computer_use;
 // qualified provider produces an attestation for the current Runtime incarnation.
 #[allow(dead_code)]
 mod environment_isolation;
+mod plan_proposal_store;
+// Durable TASK_SHARED Environment create → READY for Attempt admission prep.
+// Does not start Bubblewrap or write IsolationAttestation by itself.
+#[allow(dead_code)]
+mod environment_task_prep;
 // Office, data, and research capability qualification rules.
 #[allow(dead_code)]
 mod environment_office_qualification;
@@ -32,6 +51,8 @@ mod environment_provider;
 #[allow(dead_code)]
 mod linux_environment_provider;
 mod local_filesystem;
+#[allow(dead_code)]
+mod mcp_bridge;
 mod operator;
 #[cfg_attr(not(test), allow(dead_code))]
 mod power_assertion;
@@ -79,6 +100,7 @@ fn main() -> ExitCode {
             }
         }
         [command, rest @ ..] if command == "backup" => backup_operator::run(rest),
+        [command, rest @ ..] if command == "mcp-bridge" => mcp_bridge::run_cli(rest),
         [command, option, value]
             if (command == "run" || command == "status") && option == "--data-dir" =>
         {

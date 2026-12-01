@@ -7,7 +7,9 @@
 pub(crate) mod acp_client;
 pub(crate) mod acp_registry;
 pub(crate) mod adapter;
+pub(crate) mod adapter_factory;
 pub(crate) mod auth_service;
+pub(crate) mod provider_conformance;
 mod cline;
 mod codex;
 mod codex_app_server;
@@ -28,11 +30,12 @@ mod opencode;
 mod opencode_profile_probe;
 mod opencode_recovery;
 mod opencode_server;
-mod planning;
+pub(crate) mod planning;
 pub(crate) mod process_identity;
 pub(crate) mod resource_materializer;
 pub(crate) mod supervisor;
 pub(crate) mod turn_coordinator;
+pub(crate) mod turn_dispatch;
 
 pub(crate) use supervisor::AgentSessionSupervisor;
 
@@ -749,7 +752,11 @@ fn is_version_shaped(candidate: &str) -> bool {
 }
 
 // Pure storage-backed preflight; never starts an unrestricted native provider.
-pub(crate) use planning::{PlanningDispatchBlocker, prepare_local_task_planning};
+pub(crate) use planning::{
+    PlanningDispatchBlocker, decide_planning_native_permission, planning_isolation_admission_proof,
+    prepare_local_task_planning, recover_task_planning_sessions,
+    stage_plan_proposal_from_native_output,
+};
 
 #[cfg(all(test, unix))]
 mod tests {

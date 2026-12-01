@@ -2,6 +2,20 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use storage_core::{AgentHostInstanceRecord, AgentHostStore};
 
+/// Opaque Runtime-local host process retained after StopUnconfirmed (001-T33).
+///
+/// Conversation dispatch keeps provider-specific process types behind this
+/// object-safe boundary so `AgentHostSupervisor` is not permanently tied to
+/// `OpenCodeServer`. OpenCode remains one implementor; ACP hosts will add their
+/// own when a production module factory exists.
+pub(crate) trait RetainedNativeHost: Send {
+    /// Request process stop. Returns true only when exit was observed.
+    fn stop_and_observe_exit(&mut self) -> bool;
+}
+
+/// Type-erased host retention used by Conversation dispatch.
+pub(crate) type DynHostSupervisor = AgentHostSupervisor<Box<dyn RetainedNativeHost>>;
+
 /// Runtime-local owner for LiteCowork-started provider processes retained after a
 /// turn cannot prove native-session quiescence. The durable AgentSessionHostBinding
 /// remains the authoritative use reference; this map only keeps the private native
@@ -390,6 +404,41 @@ mod tests {
         fn drop(&mut self) {
             self.0.store(true, Ordering::SeqCst);
         }
+    }
+
+    struct DynProbe(Arc<AtomicBool>);
+
+    impl super::RetainedNativeHost for DynProbe {
+        fn stop_and_observe_exit(&mut self) -> bool {
+            true
+        }
+    }
+
+    impl Drop for DynProbe {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn dyn_host_supervisor_retains_object_safe_native_host() {
+        let supervisor = super::DynHostSupervisor::default();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let process: Box<dyn super::RetainedNativeHost> =
+            Box::new(DynProbe(Arc::clone(&dropped)));
+        assert!(
+            supervisor
+                .retain_process("host-dyn", "session-dyn", process)
+                .is_ok()
+        );
+        assert!(!dropped.load(Ordering::SeqCst));
+        let (session_id, mut retained) = supervisor
+            .take_process("host-dyn")
+            .expect("dyn host retained");
+        assert_eq!(session_id, "session-dyn");
+        assert!(retained.stop_and_observe_exit());
+        drop(retained);
+        assert!(dropped.load(Ordering::SeqCst));
     }
 
     #[test]

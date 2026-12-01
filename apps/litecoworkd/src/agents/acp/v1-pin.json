@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "protocol": {
+    "name": "Agent Client Protocol",
+    "wire_version": 1,
+    "schema_release": "schema-v1.34.1",
+    "upstream_tag_object": "086583ed5365d124a205f8448ce216b4c103f6f5",
+    "upstream_commit": "17747b91cd79442e796204b85cad7112bcc876b0",
+    "schema_path": "schema/v1/schema.json",
+    "schema_sha256": "79fbeccc5cb5668259ee35ff7440ffd79eaf813742366ac06f707b98bbf789db",
+    "meta_path": "schema/v1/meta.json",
+    "meta_sha256": "061edb6efa8fb2aa2792459a86ec7268de5fe665bba48b2ffe7939df01481f88",
+    "schema_url": "https://github.com/agentclientprotocol/agent-client-protocol/blob/17747b91cd79442e796204b85cad7112bcc876b0/schema/v1/schema.json",
+    "meta_url": "https://github.com/agentclientprotocol/agent-client-protocol/blob/17747b91cd79442e796204b85cad7112bcc876b0/schema/v1/meta.json",
+    "wire_version_note": "The schema release tag is an artifact release, not the ACP wire protocol version.",
+    "v2_policy": "Preview excluded from the V1 client",
+    "negotiation_policy": "The client requests and accepts exactly the pinned wire_version; no caller-selectable preview negotiation"
+  },
+  "litecowork": {
+    "client_source_path": "apps/litecoworkd/src/agents/acp_client.rs",
+    "client_source_sha256": "7adc78b06f8d29acb085bbfee02b0059ff180ed4c2b695f3a0ac6f41e36dc585",
+    "client_source_hash_normalization": "CRLF normalized to LF before SHA-256",
+    "sdk_dependency": false,
+    "client_requests": [
+      "initialize",
+      "session/new",
+      "session/prompt"
+    ],
+    "client_notifications": [
+      "session/cancel"
+    ],
+    "agent_notifications": [
+      "session/update"
+    ],
+    "agent_requests": [
+      "session/request_permission",
+      "fs/read_text_file",
+      "fs/write_text_file",
+      "terminal/create",
+      "terminal/output",
+      "terminal/kill",
+      "terminal/release"
+    ],
+    "dispatch_status": "No production Conversation dispatch caller; source pin is not provider integration or qualification."
+  }
+}

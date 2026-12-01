@@ -4369,6 +4369,7 @@ fn conversation_routes_project_the_operators_single_native_session_supervisor() 
         store.clone(),
         RUNTIME.to_owned(),
     ));
+    let connection_service = crate::operator::connection_service_for_store(&store);
     let state = super::super::ApiState {
         store,
         principal_id: OWNER.to_owned(),
@@ -4383,6 +4384,10 @@ fn conversation_routes_project_the_operators_single_native_session_supervisor() 
         runtime_inventory_revision: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         stream_shutdown,
         supervisor,
+        connection_service,
+        isolation_store: None,
+        preparation_journal: None,
+        plan_proposal_store: None,
     };
 
     let first = ConversationApiState::from_ref(&state)

@@ -96,9 +96,11 @@ pub(crate) fn self_test_state_directory_security() -> Result<(bool, bool), Strin
     };
     #[cfg(windows)]
     let state_directory_private =
-        windows_local_security::open_directory_path_without_reparse(&state_directory)
-            .and_then(|directory| directory.has_protected_system_owner_dacl())
-            .unwrap_or(false);
+        windows_local_security::open_directory_path_without_reparse_with_read_control(
+            &state_directory,
+        )
+        .and_then(|directory| directory.has_protected_system_owner_dacl())
+        .unwrap_or(false);
     #[cfg(not(any(unix, windows)))]
     let state_directory_private = false;
 
@@ -446,15 +448,17 @@ fn run_with_identity_providers(
         Err(_) => {
             // Do not leave a live, lock-owning daemon waiting for a supervisor signal
             // when its only Operator endpoint failed to bind or initialize. Persist the
-            // specific local blocker and exit nonzero so the service manager can apply its
+            // specific blocker and exit nonzero so the service manager can apply its
             // bounded restart policy; a later start can then retry endpoint creation.
-            // The durable catalog was already transitioned RECOVERING -> DEGRADED
-            // before this bind. Repeating the same durable transition is forbidden, so
-            // persist the precise blocker in the private local status and leave the
-            // catalog's already-durable availability at DEGRADED.
-            return fail_startup(
+            // When recovery already published DEGRADED, keep that durable availability
+            // and only refresh the private local blocker. When the catalog is still
+            // READY/ONLINE after a clean recovery pass, demote it so a failed Operator
+            // bind cannot leave a usable READY record behind.
+            return fail_post_registration_service_start(
                 data_directory,
+                &storage.store,
                 &mut state,
+                &mut incarnation_version,
                 "OPERATOR_API_START_FAILED",
                 "authenticated local Operator endpoint failed to initialize",
             );
@@ -464,9 +468,11 @@ fn run_with_identity_providers(
         match WorkspaceRootCleanupWorker::start(storage.store.clone(), state.runtime_id.clone()) {
             Ok(worker) => worker,
             Err(_) => {
-                return fail_startup(
+                return fail_post_registration_service_start(
                     data_directory,
+                    &storage.store,
                     &mut state,
+                    &mut incarnation_version,
                     "WORKSPACE_ROOT_CLEANUP_WORKER_START_FAILED",
                     "Workspace folder access cleanup worker failed to start",
                 );
@@ -723,6 +729,18 @@ fn recover_and_persist_startup_blockers(
             created_at: timestamp_now()?,
         });
     }
+    let planning_recovery_at = timestamp_now()?;
+    let planning_recovery = crate::agents::recover_task_planning_sessions(
+        store,
+        &state.runtime_id,
+        &planning_recovery_at,
+    );
+    if planning_recovery.failures > 0 {
+        blockers.push(RuntimeLifecycleBlocker {
+            code: "TASK_PLANNING_SESSION_RECOVERY_FAILED".to_owned(),
+            created_at: planning_recovery_at,
+        });
+    }
     let observed_at = timestamp_now()?;
     let host_recovery = crate::agents::host_recovery::recover_prior_agent_hosts(
         store,
@@ -740,6 +758,30 @@ fn recover_and_persist_startup_blockers(
             code: "AGENT_HOST_PROCESS_RECOVERY_FAILED".to_owned(),
             created_at: observed_at,
         });
+    }
+
+    // Feature 006: expire prior-incarnation PENDING device AuthAttempts and remove
+    // orphan staged SecretRefs. CONNECTED Connection refs are never deleted.
+    // Cleanup failures retain CLEANUP_PENDING for the next restart (no READY block).
+    match crate::connection_service::ConnectionService::new_with_store(
+        None,
+        storage_sqlite::SqliteConnectionStore::new(store.clone()),
+    ) {
+        Ok(service) => {
+            if service
+                .recover_staged_secrets_on_startup(&storage_sqlite::OsSecretStore)
+                .is_err()
+            {
+                blockers.push(RuntimeLifecycleBlocker {
+                    code: "CONNECTION_STAGED_SECRET_RECOVERY_FAILED".to_owned(),
+                    created_at: timestamp_now()?,
+                });
+            }
+        }
+        Err(_) => blockers.push(RuntimeLifecycleBlocker {
+            code: "CONNECTION_STAGED_SECRET_RECOVERY_FAILED".to_owned(),
+            created_at: timestamp_now()?,
+        }),
     }
 
     // The initial Runtime readiness transition precedes these bounded reconciliation
@@ -1278,6 +1320,33 @@ fn fail_startup(
     persist_state(data_directory, state)?;
     print_state(state)?;
     Err(message.to_owned())
+}
+
+/// Fail a post-registration service start (Operator bind or cleanup worker).
+///
+/// A clean recovery path can leave the durable catalog READY/ONLINE before those
+/// services start. Demote that catalog entry so the process cannot exit while still
+/// advertising usable readiness. When recovery already published DEGRADED, only the
+/// private local status is refreshed — repeating DEGRADED→DEGRADED is forbidden.
+fn fail_post_registration_service_start(
+    data_directory: &Path,
+    store: &impl RuntimeLifecycleStore,
+    state: &mut RuntimeLocalState,
+    incarnation_version: &mut u64,
+    blocker: &str,
+    message: &str,
+) -> Result<(), String> {
+    if state.recovery_state == RuntimeState::Ready {
+        return fail_registered_startup(
+            data_directory,
+            store,
+            state,
+            incarnation_version,
+            blocker,
+            message,
+        );
+    }
+    fail_startup(data_directory, state, blocker, message)
 }
 
 /// Persist a post-registration startup failure to both the local status record and the
@@ -1897,9 +1966,9 @@ fn sync_directory(path: &Path) -> Result<(), String> {
 mod tests {
     use super::{
         RuntimeLocalState, RuntimeState, StartupPolicy, advance_to_stopping_after_operator_drain,
-        ensure_private_state_directory, fail_registered_startup,
-        persist_degraded_catalog_transition, persist_final_recovery_blockers, persist_state,
-        read_state,
+        ensure_private_state_directory, fail_post_registration_service_start,
+        fail_registered_startup, persist_degraded_catalog_transition,
+        persist_final_recovery_blockers, persist_state, read_state,
     };
     use std::sync::Mutex;
     use storage_core::{
@@ -2206,6 +2275,89 @@ mod tests {
             ["WORKSPACE_ROOT_REVALIDATION_COMMIT_FAILED"]
         );
         assert!(!state.last_shutdown_clean);
+    }
+
+    #[test]
+    fn operator_start_failure_after_ready_demotes_the_durable_catalog() {
+        let directory = private_test_directory();
+        let store = StartupFailureStore {
+            fail_transition: false,
+            updates: Mutex::new(Vec::new()),
+        };
+        let mut state = registered_startup_state();
+        state.transition(RuntimeState::Ready, Vec::new());
+        let mut incarnation_version = 7;
+
+        let result = fail_post_registration_service_start(
+            directory.path(),
+            &store,
+            &mut state,
+            &mut incarnation_version,
+            "OPERATOR_API_START_FAILED",
+            "authenticated local Operator endpoint failed to initialize",
+        );
+
+        assert_eq!(
+            result,
+            Err("authenticated local Operator endpoint failed to initialize".to_owned())
+        );
+        assert_eq!(incarnation_version, 8);
+        let updates = store.updates.lock().expect("transition update lock");
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].recovery_state, "DEGRADED");
+        assert_eq!(updates[0].availability, "DEGRADED");
+        drop(updates);
+
+        let local = read_state(&directory.path().join("runtime-state.json"))
+            .expect("read local state")
+            .expect("persisted local state");
+        assert_eq!(local.recovery_state, RuntimeState::Degraded);
+        assert_eq!(local.blockers, ["OPERATOR_API_START_FAILED"]);
+        assert!(!local.last_shutdown_clean);
+    }
+
+    #[test]
+    fn cleanup_worker_start_failure_while_already_degraded_keeps_catalog_untouched() {
+        let directory = private_test_directory();
+        let store = StartupFailureStore {
+            fail_transition: false,
+            updates: Mutex::new(Vec::new()),
+        };
+        let mut state = registered_startup_state();
+        state.transition(
+            RuntimeState::Degraded,
+            vec!["CONVERSATION_SESSION_RECOVERY_FAILED".to_owned()],
+        );
+        let mut incarnation_version = 7;
+
+        let result = fail_post_registration_service_start(
+            directory.path(),
+            &store,
+            &mut state,
+            &mut incarnation_version,
+            "WORKSPACE_ROOT_CLEANUP_WORKER_START_FAILED",
+            "Workspace folder access cleanup worker failed to start",
+        );
+
+        assert_eq!(
+            result,
+            Err("Workspace folder access cleanup worker failed to start".to_owned())
+        );
+        assert_eq!(incarnation_version, 7);
+        assert!(
+            store.updates.lock().expect("updates").is_empty(),
+            "already-DEGRADED catalog must not receive a repeated durable transition"
+        );
+
+        let local = read_state(&directory.path().join("runtime-state.json"))
+            .expect("read local state")
+            .expect("persisted local state");
+        assert_eq!(local.recovery_state, RuntimeState::Degraded);
+        assert_eq!(
+            local.blockers,
+            ["WORKSPACE_ROOT_CLEANUP_WORKER_START_FAILED"]
+        );
+        assert!(!local.last_shutdown_clean);
     }
 
     #[test]

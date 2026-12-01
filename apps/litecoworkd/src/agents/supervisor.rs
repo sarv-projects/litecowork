@@ -36,7 +36,9 @@ use super::adapter::{
     AgentAdapter, CancelSignal, ObserverSet, OpenCodeAdapter, StreamBudget, TurnFailure,
     TurnObservation, TurnObserver, UsageCollector,
 };
-use super::host_supervisor::{AgentHostSupervisor, HostStartError, start_host_process};
+use super::host_supervisor::{
+    DynHostSupervisor, HostStartError, RetainedNativeHost, start_host_process,
+};
 use super::native_provider::NativeProviderKey;
 use super::normalizer::NormalizedAgentEvent;
 use super::opencode_server::{
@@ -1057,6 +1059,7 @@ pub(crate) enum DispatchFailureClass {
     HostResolution,
     BindingLookup,
     ProfileLookup,
+    ModuleSelection,
     DispatchIntentClaim,
     DispatchIntentMissing,
     SessionReservation,
@@ -1071,6 +1074,7 @@ impl DispatchFailureClass {
             Self::HostResolution => "HOST_RESOLUTION",
             Self::BindingLookup => "BINDING_LOOKUP",
             Self::ProfileLookup => "PROFILE_LOOKUP",
+            Self::ModuleSelection => "MODULE_SELECTION",
             Self::DispatchIntentClaim => "DISPATCH_INTENT_CLAIM",
             Self::DispatchIntentMissing => "DISPATCH_INTENT_MISSING",
             Self::SessionReservation => "SESSION_RESERVATION",
@@ -1327,7 +1331,7 @@ pub struct AgentSessionSupervisor {
     cancels: CancelRegistry,
     dispatches: DispatchRegistry,
     native_permissions: NativePermissionRegistry,
-    host_supervisor: AgentHostSupervisor<OpenCodeServer>,
+    host_supervisor: DynHostSupervisor,
 }
 
 impl AgentSessionSupervisor {
@@ -1341,7 +1345,7 @@ impl AgentSessionSupervisor {
             cancels: Arc::new(Mutex::new(HashMap::new())),
             dispatches: DispatchRegistry::default(),
             native_permissions: NativePermissionRegistry::default(),
-            host_supervisor: AgentHostSupervisor::default(),
+            host_supervisor: DynHostSupervisor::default(),
         }
     }
 
@@ -1608,6 +1612,82 @@ impl AgentSessionSupervisor {
                     .map(|p| p.profile.provider_key.clone())
                     .ok_or(DispatchFailureClass::ProfileLookup)?;
 
+                // 001-T33: select exact module + fresh sealed descriptor before
+                // reserving STARTING. Pin harness_descriptor_digest on the session
+                // so recovery/activation carry the admitted digest; foreign/stale
+                // modules settle closed with no native spawn and no STARTING row.
+                let turn_selection = {
+                    let descriptor_service =
+                        crate::agents::descriptor_service::AgentDescriptorService::shared();
+                    let selection_now = std::time::SystemTime::now();
+                    let selection_now_rfc = now.clone();
+                    let loaded_descriptor = descriptor_service
+                        .module_for_provider(&provider_key)
+                        .and_then(|manifest| {
+                            descriptor_service
+                                .current(
+                                    &store,
+                                    manifest,
+                                    &host.runtime_id,
+                                    &host.runtime_incarnation_id,
+                                    &selection_now_rfc,
+                                )
+                                .ok()
+                                .flatten()
+                        });
+                    crate::agents::turn_dispatch::resolve_production_turn_dispatch(
+                        &provider_key,
+                        loaded_descriptor.as_ref(),
+                        selection_now,
+                    )
+                };
+                let turn_selection = match turn_selection {
+                    Ok(selection) => selection,
+                    Err(refuse) => {
+                        settle_unavailable_host_attempt(|| {
+                            settle_attempt_failed(
+                                &store,
+                                &runtime_id,
+                                &principal,
+                                &workspace,
+                                &conversation,
+                                &turn_id,
+                                None,
+                                refuse.reason_code(),
+                                &correlation,
+                                None,
+                            )
+                        })?;
+                        return Ok(());
+                    }
+                };
+                // ACP (and any other non-production) factories refuse before
+                // STARTING so no harness_descriptor_digest pin is committed.
+                if let Err(refuse) =
+                    crate::agents::adapter_factory::require_production_dispatchable(&turn_selection)
+                {
+                    settle_unavailable_host_attempt(|| {
+                        settle_attempt_failed(
+                            &store,
+                            &runtime_id,
+                            &principal,
+                            &workspace,
+                            &conversation,
+                            &turn_id,
+                            None,
+                            refuse.reason_code(),
+                            &correlation,
+                            None,
+                        )
+                    })?;
+                    return Ok(());
+                }
+                let Some(harness_descriptor_digest) =
+                    crate::agents::turn_dispatch::starting_session_harness_digest(&turn_selection)
+                else {
+                    return Err(DispatchFailureClass::ModuleSelection);
+                };
+
                 // 4. Reserve STARTING session
                 let session_id = generate_id("ses");
                 // This path currently launches one locally owned process per session.
@@ -1636,7 +1716,7 @@ impl AgentSessionSupervisor {
                         runtime_id: host.runtime_id.clone(),
                         runtime_incarnation_id: host.runtime_incarnation_id.clone(),
                         configuration_digest: None,
-                        harness_descriptor_digest: None,
+                        harness_descriptor_digest: Some(harness_descriptor_digest.clone()),
                         status: "STARTING".to_owned(),
                         started_at: now.clone(),
                         last_event_at: Some(now.clone()),
@@ -1667,6 +1747,9 @@ impl AgentSessionSupervisor {
                             "endpoint_id": host.endpoint_id,
                             "runtime_id": host.runtime_id,
                             "runtime_incarnation_id": host.runtime_incarnation_id,
+                            "harness_descriptor_digest": harness_descriptor_digest,
+                            "module_id": turn_selection.module_id,
+                            "module_version": turn_selection.module_version,
                             "session_state": "STARTING",
                             "reported_at": now,
                         }),
@@ -1677,6 +1760,11 @@ impl AgentSessionSupervisor {
                 let committed_session = store
                     .start_conversation_agent_session(start)
                     .map_err(|_| DispatchFailureClass::SessionReservation)?;
+                if committed_session.session.harness_descriptor_digest.as_deref()
+                    != Some(turn_selection.descriptor_digest.as_str())
+                {
+                    return Err(DispatchFailureClass::ModuleSelection);
+                }
 
                 // 5. Execute native interaction based on provider_key
                 let run_res = execute_agent_turn(
@@ -1702,6 +1790,7 @@ impl AgentSessionSupervisor {
                     &supervisor.native_permissions,
                     &supervisor.host_supervisor,
                     &supervisor.presentation_binder,
+                    &turn_selection,
                 );
                 // Transient presentation control frame: a committed message supersedes the
                 // transient text; any other end leaves it marked incomplete in the UI.
@@ -2377,8 +2466,9 @@ fn execute_agent_turn(
     correlation_id: &str,
     cancel: &CancelSignal,
     native_permissions: &NativePermissionRegistry,
-    host_supervisor: &AgentHostSupervisor<OpenCodeServer>,
+    host_supervisor: &DynHostSupervisor,
     presentation_binder: &crate::presentation_binder::PresentationBinder,
+    selection: &crate::agents::turn_dispatch::TurnDispatchSelection,
 ) -> Result<TurnOutcome, String> {
     let conv_store = SqliteConversationStore::new(store.clone());
 
@@ -2386,9 +2476,63 @@ fn execute_agent_turn(
     // form is upper case (`OPENCODE`); an unknown key fails closed below.
     let provider = NativeProviderKey::from_profile_key(provider_key);
 
-    // Native session establishment
-    match provider {
-        Some(NativeProviderKey::OpenCode) => {
+    // 001-T33 / 002-T20: selection + harness_descriptor_digest were admitted on
+    // STARTING. Re-load the sealed descriptor and refuse spawn if the digest
+    // drifted. Production dispatch requires the OpenCode HTTP factory only.
+    let descriptor_service = crate::agents::descriptor_service::AgentDescriptorService::shared();
+    let selection_now_rfc = now_utc_rfc3339();
+    let loaded_descriptor = descriptor_service
+        .module_for_provider(provider_key)
+        .and_then(|manifest| {
+            descriptor_service
+                .current(
+                    store,
+                    manifest,
+                    host_runtime_id,
+                    host_runtime_incarnation_id,
+                    &selection_now_rfc,
+                )
+                .ok()
+                .flatten()
+        });
+    let admitted_descriptor = match loaded_descriptor.as_ref() {
+        Some(descriptor) if descriptor.descriptor_digest == selection.descriptor_digest => {
+            descriptor
+        }
+        _ => {
+            return Err(format!(
+                "Agent turn dispatch refused before native spawn: {}",
+                crate::agents::turn_dispatch::TurnDispatchRefuse::DescriptorStaleOrInvalid
+                    .reason_code()
+            ));
+        }
+    };
+    crate::agents::turn_dispatch::refuse_unsupported_turn_capabilities(
+        admitted_descriptor,
+        &crate::agents::turn_dispatch::TurnCapabilityRequest::ordinary_text(),
+    )
+    .map_err(|refuse| {
+        format!(
+            "Agent turn dispatch refused before native spawn: {}",
+            refuse.reason_code()
+        )
+    })?;
+    let factory = crate::agents::adapter_factory::require_production_dispatchable(selection)
+        .map_err(|refuse| {
+            format!(
+                "Agent turn dispatch refused before native spawn: {}",
+                refuse.reason_code()
+            )
+        })?;
+    let _ = factory;
+
+    // Native session establishment. ACP kinds are matched explicitly so a future
+    // production enablement cannot silently fall through an OpenCode-shaped path.
+    match (provider, selection.kind) {
+        (
+            Some(NativeProviderKey::OpenCode),
+            crate::agents::turn_dispatch::TurnDispatchKind::OpenCodeHttpV2_0_32,
+        ) => {
             // Dispatch exactly the executable the probe registered for this
             // endpoint and re-validate it is the same canonical path. Probe or
             // dispatch executable drift fails the turn closed with no native spawn.
@@ -2750,14 +2894,15 @@ fn execute_agent_turn(
                     // native process handle to the Runtime host owner. Dropping the
                     // per-turn adapter here would kill a process whose session is
                     // still unresolved and discard the only private wait handle.
-                    let process = adapter.into_server();
+                    let process: Box<dyn RetainedNativeHost> =
+                        Box::new(adapter.into_server());
                     match host_supervisor.retain_process(host_instance_id, session_id, process) {
                         Ok(()) => host_state_guard.retain_live_session_reference(),
                         Err(mut process) => {
                             // Host identity is unique per AgentSession. If durable
                             // corruption or a collision violates that invariant,
                             // attempt owner cleanup but do not claim cancellation.
-                            let _ = process.stop();
+                            let _ = process.stop_and_observe_exit();
                             return Err(
                                 "OpenCode host process could not be retained for reconciliation"
                                     .to_owned(),
@@ -2907,8 +3052,20 @@ fn execute_agent_turn(
 
             Ok(TurnOutcome::Committed)
         }
+        (
+            Some(NativeProviderKey::ClaudeCode),
+            crate::agents::turn_dispatch::TurnDispatchKind::AcpClaudeAgentSdk,
+        )
+        | (
+            Some(NativeProviderKey::Codex),
+            crate::agents::turn_dispatch::TurnDispatchKind::AcpCodexAppServer,
+        ) => Err(format!(
+            "Agent turn dispatch refused before native spawn: {}",
+            crate::agents::turn_dispatch::TurnDispatchRefuse::NoAdapter.reason_code()
+        )),
         _ => Err(format!(
-            "Agent provider '{provider_key}' is not supported or not configured for execution in this runtime"
+            "Agent provider '{provider_key}' is not supported or not configured for execution in this runtime (selected module {})",
+            selection.module_id
         )),
     }
 }

@@ -10,7 +10,12 @@
 //!
 //! The transport is any `BufRead` plus `Write`, so a subprocess pair and a test
 //! fixture use the same code. Lines are bounded; an oversized line fails the turn
-//! closed instead of growing memory.
+//! closed instead of growing memory. `session/new` and `session/prompt` refuse
+//! until `initialize` has negotiated the pinned wire version. When a
+//! [`CancelSignal`] is supplied, the prompt loop polls the reader so a silent
+//! peer cannot defer the cancel notification; production transports must
+//! surface idle reads as `ErrorKind::WouldBlock` (or equivalent) for that
+//! path. Retained `session/update` payloads for one prompt are capped.
 
 #![cfg_attr(
     not(test),
@@ -21,14 +26,26 @@
 )]
 
 use super::adapter::{
-    AcpClientError, AcpClientHandler, AcpPermissionDecision, AcpPermissionRequest,
-    AcpSessionUpdate, CancelSignal, acp_method, parse_acp_session_update,
+    ACP_PROTOCOL_VERSION, AcpClientError, AcpClientHandler, AcpPermissionDecision,
+    AcpPermissionRequest, AcpSessionUpdate, AdapterCapability, AdapterVersionInfo, AgentAdapter,
+    CancelSignal, StreamBudget, TurnFailure, TurnObservation, acp_method,
+    parse_acp_session_update,
 };
 use serde_json::{Value, json};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, ErrorKind, Write};
+use std::path::Path;
+use std::thread;
+use std::time::Duration;
+use storage_core::conversation::ConversationContextPackage;
 
 /// Longest accepted JSON-RPC line. A line over this bound fails the connection.
 pub(crate) const ACP_MAX_LINE_BYTES: usize = 1024 * 1024;
+/// Maximum retained `session/update` notifications for one prompt turn.
+pub(crate) const ACP_MAX_TURN_UPDATES: usize = 4_096;
+/// Combined UTF-8 size of retained agent message chunk text for one prompt turn.
+pub(crate) const ACP_MAX_TURN_UPDATE_BYTES: usize = 4 * 1024 * 1024;
+/// Idle poll while waiting for a cancel-aware read from a quiet peer.
+pub(crate) const ACP_CANCEL_POLL: Duration = Duration::from_millis(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AcpClientFault {
@@ -38,6 +55,14 @@ pub(crate) enum AcpClientFault {
     Malformed,
     /// The agent answered a request with a JSON-RPC error.
     AgentError,
+    /// The agent did not negotiate the exact pinned ACP wire version.
+    UnsupportedProtocolVersion,
+    /// `session/new` or `session/prompt` was called before a successful `initialize`.
+    NotInitialized,
+    /// Retained prompt updates exceeded the per-turn count or byte budget.
+    TurnBudgetExceeded,
+    /// Reader reported idle (`WouldBlock`) while a cancel-aware poll is active.
+    Idle,
     Io,
 }
 
@@ -61,6 +86,11 @@ pub(crate) struct AcpClient<R: BufRead, W: Write> {
     reader: R,
     writer: W,
     next_id: u64,
+    /// Set only after `initialize` accepts the pinned wire version.
+    initialized: bool,
+    /// Incomplete newline-delimited frame preserved across idle `WouldBlock`
+    /// polls so cancel-aware reads never drop already-received bytes.
+    pending_line: Vec<u8>,
 }
 
 impl<R: BufRead, W: Write> AcpClient<R, W> {
@@ -69,17 +99,22 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
             reader,
             writer,
             next_id: 1,
+            initialized: false,
+            pending_line: Vec::new(),
         }
     }
 
-    /// Negotiates the protocol version and declares the Client surfaces. The
-    /// terminal and filesystem capabilities are declared only because the handler
-    /// serves them; the agent returns its own capabilities.
-    pub(crate) fn initialize(&mut self, protocol_version: u32) -> Result<Value, AcpClientFault> {
-        self.request(
+    /// Negotiates only the pinned ACP v1 wire version and declares the Client
+    /// surfaces. The terminal and filesystem capabilities are declared only
+    /// because the handler serves them; the agent returns its own capabilities.
+    /// Preview versions are not caller-selectable and a mismatched response fails
+    /// closed instead of silently accepting a different contract.
+    pub(crate) fn initialize(&mut self) -> Result<Value, AcpClientFault> {
+        self.initialized = false;
+        let outcome = self.request(
             acp_method::INITIALIZE,
             json!({
-                "protocolVersion": protocol_version,
+                "protocolVersion": ACP_PROTOCOL_VERSION,
                 "clientCapabilities": {
                     "fs": {"readTextFile": true, "writeTextFile": true},
                     "terminal": true
@@ -87,15 +122,33 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
             }),
             &mut NoHandler,
             None,
-        )
-        .map(|outcome| outcome.result)
+        )?;
+        if outcome
+            .result
+            .get("protocolVersion")
+            .and_then(Value::as_u64)
+            != Some(u64::from(ACP_PROTOCOL_VERSION))
+        {
+            return Err(AcpClientFault::UnsupportedProtocolVersion);
+        }
+        self.initialized = true;
+        Ok(outcome.result)
     }
 
     pub(crate) fn session_new(&mut self, cwd: &str) -> Result<String, AcpClientFault> {
+        self.session_new_with_mcp_servers(cwd, &[])
+    }
+
+    pub(crate) fn session_new_with_mcp_servers(
+        &mut self,
+        cwd: &str,
+        mcp_servers: &[Value],
+    ) -> Result<String, AcpClientFault> {
+        self.require_initialized()?;
         let result = self
             .request(
                 acp_method::SESSION_NEW,
-                json!({"cwd": cwd, "mcpServers": []}),
+                json!({"cwd": cwd, "mcpServers": mcp_servers}),
                 &mut NoHandler,
                 None,
             )?
@@ -108,8 +161,9 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
     }
 
     /// Sends one prompt and serves the connection until the agent answers it. A
-    /// requested cancel sends one `session/cancel` notification; the turn still
-    /// settles only on the agent's own stop reason.
+    /// requested cancel sends one `session/cancel` notification even while the
+    /// peer is silent; the turn still settles only on the agent's own stop
+    /// reason (or a closed/failed transport).
     pub(crate) fn prompt(
         &mut self,
         session_id: &str,
@@ -117,6 +171,7 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
         handler: &mut dyn AcpClientHandler,
         cancel: Option<&CancelSignal>,
     ) -> Result<AcpTurnOutcome, AcpClientFault> {
+        self.require_initialized()?;
         let outcome = self.request_scoped(
             acp_method::SESSION_PROMPT,
             json!({
@@ -138,6 +193,14 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
             foreign_dropped: outcome.foreign_dropped,
             refused_requests: outcome.refused_requests,
         })
+    }
+
+    fn require_initialized(&self) -> Result<(), AcpClientFault> {
+        if self.initialized {
+            Ok(())
+        } else {
+            Err(AcpClientFault::NotInitialized)
+        }
     }
 
     fn request(
@@ -163,6 +226,8 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))?;
         let mut exchange = Exchange::default();
         let mut cancel_sent = false;
+        let mut retained_update_bytes = 0usize;
+        let poll_on_idle = cancel.is_some() && session.is_some();
         loop {
             if let (Some(signal), Some(session_id)) = (cancel, session)
                 && signal.is_requested()
@@ -175,7 +240,15 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
                     "params": {"sessionId": session_id}
                 }))?;
             }
-            let message = self.read_message()?;
+            let message = match self.read_message(poll_on_idle) {
+                Ok(message) => message,
+                Err(AcpClientFault::Idle) => {
+                    // Quiet peer: re-check cancel without waiting for the next line.
+                    thread::sleep(ACP_CANCEL_POLL);
+                    continue;
+                }
+                Err(fault) => return Err(fault),
+            };
             let method_name = message.get("method").and_then(Value::as_str);
             match (method_name, message.get("id")) {
                 // Agent response to our request.
@@ -195,7 +268,17 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
                 (Some(acp_method::SESSION_UPDATE), None) => {
                     let params = message.get("params").cloned().unwrap_or(Value::Null);
                     match session.and_then(|expected| parse_acp_session_update(expected, &params)) {
-                        Some(update) => exchange.updates.push(update),
+                        Some(update) => {
+                            if exchange.updates.len() >= ACP_MAX_TURN_UPDATES {
+                                return Err(AcpClientFault::TurnBudgetExceeded);
+                            }
+                            retained_update_bytes = retained_update_bytes
+                                .saturating_add(retained_update_cost(&update));
+                            if retained_update_bytes > ACP_MAX_TURN_UPDATE_BYTES {
+                                return Err(AcpClientFault::TurnBudgetExceeded);
+                            }
+                            exchange.updates.push(update);
+                        }
                         None => exchange.foreign_dropped += 1,
                     }
                 }
@@ -359,10 +442,20 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
             .map_err(|_| AcpClientFault::Io)
     }
 
-    fn read_message(&mut self) -> Result<Value, AcpClientFault> {
-        let mut line = Vec::new();
+    fn read_message(&mut self, poll_on_idle: bool) -> Result<Value, AcpClientFault> {
+        let mut line = std::mem::take(&mut self.pending_line);
         loop {
-            let available = self.reader.fill_buf().map_err(|_| AcpClientFault::Io)?;
+            let available = match self.reader.fill_buf() {
+                Ok(available) => available,
+                Err(error) if poll_on_idle && error.kind() == ErrorKind::WouldBlock => {
+                    self.pending_line = line;
+                    return Err(AcpClientFault::Idle);
+                }
+                Err(_) => {
+                    self.pending_line = line;
+                    return Err(AcpClientFault::Io);
+                }
+            };
             if available.is_empty() {
                 return Err(AcpClientFault::Closed);
             }
@@ -371,6 +464,7 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
                 None => (available.len(), false),
             };
             if line.len() + consumed > ACP_MAX_LINE_BYTES + 1 {
+                self.pending_line.clear();
                 return Err(AcpClientFault::Malformed);
             }
             line.extend_from_slice(&available[..consumed]);
@@ -385,6 +479,13 @@ impl<R: BufRead, W: Write> AcpClient<R, W> {
         } else {
             Err(AcpClientFault::Malformed)
         }
+    }
+}
+
+fn retained_update_cost(update: &AcpSessionUpdate) -> usize {
+    match update {
+        AcpSessionUpdate::AgentMessageChunk { text } => text.len(),
+        _ => 0,
     }
 }
 
@@ -423,25 +524,196 @@ impl AcpClientHandler for NoHandler {
     }
 }
 
+fn map_acp_fault(fault: AcpClientFault) -> TurnFailure {
+    match fault {
+        AcpClientFault::UnsupportedProtocolVersion | AcpClientFault::NotInitialized => {
+            TurnFailure::UnsupportedVersion
+        }
+        AcpClientFault::Closed | AcpClientFault::Io => TurnFailure::Transport,
+        AcpClientFault::Idle | AcpClientFault::Malformed | AcpClientFault::AgentError => {
+            TurnFailure::ProviderError
+        }
+        AcpClientFault::TurnBudgetExceeded => TurnFailure::Timeout,
+    }
+}
+
+fn context_prompt_text(context: &ConversationContextPackage) -> String {
+    context
+        .messages
+        .last()
+        .and_then(|message| {
+            message
+                .content
+                .as_str()
+                .map(str::to_owned)
+                .or_else(|| {
+                    message
+                        .content
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+        })
+        .unwrap_or_default()
+}
+
+/// ACP transport as an [`AgentAdapter`] (002-T17/T20 CODE).
+///
+/// Wraps the pinned ACP v1 client through the Conversation adapter phases.
+/// Not a production Conversation dispatch factory: Core still selects OpenCode
+/// HTTP only. Fixture/module conformance uses this boundary before any ACP
+/// provider is launched.
+pub(crate) struct AcpTransportAdapter<R: BufRead, W: Write, H: AcpClientHandler> {
+    client: AcpClient<R, W>,
+    handler: H,
+    session_id: Option<String>,
+    pending_prompt: Option<String>,
+    cancel: CancelSignal,
+}
+
+impl<R: BufRead, W: Write, H: AcpClientHandler> AcpTransportAdapter<R, W, H> {
+    pub(crate) fn new(client: AcpClient<R, W>, handler: H) -> Self {
+        Self {
+            client,
+            handler,
+            session_id: None,
+            pending_prompt: None,
+            cancel: CancelSignal::new(),
+        }
+    }
+
+    pub(crate) fn with_cancel(mut self, cancel: CancelSignal) -> Self {
+        self.cancel = cancel;
+        self
+    }
+}
+
+impl<R: BufRead, W: Write, H: AcpClientHandler> AgentAdapter for AcpTransportAdapter<R, W, H> {
+    fn probe_version(&mut self) -> Result<AdapterVersionInfo, TurnFailure> {
+        self.client.initialize().map_err(map_acp_fault)?;
+        Ok(AdapterVersionInfo {
+            adapter_version: "acp-transport-1.0.0".to_owned(),
+            harness_version: Some(format!("acp-v{ACP_PROTOCOL_VERSION}")),
+            capabilities: vec![AdapterCapability::Streaming, AdapterCapability::Interrupt],
+        })
+    }
+
+    fn create_session(&mut self, workspace_directory: &Path) -> Result<String, TurnFailure> {
+        let cwd = workspace_directory
+            .to_str()
+            .filter(|value| !value.is_empty())
+            .ok_or(TurnFailure::StartupFailed)?;
+        let session_id = self.client.session_new(cwd).map_err(map_acp_fault)?;
+        self.session_id = Some(session_id.clone());
+        Ok(session_id)
+    }
+
+    fn send_context(
+        &mut self,
+        native_session_id: &str,
+        _native_message_id: &str,
+        context: &ConversationContextPackage,
+    ) -> Result<(), TurnFailure> {
+        if self.session_id.as_deref() != Some(native_session_id) {
+            return Err(TurnFailure::Transport);
+        }
+        self.pending_prompt = Some(context_prompt_text(context));
+        Ok(())
+    }
+
+    fn drive_turn(
+        &mut self,
+        native_session_id: &str,
+        _budget: StreamBudget,
+    ) -> Result<TurnObservation, TurnFailure> {
+        if self.session_id.as_deref() != Some(native_session_id) {
+            return Err(TurnFailure::Transport);
+        }
+        let prompt = self
+            .pending_prompt
+            .take()
+            .ok_or(TurnFailure::EmptyResponse)?;
+        let cancel = self.cancel.clone();
+        let outcome = self
+            .client
+            .prompt(
+                native_session_id,
+                &prompt,
+                &mut self.handler,
+                Some(&cancel),
+            )
+            .map_err(map_acp_fault)?;
+        if cancel.is_requested() && matches!(outcome.stop_reason, AcpStopReason::Cancelled) {
+            return Ok(TurnObservation::Stopped);
+        }
+        let answer_text = outcome
+            .updates
+            .iter()
+            .filter_map(|update| match update {
+                AcpSessionUpdate::AgentMessageChunk { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("");
+        match outcome.stop_reason {
+            AcpStopReason::EndTurn if !answer_text.is_empty() => {
+                Ok(TurnObservation::Completed { answer_text })
+            }
+            AcpStopReason::EndTurn => Err(TurnFailure::EmptyResponse),
+            AcpStopReason::Cancelled => Ok(TurnObservation::Stopped),
+            AcpStopReason::Other => Err(TurnFailure::ProviderError),
+        }
+    }
+
+    fn interrupt(&mut self, native_session_id: &str) -> Result<bool, TurnFailure> {
+        if self.session_id.as_deref() != Some(native_session_id) {
+            return Err(TurnFailure::Transport);
+        }
+        self.cancel.request();
+        Ok(true)
+    }
+
+    fn shutdown(&mut self) -> bool {
+        self.session_id = None;
+        self.pending_prompt = None;
+        true
+    }
+}
+
 #[cfg(test)]
 mod acp_client_adapter_tests {
     use super::*;
     use std::io::{self, BufReader, Read};
+    use std::path::Path;
     use std::sync::mpsc;
     use std::thread;
+    use storage_core::conversation::ConversationContextPackage;
 
     struct ChannelReader {
         receiver: mpsc::Receiver<Vec<u8>>,
         pending: Vec<u8>,
+        /// When set, empty receives time out as `WouldBlock` so cancel can advance.
+        poll_idle: bool,
     }
 
     impl Read for ChannelReader {
         fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
             if self.pending.is_empty() {
-                match self.receiver.recv() {
-                    Ok(bytes) => self.pending = bytes,
-                    Err(_) => return Ok(0),
-                }
+                let next = if self.poll_idle {
+                    match self.receiver.recv_timeout(ACP_CANCEL_POLL) {
+                        Ok(bytes) => bytes,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            return Err(io::Error::from(ErrorKind::WouldBlock));
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(0),
+                    }
+                } else {
+                    match self.receiver.recv() {
+                        Ok(bytes) => bytes,
+                        Err(_) => return Ok(0),
+                    }
+                };
+                self.pending = next;
             }
             let count = buffer.len().min(self.pending.len());
             buffer[..count].copy_from_slice(&self.pending[..count]);
@@ -471,6 +743,13 @@ mod acp_client_adapter_tests {
     fn connect(
         agent: impl FnOnce(mpsc::Receiver<Vec<u8>>, mpsc::Sender<Vec<u8>>) + Send + 'static,
     ) -> (Client, thread::JoinHandle<()>) {
+        connect_with_idle_poll(false, agent)
+    }
+
+    fn connect_with_idle_poll(
+        poll_idle: bool,
+        agent: impl FnOnce(mpsc::Receiver<Vec<u8>>, mpsc::Sender<Vec<u8>>) + Send + 'static,
+    ) -> (Client, thread::JoinHandle<()>) {
         let (to_agent, agent_in) = mpsc::channel();
         let (to_client, client_in) = mpsc::channel();
         let handle = thread::spawn(move || agent(agent_in, to_client));
@@ -478,10 +757,21 @@ mod acp_client_adapter_tests {
             BufReader::new(ChannelReader {
                 receiver: client_in,
                 pending: Vec::new(),
+                poll_idle,
             }),
             ChannelWriter(to_agent),
         );
         (client, handle)
+    }
+
+    fn accept_initialize(input: &mpsc::Receiver<Vec<u8>>, output: &mpsc::Sender<Vec<u8>>) {
+        let init = recv_line(input).unwrap();
+        assert_eq!(init["method"], "initialize");
+        respond(
+            output,
+            &init,
+            json!({"protocolVersion": 1, "agentCapabilities": {}}),
+        );
     }
 
     fn recv_line(receiver: &mpsc::Receiver<Vec<u8>>) -> Option<Value> {
@@ -559,6 +849,7 @@ mod acp_client_adapter_tests {
         let (mut client, agent) = connect(|input, output| {
             let init = recv_line(&input).unwrap();
             assert_eq!(init["method"], "initialize");
+            assert_eq!(init["params"]["protocolVersion"], 1);
             assert_eq!(init["params"]["clientCapabilities"]["terminal"], true);
             respond(
                 &output,
@@ -627,7 +918,7 @@ mod acp_client_adapter_tests {
             }
             respond(&output, &prompt, json!({"stopReason":"end_turn"}));
         });
-        client.initialize(1).unwrap();
+        client.initialize().unwrap();
         let session = client.session_new("/workspace").unwrap();
         let mut handler = Recorder {
             decision: Some(AcpPermissionDecision::Allow),
@@ -651,8 +942,25 @@ mod acp_client_adapter_tests {
     }
 
     #[test]
+    fn acp_client_adapter_rejects_missing_or_non_v1_server_negotiation() {
+        for response in [json!({"protocolVersion": 2}), json!({})] {
+            let (mut client, agent) = connect(move |input, output| {
+                let init = recv_line(&input).unwrap();
+                assert_eq!(init["params"]["protocolVersion"], 1);
+                respond(&output, &init, response);
+            });
+            assert_eq!(
+                client.initialize().unwrap_err(),
+                AcpClientFault::UnsupportedProtocolVersion
+            );
+            agent.join().unwrap();
+        }
+    }
+
+    #[test]
     fn acp_client_adapter_never_applies_foreign_session_traffic() {
         let (mut client, agent) = connect(|input, output| {
+            accept_initialize(&input, &output);
             respond(
                 &output,
                 &recv_line(&input).unwrap(),
@@ -680,6 +988,7 @@ mod acp_client_adapter_tests {
             assert_eq!(recv_line(&input).unwrap()["error"]["code"], -32601);
             respond(&output, &prompt, json!({"stopReason":"end_turn"}));
         });
+        client.initialize().unwrap();
         let session = client.session_new("/w").unwrap();
         let mut handler = Recorder::default();
         let outcome = client.prompt(&session, "p", &mut handler, None).unwrap();
@@ -696,6 +1005,7 @@ mod acp_client_adapter_tests {
     #[test]
     fn acp_client_adapter_refuses_path_escape_and_never_invents_a_permission_grant() {
         let (mut client, agent) = connect(|input, output| {
+            accept_initialize(&input, &output);
             respond(
                 &output,
                 &recv_line(&input).unwrap(),
@@ -721,6 +1031,7 @@ mod acp_client_adapter_tests {
             );
             respond(&output, &prompt, json!({"stopReason":"end_turn"}));
         });
+        client.initialize().unwrap();
         let session = client.session_new("/w").unwrap();
         let mut handler = Recorder::default();
         client.prompt(&session, "p", &mut handler, None).unwrap();
@@ -733,6 +1044,7 @@ mod acp_client_adapter_tests {
         let cancel = CancelSignal::new();
         let for_agent = cancel.clone();
         let (mut client, agent) = connect(move |input, output| {
+            accept_initialize(&input, &output);
             respond(
                 &output,
                 &recv_line(&input).unwrap(),
@@ -754,6 +1066,7 @@ mod acp_client_adapter_tests {
             );
             respond(&output, &prompt, json!({"stopReason":"cancelled"}));
         });
+        client.initialize().unwrap();
         let session = client.session_new("/w").unwrap();
         let mut handler = Recorder::default();
         let outcome = client
@@ -764,18 +1077,95 @@ mod acp_client_adapter_tests {
     }
 
     #[test]
+    fn acp_client_adapter_requires_successful_initialize_before_session_or_prompt() {
+        let (mut client, agent) = connect(|input, _output| {
+            let _ = recv_line(&input);
+        });
+        assert_eq!(
+            client.session_new("/w").unwrap_err(),
+            AcpClientFault::NotInitialized
+        );
+        let mut handler = Recorder::default();
+        assert_eq!(
+            client
+                .prompt("s1", "p", &mut handler, None)
+                .unwrap_err(),
+            AcpClientFault::NotInitialized
+        );
+        drop(client);
+        let _ = agent.join();
+    }
+
+    #[test]
+    fn acp_client_adapter_sends_cancel_while_the_provider_is_silent() {
+        let cancel = CancelSignal::new();
+        let for_agent = cancel.clone();
+        let (mut client, agent) = connect_with_idle_poll(true, move |input, output| {
+            accept_initialize(&input, &output);
+            respond(
+                &output,
+                &recv_line(&input).unwrap(),
+                json!({"sessionId": "s1"}),
+            );
+            let prompt = recv_line(&input).unwrap();
+            // Request cancel while the agent stays silent (no wake update).
+            for_agent.request();
+            let cancel_message = recv_line(&input).unwrap();
+            assert_eq!(cancel_message["method"], "session/cancel");
+            respond(&output, &prompt, json!({"stopReason":"cancelled"}));
+        });
+        client.initialize().unwrap();
+        let session = client.session_new("/w").unwrap();
+        let mut handler = Recorder::default();
+        let outcome = client
+            .prompt(&session, "p", &mut handler, Some(&cancel))
+            .unwrap();
+        agent.join().unwrap();
+        assert_eq!(outcome.stop_reason, AcpStopReason::Cancelled);
+    }
+
+    #[test]
+    fn acp_client_adapter_bounds_retained_prompt_updates() {
+        let (mut client, agent) = connect(|input, output| {
+            accept_initialize(&input, &output);
+            respond(
+                &output,
+                &recv_line(&input).unwrap(),
+                json!({"sessionId": "s1"}),
+            );
+            let prompt = recv_line(&input).unwrap();
+            for _ in 0..=ACP_MAX_TURN_UPDATES {
+                emit(
+                    &output,
+                    json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}),
+                );
+            }
+            let _ = prompt;
+        });
+        client.initialize().unwrap();
+        let session = client.session_new("/w").unwrap();
+        let mut handler = Recorder::default();
+        assert_eq!(
+            client.prompt(&session, "p", &mut handler, None).unwrap_err(),
+            AcpClientFault::TurnBudgetExceeded
+        );
+        agent.join().unwrap();
+    }
+
+    #[test]
     fn acp_client_adapter_fails_closed_on_oversized_lines_closed_streams_and_agent_errors() {
         let (mut client, agent) = connect(|input, output| {
             let _ = recv_line(&input);
             let _ = output.send(vec![b'x'; ACP_MAX_LINE_BYTES + 10]);
         });
-        assert_eq!(client.initialize(1).unwrap_err(), AcpClientFault::Malformed);
+        assert_eq!(client.initialize().unwrap_err(), AcpClientFault::Malformed);
         agent.join().unwrap();
 
         let (mut closed, agent) = connect(|input, _output| {
             let _ = recv_line(&input);
         });
-        assert_eq!(closed.initialize(1).unwrap_err(), AcpClientFault::Closed);
+        assert_eq!(closed.initialize().unwrap_err(), AcpClientFault::Closed);
         agent.join().unwrap();
 
         let (mut errored, agent) = connect(|input, output| {
@@ -786,16 +1176,79 @@ mod acp_client_adapter_tests {
             );
         });
         assert_eq!(
-            errored.initialize(1).unwrap_err(),
+            errored.initialize().unwrap_err(),
             AcpClientFault::AgentError
         );
         agent.join().unwrap();
     }
 
     #[test]
+    fn acp_transport_adapter_drives_agent_adapter_phases_on_fixture_peer() {
+        let (client, agent) = connect(|input, output| {
+            accept_initialize(&input, &output);
+            let new = recv_line(&input).unwrap();
+            assert_eq!(new["method"], "session/new");
+            respond(&output, &new, json!({"sessionId": "acp-adapter-s1"}));
+            let prompt = recv_line(&input).unwrap();
+            assert_eq!(prompt["method"], "session/prompt");
+            emit(
+                &output,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{
+                    "sessionId":"acp-adapter-s1",
+                    "update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"adapter-hi"}}
+                }}),
+            );
+            respond(&output, &prompt, json!({"stopReason":"end_turn"}));
+        });
+        let mut adapter = AcpTransportAdapter::new(client, NoHandler);
+        let version = adapter.probe_version().expect("initialize");
+        assert_eq!(version.adapter_version, "acp-transport-1.0.0");
+        let session = adapter
+            .create_session(Path::new("/workspace"))
+            .expect("session");
+        let context = ConversationContextPackage {
+            conversation_id: "conversation-acp".to_owned(),
+            target_agent_binding_id: "binding-acp".to_owned(),
+            through_message_id: "message-acp".to_owned(),
+            messages: vec![storage_core::conversation::ConversationContextMessage {
+                message_id: "message-acp".to_owned(),
+                role: "USER".to_owned(),
+                turn_id: None,
+                source_agent_binding_id: None,
+                content: json!("hello-adapter"),
+                resource_refs: json!([]),
+                created_at: "2026-11-30T00:00:00Z".to_owned(),
+            }],
+            omitted_message_count: 0,
+        };
+        adapter
+            .send_context(&session, "msg-1", &context)
+            .expect("context");
+        let observation = adapter
+            .drive_turn(
+                &session,
+                StreamBudget {
+                    idle_timeout: Duration::from_secs(1),
+                    poll_interval: Duration::from_millis(50),
+                    hard_ceiling: Duration::from_secs(5),
+                    quiescence_timeout: Duration::from_secs(1),
+                },
+            )
+            .expect("turn");
+        assert_eq!(
+            observation,
+            TurnObservation::Completed {
+                answer_text: "adapter-hi".to_owned(),
+            }
+        );
+        assert!(adapter.shutdown());
+        agent.join().unwrap();
+    }
+
+    #[test]
     fn acp_client_adapter_is_distinct_from_the_non_acp_opencode_launch_catalog() {
         use crate::agents::adapter::{AcpProvider, select_launch_entry};
-        assert!(select_launch_entry(AcpProvider::ClaudeCode).is_some());
-        assert!(select_launch_entry(AcpProvider::Codex).is_some());
+        assert!(select_launch_entry(AcpProvider::ClaudeAgentSdk).is_some());
+        assert!(select_launch_entry(AcpProvider::CodexAppServer).is_some());
     }
 }

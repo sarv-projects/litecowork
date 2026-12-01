@@ -595,6 +595,15 @@ mod tests {
                 placement: SecretPlacement::LocalOnly,
             })
         }
+
+        fn remove(
+            &self,
+            _workspace_id: &str,
+            _kind: SecretKind,
+            _secret_ref: &SecretRef,
+        ) -> Result<(), StoreError> {
+            Ok(())
+        }
     }
 
     struct NoDescriptor;

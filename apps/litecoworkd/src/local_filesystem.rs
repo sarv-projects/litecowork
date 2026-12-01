@@ -295,6 +295,25 @@ impl OpenedDirectorySelection {
         self.identity
     }
 
+    /// Transfers the already-opened directory handle to a confined file-write caller.
+    ///
+    /// Callers must have identity-checked this selection against the durable
+    /// WorkspaceRoot binding before transfer. The constructor that accepts the handle
+    /// refuses non-directory descriptors; this method never reopens by path.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn into_linux_directory_fd(self) -> rustix::fd::OwnedFd {
+        self.handle
+    }
+
+    /// Transfers the already-opened no-reparse directory handle to a confined
+    /// file-write caller after the Runtime identity check.
+    #[cfg(target_os = "windows")]
+    pub(crate) fn into_windows_verified_directory(
+        self,
+    ) -> windows_local_security::VerifiedDirectory {
+        self.handle
+    }
+
     /// Reopens the exact private locator without following path-component symlinks and
     /// compares it with the retained handle. Each call detects replacement at that
     /// identity checkpoint; it does not establish identity after process restart.

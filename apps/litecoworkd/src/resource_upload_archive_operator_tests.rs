@@ -90,6 +90,10 @@ fn operator_router(store: &SqliteWorkspaceStore, owner_id: &str, runtime_id: &st
     let (_, stream_shutdown) = tokio::sync::watch::channel(false);
     super::super::build_operator_router(super::super::ApiState {
         supervisor: crate::operator::test_supervisor(&store.clone(), runtime_id),
+        connection_service: crate::operator::connection_service_for_store(store),
+        isolation_store: None,
+        preparation_journal: None,
+        plan_proposal_store: None,
         store: store.clone(),
         principal_id: owner_id.to_owned(),
         runtime_id: runtime_id.to_owned(),

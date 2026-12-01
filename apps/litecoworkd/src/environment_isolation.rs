@@ -664,6 +664,68 @@ impl RuntimeLocalIsolationStore {
             Err(error) => Err(IsolationStoreError::Io(error)),
         }
     }
+
+    /// Return the newest unexpired attestation for one Workspace Task in this incarnation.
+    ///
+    /// Ambiguous ties (same `observed_at_ms`, different Environment) fail closed. Missing
+    /// or expired rows return `Ok(None)` so Attempt admission can remain unavailable.
+    pub fn find_current_for_task(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<IsolationAttestation>, IsolationStoreError> {
+        validate_identifier(workspace_id)?;
+        validate_identifier(task_id)?;
+        let mut best: Option<IsolationAttestation> = None;
+        for item in fs::read_dir(&self.directory)? {
+            let item = item?;
+            let path = item.path();
+            if path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let bytes = fs::read(&path)?;
+            let attestation: IsolationAttestation =
+                serde_json::from_slice(&bytes).map_err(|_| {
+                    IsolationStoreError::InvalidRecord(
+                        "attestation record is unreadable".into(),
+                    )
+                })?;
+            let expected = self.record_path(&attestation.environment_id)?;
+            if path.file_name() != expected.file_name() {
+                return Err(IsolationStoreError::InvalidRecord(
+                    "attestation filename does not match its Environment".into(),
+                ));
+            }
+            if attestation.runtime_id != self.runtime_id
+                || attestation.runtime_incarnation_id != self.runtime_incarnation_id
+            {
+                return Err(IsolationStoreError::IncarnationMismatch);
+            }
+            if attestation.workspace_id != workspace_id || attestation.task_id != task_id {
+                continue;
+            }
+            if attestation.expires_at_ms <= now_ms {
+                continue;
+            }
+            match &best {
+                None => best = Some(attestation),
+                Some(current) if attestation.observed_at_ms > current.observed_at_ms => {
+                    best = Some(attestation);
+                }
+                Some(current)
+                    if attestation.observed_at_ms == current.observed_at_ms
+                        && attestation.environment_id != current.environment_id =>
+                {
+                    return Err(IsolationStoreError::InvalidRecord(
+                        "ambiguous current IsolationAttestation for Task".into(),
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(best)
+    }
 }
 
 impl RuntimeLocalPreparationJournal {
@@ -1308,6 +1370,76 @@ pub fn facts_from_probe(capabilities: &LocalProviderProbe) -> ProviderIsolationF
         network_enforcement: EnforcementStatus::Unknown,
         resource_limit_enforcement: EnforcementStatus::Unknown,
     }
+}
+
+/// Positive evidence collected from one held Bubblewrap/cgroup scope observation.
+///
+/// Each dimension is independently fail-closed: a missing observation maps to
+/// [`EnforcementStatus::Unknown`], never to success inferred from configuration.
+/// Network denial and full resource-limit readback are separate from the
+/// filesystem tmpfs probe and process-identity recheck.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HeldScopeObservation {
+    pub operating_system: String,
+    pub operating_system_build: String,
+    /// Trusted runner verified tmpfs type/capacity, writable aliases, and EROFS on
+    /// root/staged inputs.
+    pub filesystem_roots_enforced: bool,
+    /// Live process/cgroup identity was captured and rechecked against the journal.
+    pub process_tree_identity_rechecked: bool,
+    /// Network namespace denial was positively observed (loopback/public refused).
+    pub network_namespace_denied: bool,
+    /// Cgroup memory/pids/cpu limits and the exact tmpfs capacity were read back and
+    /// matched the requested policy. Output-quota helpers alone must not set this.
+    pub resource_limits_matched: bool,
+}
+
+fn enforced_or_unknown(observed: bool) -> EnforcementStatus {
+    if observed {
+        EnforcementStatus::Enforced
+    } else {
+        EnforcementStatus::Unknown
+    }
+}
+
+/// Map held-scope observation bits into provider facts without inventing enforcement.
+pub fn facts_from_held_observation(observation: &HeldScopeObservation) -> ProviderIsolationFacts {
+    ProviderIsolationFacts {
+        provider_kind: "local-bubblewrap".to_owned(),
+        provider_version: "1".to_owned(),
+        operating_system: observation.operating_system.clone(),
+        operating_system_build: observation.operating_system_build.clone(),
+        filesystem_enforcement: enforced_or_unknown(observation.filesystem_roots_enforced),
+        process_tree_enforcement: enforced_or_unknown(
+            observation.process_tree_identity_rechecked,
+        ),
+        network_enforcement: enforced_or_unknown(observation.network_namespace_denied),
+        resource_limit_enforcement: enforced_or_unknown(observation.resource_limits_matched),
+    }
+}
+
+/// Build and persist a Runtime-local attestation from a held-scope observation.
+///
+/// Persistence succeeds even when one or more dimensions remain `Unknown`; admission
+/// still fails closed until every required dimension is `ENFORCED`. Probe-only callers
+/// must continue to use [`facts_from_probe`] rather than fabricating observation bits.
+pub fn persist_attestation_from_held_observation(
+    store: &RuntimeLocalIsolationStore,
+    identity: &IsolationIdentity,
+    prepared: &PreparedRootDigests,
+    observation: &HeldScopeObservation,
+    observed_at_ms: i64,
+    ttl_ms: i64,
+) -> Result<IsolationAttestation, IsolationStoreError> {
+    let attestation = build_attestation(
+        identity,
+        prepared,
+        facts_from_held_observation(observation),
+        observed_at_ms,
+        ttl_ms,
+    )?;
+    store.store(&attestation)?;
+    Ok(attestation)
 }
 
 /// Digest of a normalized isolation policy.
@@ -2140,5 +2272,119 @@ mod tests {
         assert_eq!(facts.process_tree_enforcement, EnforcementStatus::Unknown);
         assert_eq!(facts.network_enforcement, EnforcementStatus::Unknown);
         assert_eq!(facts.resource_limit_enforcement, EnforcementStatus::Unknown);
+    }
+
+    fn partial_held_observation() -> HeldScopeObservation {
+        HeldScopeObservation {
+            operating_system: "linux".to_owned(),
+            operating_system_build: "6.8.0".to_owned(),
+            filesystem_roots_enforced: true,
+            process_tree_identity_rechecked: true,
+            network_namespace_denied: false,
+            resource_limits_matched: false,
+        }
+    }
+
+    fn complete_held_observation() -> HeldScopeObservation {
+        HeldScopeObservation {
+            network_namespace_denied: true,
+            resource_limits_matched: true,
+            ..partial_held_observation()
+        }
+    }
+
+    #[test]
+    fn held_observation_facts_never_infer_unobserved_dimensions() {
+        let facts = facts_from_held_observation(&partial_held_observation());
+        assert_eq!(facts.filesystem_enforcement, EnforcementStatus::Enforced);
+        assert_eq!(facts.process_tree_enforcement, EnforcementStatus::Enforced);
+        assert_eq!(facts.network_enforcement, EnforcementStatus::Unknown);
+        assert_eq!(facts.resource_limit_enforcement, EnforcementStatus::Unknown);
+    }
+
+    #[test]
+    fn incomplete_held_observation_persists_but_admission_fails_closed() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = RuntimeLocalIsolationStore::open(temp.path(), "runtime-1", "incarnation-1")
+            .expect("open store");
+        let attestation = persist_attestation_from_held_observation(
+            &store,
+            &identity(),
+            &prepared(),
+            &partial_held_observation(),
+            1_000,
+            60_000,
+        )
+        .expect("persist incomplete observation");
+        assert_eq!(
+            store.load(&attestation.environment_id).expect("load"),
+            Some(attestation.clone())
+        );
+        assert_eq!(
+            evaluate_isolation_admission(Some(&attestation), &request(&attestation)),
+            Err(IsolationAdmissionError::NetworkEnforcementMissing)
+        );
+    }
+
+    #[test]
+    fn complete_held_observation_persists_and_admits() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = RuntimeLocalIsolationStore::open(temp.path(), "runtime-1", "incarnation-1")
+            .expect("open store");
+        let attestation = persist_attestation_from_held_observation(
+            &store,
+            &identity(),
+            &prepared(),
+            &complete_held_observation(),
+            1_000,
+            60_000,
+        )
+        .expect("persist complete observation");
+        assert_eq!(
+            evaluate_isolation_admission(Some(&attestation), &request(&attestation)),
+            Ok(())
+        );
+        assert_eq!(
+            store.load(&attestation.environment_id).expect("load"),
+            Some(attestation)
+        );
+    }
+
+    #[test]
+    fn find_current_for_task_returns_newest_unexpired_attestation() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let store = RuntimeLocalIsolationStore::open(temp.path(), "runtime-1", "incarnation-1")
+            .expect("open store");
+        let older = persist_attestation_from_held_observation(
+            &store,
+            &identity(),
+            &prepared(),
+            &complete_held_observation(),
+            1_000,
+            60_000,
+        )
+        .expect("persist older");
+        let mut newer_identity = identity();
+        newer_identity.environment_id = "environment-2".to_owned();
+        let newer = persist_attestation_from_held_observation(
+            &store,
+            &newer_identity,
+            &prepared(),
+            &complete_held_observation(),
+            2_000,
+            60_000,
+        )
+        .expect("persist newer");
+        let found = store
+            .find_current_for_task("workspace-1", "task-1", 1_500)
+            .expect("find");
+        assert_eq!(found, Some(newer));
+        assert_ne!(found.as_ref().map(|row| row.environment_id.as_str()), Some(older.environment_id.as_str()));
+        assert!(
+            store
+                .find_current_for_task("workspace-1", "task-1", 70_000)
+                .expect("expired scan")
+                .is_none()
+        );
     }
 }

@@ -337,6 +337,10 @@ mod tests {
         let (_, stream_shutdown) = tokio::sync::watch::channel(false);
         let router = super::super::build_operator_router(super::super::ApiState {
             supervisor: crate::operator::test_supervisor(&store.clone(), RUNTIME),
+            connection_service: crate::operator::connection_service_for_store(&store),
+            isolation_store: None,
+            preparation_journal: None,
+            plan_proposal_store: None,
             store: store.clone(),
             principal_id: OWNER.to_owned(),
             runtime_id: RUNTIME.to_owned(),
@@ -456,6 +460,10 @@ mod tests {
         let (_, stream_shutdown) = tokio::sync::watch::channel(false);
         super::super::build_operator_router(super::super::ApiState {
             supervisor: crate::operator::test_supervisor(&fixture.store.clone(), RUNTIME),
+            connection_service: crate::operator::connection_service_for_store(&fixture.store),
+            isolation_store: None,
+            preparation_journal: None,
+            plan_proposal_store: None,
             store: fixture.store.clone(),
             principal_id: principal_id.to_owned(),
             runtime_id: RUNTIME.to_owned(),

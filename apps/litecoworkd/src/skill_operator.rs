@@ -1455,8 +1455,10 @@ async fn validate_app_message(
     };
     let now = store.recorded_at();
     // The host-issued frame and its nonce decide. A message from another origin,
-    // a replayed nonce, an unknown method, or a payload carrying a credential
-    // is refused before anything is dispatched.
+    // a wrong or missing nonce, an unknown method, or a payload carrying a
+    // credential is refused before anything is dispatched. Matching the
+    // host-issued nonce is not a single-use replay ledger; reuse is allowed
+    // until the frame expires.
     let request = validate_app_bridge_message(&frame.descriptor, &envelope, &frame.nonce, &now)
         .map_err(invalid_guard)?;
     Ok(no_store(

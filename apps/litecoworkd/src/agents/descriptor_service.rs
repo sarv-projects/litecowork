@@ -104,12 +104,16 @@ impl AgentDescriptorService {
             .clone()
     }
 
-    /// Selects a module from the stored provider identity. A provider without a
-    /// trusted module (Codex, Claude Code today) has no descriptor.
+    /// Selects a module from the stored provider identity.
     pub(crate) fn module_for_provider(&self, provider_key: &str) -> Option<&AgentModuleManifest> {
         match NativeProviderKey::from_profile_key(provider_key)? {
             NativeProviderKey::OpenCode => self.registry.get(opencode::OPENCODE_MODULE_ID),
-            NativeProviderKey::ClaudeCode | NativeProviderKey::Codex => None,
+            NativeProviderKey::ClaudeCode => self
+                .registry
+                .get(super::modules::acp_providers::CLAUDE_AGENT_SDK_MODULE_ID),
+            NativeProviderKey::Codex => self
+                .registry
+                .get(super::modules::acp_providers::CODEX_ACP_MODULE_ID),
         }
     }
 
@@ -341,12 +345,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn descriptor_service_selects_a_module_only_for_the_opencode_provider_identity() {
+    fn descriptor_service_selects_modules_by_exact_provider_identity() {
         let service = service(Some("2.0.32"));
         assert!(service.module_for_provider("OPENCODE").is_some());
         assert!(service.module_for_provider("opencode").is_some());
-        assert!(service.module_for_provider("CODEX").is_none());
-        assert!(service.module_for_provider("CLAUDE_CODE").is_none());
+        assert_eq!(
+            service
+                .module_for_provider("CODEX")
+                .map(|m| m.module_id.as_str()),
+            Some(crate::agents::modules::acp_providers::CODEX_ACP_MODULE_ID)
+        );
+        assert_eq!(
+            service
+                .module_for_provider("CLAUDE_CODE")
+                .map(|m| m.module_id.as_str()),
+            Some(crate::agents::modules::acp_providers::CLAUDE_AGENT_SDK_MODULE_ID)
+        );
         assert!(service.module_for_provider("something-else").is_none());
     }
 

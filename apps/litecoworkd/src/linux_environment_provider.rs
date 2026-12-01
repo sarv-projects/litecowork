@@ -2,18 +2,27 @@
 //!
 //! This module maps an already persisted, ready Attempt-private Environment and an
 //! already prepared exact-pinned input tree into the process-scope launch vocabulary.
-//! Its private capture helper can start that mapped scope and collect transient output,
-//! but no production Task Runtime caller invokes it. The module does not provision durable
-//! Environment state, produce an attestation, admit an Attempt, or persist a Resource.
+//! Its private capture helper can start that mapped scope and collect transient output.
+//! Held-scope identity recheck can persist a Runtime-local isolation attestation from
+//! caller-supplied observation bits. The Operator prepare-isolation route consults
+//! [`held_scope_prerequisite_status`] and may call [`spawn_held_environment_scope`] once a
+//! CandidateLaunchPlan exists; without packaged scope-gate / systemd / Bubblewrap it
+//! remains fail-closed. The module does not provision durable Environment aggregate
+//! state or admit an Attempt by itself.
 
 use crate::environment_isolation::{
-    HeldProviderScopeIdentity, IsolationIdentity, IsolationStoreError, PreparationJournalEntry,
-    PreparationJournalPhase, PreparedRootDigests, RuntimeLocalPreparationJournal,
-    normalized_policy_digest_from_json,
+    HeldProviderScopeIdentity, HeldScopeObservation, IsolationAttestation, IsolationIdentity,
+    IsolationStoreError, PreparationJournalEntry, PreparationJournalPhase, PreparedRootDigests,
+    RuntimeLocalIsolationStore, RuntimeLocalPreparationJournal,
+    normalized_policy_digest_from_json, persist_attestation_from_held_observation,
 };
 use domain_environment::environment::{
-    EnvironmentClass, EnvironmentHealth, EnvironmentLifetime, EnvironmentRecord,
-    EnvironmentSharingScope, EnvironmentStatus, FilesystemIsolation, NetworkMode, ProcessIsolation,
+    AttemptId, BudgetCeiling, BudgetEnforcement, BudgetEnforcementPolicy, EnvironmentBackupPolicy,
+    EnvironmentClass, EnvironmentConfig, EnvironmentHealth, EnvironmentId, EnvironmentIdentity,
+    EnvironmentLifetime, EnvironmentOwner, EnvironmentRecord, EnvironmentSharingScope,
+    EnvironmentStatus, FilesystemIsolation, IsolationSpec, NetworkMode, NetworkPolicy,
+    ProcessIsolation, ResourceLimits as DomainResourceLimits, ResourceScope, RuntimeId,
+    RuntimeIncarnationId, TaskId, WorkspaceId,
 };
 use linux_process_scope::{
     AgentEnvironment, BubblewrapLaunchSpec, CandidateCaptureSpec, HeldEnvironmentScope, LaunchSpec,
@@ -21,15 +30,401 @@ use linux_process_scope::{
     ScopeError, SystemdCommands,
     output_channel::{CandidateFrame, CandidateRejection, FrameError},
 };
-use local_environment_staging::{PreparationStatus, PreparedEnvironment, PreparedResourcePin};
+#[cfg(target_os = "linux")]
+use linux_process_scope::probe_local_provider;
+use local_environment_staging::{
+    PreparationStatus, PreparedEnvironment, PreparedResourcePin, StagingLimits, stage_inputs,
+};
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ChildStderr, ChildStdin, ChildStdout},
     thread::{self, JoinHandle},
     time::Duration,
 };
+
+/// Why a live held Bubblewrap Environment cannot be started on this host.
+#[derive(Clone, Debug)]
+pub(crate) enum HeldScopePrerequisiteStatus {
+    Ready {
+        commands: SystemdCommands,
+        bubblewrap: PathBuf,
+    },
+    Unavailable(String),
+}
+
+fn packaged_scope_gate_path() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe().map_err(|error| {
+        format!("could not resolve Runtime executable for scope-gate lookup: {error}")
+    })?;
+    let directory = executable.parent().ok_or_else(|| {
+        "Runtime executable has no parent directory for packaged scope-gate lookup".to_owned()
+    })?;
+    let beside = directory.join("litecowork-scope-gate");
+    if beside.is_file() {
+        return Ok(beside);
+    }
+    // Test/dev builds place the helper under target/*/litecowork-scope-gate.
+    for candidate in [
+        directory.join("litecowork-scope-gate"),
+        directory
+            .join("deps")
+            .join("litecowork-scope-gate"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/litecowork-scope-gate"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/litecowork-scope-gate"),
+    ] {
+        if candidate.is_file() {
+            return Ok(candidate);
+        }
+    }
+    Err(
+        "packaged litecowork-scope-gate is not beside the Runtime executable".to_owned(),
+    )
+}
+
+fn trusted_fixed_path(path: &str) -> Result<PathBuf, String> {
+    let candidate = PathBuf::from(path);
+    if !candidate.is_file() {
+        return Err(format!("{path} is required for held Bubblewrap scopes"));
+    }
+    Ok(candidate)
+}
+
+/// Probe host Bubblewrap/cgroup/systemd/user-namespace readiness and resolve packaged
+/// systemd command paths. Does not start a process or write attestation.
+pub(crate) fn held_scope_prerequisite_status() -> HeldScopePrerequisiteStatus {
+    #[cfg(not(target_os = "linux"))]
+    {
+        return HeldScopePrerequisiteStatus::Unavailable(
+            "Linux Bubblewrap held scope is unavailable on this platform".to_owned(),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let probe = probe_local_provider();
+        let Some(bubblewrap) = probe.trusted_bubblewrap.clone() else {
+            let reason = if probe.reasons.is_empty() {
+                "no trusted bubblewrap binary is available on this host".to_owned()
+            } else {
+                probe.reasons.join("; ")
+            };
+            return HeldScopePrerequisiteStatus::Unavailable(reason);
+        };
+        if !probe.cgroup_v2 || !probe.systemd_available || !probe.user_namespaces_available {
+            let reason = if probe.reasons.is_empty() {
+                "held Bubblewrap prerequisites are incomplete on this host".to_owned()
+            } else {
+                probe.reasons.join("; ")
+            };
+            return HeldScopePrerequisiteStatus::Unavailable(reason);
+        }
+        let scope_gate = match packaged_scope_gate_path() {
+            Ok(path) => path,
+            Err(reason) => return HeldScopePrerequisiteStatus::Unavailable(reason),
+        };
+        let systemd_run = match trusted_fixed_path("/usr/bin/systemd-run") {
+            Ok(path) => path,
+            Err(reason) => return HeldScopePrerequisiteStatus::Unavailable(reason),
+        };
+        let systemctl = match trusted_fixed_path("/usr/bin/systemctl") {
+            Ok(path) => path,
+            Err(reason) => return HeldScopePrerequisiteStatus::Unavailable(reason),
+        };
+        let env = match trusted_fixed_path("/usr/bin/env") {
+            Ok(path) => path,
+            Err(reason) => return HeldScopePrerequisiteStatus::Unavailable(reason),
+        };
+        // User manager is required for transient Attempt scopes; absence is fail-closed.
+        if !Path::new("/run/systemd/user").is_dir() && std::env::var_os("XDG_RUNTIME_DIR").is_none()
+        {
+            return HeldScopePrerequisiteStatus::Unavailable(
+                "systemd user manager is not available for held Bubblewrap Attempt scopes"
+                    .to_owned(),
+            );
+        }
+        HeldScopePrerequisiteStatus::Ready {
+            commands: SystemdCommands {
+                systemd_run,
+                systemctl,
+                scope_gate,
+                env,
+            },
+            bubblewrap,
+        }
+    }
+}
+
+/// Start the idle held Bubblewrap scope from an already-validated CandidateLaunchPlan.
+///
+/// The caller retains the HeldEnvironmentScope until quiescence; dropping it loses
+/// retry ownership. No attestation, Attempt admission, or native harness start occurs.
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_held_environment_scope(
+    commands: &SystemdCommands,
+    launch: BubblewrapLaunchSpec,
+) -> Result<HeldEnvironmentScope, ScopeError> {
+    linux_process_scope::spawn_bubblewrapped_held(commands, launch)
+}
+
+/// Deterministic provider scope token from the launch Attempt id bytes.
+pub(crate) fn provider_scope_id_from_launch(plan: &CandidateLaunchPlan) -> String {
+    hex::encode(plan.launch.process.attempt_id)
+}
+
+/// Compare Runtime and held-leader network namespace inodes.
+///
+/// Distinct `/proc/.../ns/net` targets are positive evidence the held leader is not
+/// sharing the Runtime network namespace. Missing or unreadable links stay denied=false.
+#[cfg(target_os = "linux")]
+pub(crate) fn observe_network_namespace_denied(leader_pid: u32) -> bool {
+    let host = std::fs::read_link("/proc/self/ns/net").ok();
+    let guest = std::fs::read_link(format!("/proc/{leader_pid}/ns/net")).ok();
+    match (host, guest) {
+        (Some(host), Some(guest)) => host != guest,
+        _ => false,
+    }
+}
+
+/// Observe held-scope dimensions that the Runtime can assert after held readiness.
+///
+/// `filesystem_roots_enforced` is true only when the held runner has already announced
+/// readiness (which requires `verify_workspace_tmpfs` inside the guest).
+/// `network_namespace_denied` must come from a live namespace comparison (or stay false).
+/// `resource_limits_matched` must come from a live `limits_are_enforced` read.
+pub(crate) fn observe_held_scope_for_attestation(
+    resource_limits_matched: bool,
+    network_namespace_denied: bool,
+) -> HeldScopeObservation {
+    let (operating_system, operating_system_build) = {
+        #[cfg(target_os = "linux")]
+        {
+            let probe = probe_local_provider();
+            (probe.operating_system, probe.operating_system_build)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            (
+                std::env::consts::OS.to_owned(),
+                "unavailable".to_owned(),
+            )
+        }
+    };
+    HeldScopeObservation {
+        operating_system,
+        operating_system_build,
+        filesystem_roots_enforced: true,
+        process_tree_identity_rechecked: false,
+        network_namespace_denied,
+        resource_limits_matched,
+    }
+}
+
+/// After a successful held spawn, bind process identity and persist a Runtime-local
+/// IsolationAttestation from observed dimensions. Does not admit an Attempt.
+pub(crate) fn attest_held_candidate_launch<S: HeldScopeIdentitySource>(
+    journal: &RuntimeLocalPreparationJournal,
+    isolation_store: &RuntimeLocalIsolationStore,
+    scope: &S,
+    plan: &CandidateLaunchPlan,
+    attempt_id: &str,
+    resource_limits_matched: bool,
+    observed_at_ms: i64,
+    ttl_ms: i64,
+) -> Result<IsolationAttestation, HeldScopeJournalError> {
+    let process = scope.capture_process_scope_identity()?;
+    record_held_scope_identity(journal, attempt_id, scope)?;
+    #[cfg(target_os = "linux")]
+    let network_namespace_denied = observe_network_namespace_denied(process.leader_pid);
+    #[cfg(not(target_os = "linux"))]
+    let network_namespace_denied = {
+        let _ = process;
+        false
+    };
+    let observation =
+        observe_held_scope_for_attestation(resource_limits_matched, network_namespace_denied);
+    persist_attestation_after_held_recheck(
+        journal,
+        isolation_store,
+        attempt_id,
+        scope,
+        &plan.identity,
+        &plan.roots,
+        observation,
+        observed_at_ms,
+        ttl_ms,
+    )
+}
+
+/// Inputs for building an Attempt-private held-scope CandidateLaunchPlan outside SQLite.
+#[derive(Clone, Debug)]
+pub(crate) struct AttemptHeldLaunchPlanRequest {
+    pub workspace_id: String,
+    pub task_id: String,
+    pub attempt_id: String,
+    pub environment_id: String,
+    pub runtime_id: String,
+    pub runtime_incarnation_id: String,
+    pub step_id: String,
+    pub staging_parent: PathBuf,
+    /// Already-probed trusted Bubblewrap absolute path from held-scope prerequisites.
+    pub bubblewrap: PathBuf,
+    pub executable: PathBuf,
+    pub args: Vec<OsString>,
+    pub runtime_mounts: Vec<ReadOnlyRuntimeMount>,
+    pub candidate_limit_bytes: usize,
+}
+
+#[derive(Debug)]
+pub(crate) enum AttemptHeldLaunchPlanError {
+    Identity(String),
+    Staging(String),
+    Provider(ProviderError),
+}
+
+impl std::fmt::Display for AttemptHeldLaunchPlanError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Identity(detail) => write!(formatter, "{detail}"),
+            Self::Staging(detail) => write!(formatter, "prepared input staging failed: {detail}"),
+            Self::Provider(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+/// Build an in-memory READY ATTEMPT_PRIVATE EnvironmentRecord for held-scope launch planning.
+///
+/// This does not write SQLite. Admit may later insert the matching ATTEMPT_PRIVATE row
+/// (or reuse one) under the same environment_id.
+pub(crate) fn build_attempt_private_environment_record(
+    request: &AttemptHeldLaunchPlanRequest,
+) -> Result<EnvironmentRecord, AttemptHeldLaunchPlanError> {
+    let identity = EnvironmentIdentity {
+        environment_id: EnvironmentId::new(request.environment_id.as_str())
+            .map_err(|error| AttemptHeldLaunchPlanError::Identity(error.to_string()))?,
+        runtime_id: RuntimeId::new(request.runtime_id.as_str())
+            .map_err(|error| AttemptHeldLaunchPlanError::Identity(error.to_string()))?,
+        owner_workspace_id: WorkspaceId::new(request.workspace_id.as_str())
+            .map_err(|error| AttemptHeldLaunchPlanError::Identity(error.to_string()))?,
+        owner: EnvironmentOwner {
+            task_id: Some(
+                TaskId::new(request.task_id.as_str())
+                    .map_err(|error| AttemptHeldLaunchPlanError::Identity(error.to_string()))?,
+            ),
+            attempt_id: Some(
+                AttemptId::new(request.attempt_id.as_str())
+                    .map_err(|error| AttemptHeldLaunchPlanError::Identity(error.to_string()))?,
+            ),
+            coworker_id: None,
+            principal_id: None,
+        },
+        created_by_incarnation_id: Some(
+            RuntimeIncarnationId::new(request.runtime_incarnation_id.as_str())
+                .map_err(|error| AttemptHeldLaunchPlanError::Identity(error.to_string()))?,
+        ),
+    };
+    let workspace_id = WorkspaceId::new(request.workspace_id.as_str())
+        .map_err(|error| AttemptHeldLaunchPlanError::Identity(error.to_string()))?;
+    let config = EnvironmentConfig {
+        name: format!("attempt-{}-environment", request.attempt_id),
+        provider_kind: "local-bubblewrap".to_owned(),
+        class: EnvironmentClass::LocalWorkspace,
+        lifetime: EnvironmentLifetime::Attempt,
+        sharing_scope: EnvironmentSharingScope::AttemptPrivate,
+        source_resources: Vec::new(),
+        resource_limits: DomainResourceLimits {
+            cpu_millis: 1_000,
+            memory_bytes: 256 * 1024 * 1024,
+            storage_bytes: 64 * 1024 * 1024,
+            max_processes: Some(32),
+            max_lifetime_seconds: Some(300),
+        },
+        network_policy: NetworkPolicy {
+            mode: NetworkMode::None,
+            allowed_domains: Vec::new(),
+            max_response_bytes: 0,
+            max_download_bytes: 0,
+            deny_private_networks: true,
+        },
+        budget_ceiling: BudgetCeiling {
+            max_wall_time_ms: Some(300_000),
+            max_cost_minor_units: None,
+            currency: None,
+            max_tokens: None,
+            max_child_attempts: Some(0),
+            max_concurrency: Some(1),
+        },
+        budget_enforcement_policy: BudgetEnforcementPolicy::AllowHostMonitored,
+        budget_enforcement: BudgetEnforcement::HostMonitored,
+        provision_preview_digest: None,
+        retention_expires_at: None,
+        backup_policy: EnvironmentBackupPolicy::Excluded,
+        isolation: IsolationSpec {
+            filesystem: FilesystemIsolation::PrivateCopy,
+            process: ProcessIsolation::Namespace,
+            network: NetworkMode::None,
+            write_scope: ResourceScope {
+                workspace_id,
+                resource_ids: Vec::new(),
+            },
+        },
+    };
+    let recorded_at = "1970-01-01T00:00:00.000000000Z".to_owned();
+    EnvironmentRecord::from_persisted_parts(
+        identity,
+        config,
+        EnvironmentStatus::Ready,
+        EnvironmentHealth::Healthy,
+        recorded_at.clone(),
+        recorded_at,
+        1,
+    )
+    .map_err(|error| AttemptHeldLaunchPlanError::Identity(error.to_string()))
+}
+
+/// Stage empty prepared roots and map them with an Attempt-private Environment into a
+/// CandidateLaunchPlan. Does not spawn Bubblewrap or write attestation.
+pub(crate) fn plan_attempt_private_held_launch(
+    request: AttemptHeldLaunchPlanRequest,
+) -> Result<(EnvironmentRecord, PreparedEnvironment, CandidateLaunchPlan), AttemptHeldLaunchPlanError>
+{
+    let environment = build_attempt_private_environment_record(&request)?;
+    let prepared = stage_inputs(
+        &request.staging_parent,
+        &request.workspace_id,
+        &[],
+        StagingLimits {
+            max_files: 32,
+            max_file_bytes: 1024,
+            max_total_input_bytes: 4096,
+            max_path_bytes: 256,
+        },
+    )
+    .map_err(|error| AttemptHeldLaunchPlanError::Staging(error.to_string()))?;
+    if prepared.status != PreparationStatus::PreparedOnly {
+        return Err(AttemptHeldLaunchPlanError::Staging(
+            "prepared input tree is not in the PreparedOnly state".to_owned(),
+        ));
+    }
+    let plan = prepare_candidate_launch_with_bubblewrap(
+        CandidateLaunchRequest {
+            environment: &environment,
+            prepared: &prepared,
+            task_id: &request.task_id,
+            attempt_id: &request.attempt_id,
+            runtime_id: &request.runtime_id,
+            runtime_incarnation_id: &request.runtime_incarnation_id,
+            step_id: &request.step_id,
+            candidate_limit_bytes: request.candidate_limit_bytes,
+            executable: request.executable,
+            args: request.args,
+            runtime_mounts: request.runtime_mounts,
+        },
+        request.bubblewrap,
+    )
+    .map_err(AttemptHeldLaunchPlanError::Provider)?;
+    Ok((environment, prepared, plan))
+}
 
 /// Inputs resolved by trusted Runtime code after it loads the current Environment and
 /// Task revisions. Executable/runtime mounts must come from an installed, trusted agent
@@ -465,7 +860,7 @@ impl std::error::Error for ProviderError {}
 /// Narrow process-scope surface needed to bind a live held Environment to the private
 /// preparation journal. The abstraction also lets the daemon test the journal bridge
 /// without claiming that a fake process scope proves Linux enforcement.
-trait HeldScopeIdentitySource {
+pub(crate) trait HeldScopeIdentitySource {
     fn unit_name(&self) -> &str;
     fn capture_process_scope_identity(&self) -> Result<ProcessScopeIdentity, ScopeError>;
     fn recheck_process_scope_identity(
@@ -492,7 +887,7 @@ impl HeldScopeIdentitySource for HeldEnvironmentScope {
 }
 
 #[derive(Debug)]
-enum HeldScopeJournalError {
+pub(crate) enum HeldScopeJournalError {
     Journal(IsolationStoreError),
     Scope(ScopeError),
 }
@@ -513,7 +908,7 @@ impl From<ScopeError> for HeldScopeJournalError {
 /// existing Runtime-private journal entry. The borrowed scope remains owned by the
 /// caller if capture or journal persistence fails; callers must retain it until cleanup
 /// has positive quiescence evidence.
-fn record_held_scope_identity<S: HeldScopeIdentitySource>(
+pub(crate) fn record_held_scope_identity<S: HeldScopeIdentitySource>(
     journal: &RuntimeLocalPreparationJournal,
     attempt_id: &str,
     scope: &S,
@@ -571,6 +966,37 @@ fn recheck_journaled_held_scope_before_admission<S: HeldScopeIdentitySource>(
         process_scope_digest: held.process_scope_digest,
     })?;
     Ok(())
+}
+
+/// Recheck the journaled held process identity, then persist a Runtime-local attestation
+/// from the caller's held-scope observation bits.
+///
+/// The process-tree dimension is set only after a successful recheck. Filesystem, network
+/// and resource-limit bits remain caller-supplied from probes of the same live scope;
+/// unobserved dimensions stay `Unknown` and admission fails closed. Attempt admission
+/// loads the resulting Runtime-local attestation through `find_current_for_task`.
+pub(crate) fn persist_attestation_after_held_recheck<S: HeldScopeIdentitySource>(
+    journal: &RuntimeLocalPreparationJournal,
+    isolation_store: &RuntimeLocalIsolationStore,
+    attempt_id: &str,
+    scope: &S,
+    identity: &IsolationIdentity,
+    prepared: &PreparedRootDigests,
+    mut observation: HeldScopeObservation,
+    observed_at_ms: i64,
+    ttl_ms: i64,
+) -> Result<IsolationAttestation, HeldScopeJournalError> {
+    recheck_journaled_held_scope_before_admission(journal, attempt_id, scope)?;
+    observation.process_tree_identity_rechecked = true;
+    persist_attestation_from_held_observation(
+        isolation_store,
+        identity,
+        prepared,
+        &observation,
+        observed_at_ms,
+        ttl_ms,
+    )
+    .map_err(HeldScopeJournalError::Journal)
 }
 
 /// Prepare a bounded candidate-capture launch plan from canonical Environment state.
@@ -1440,5 +1866,313 @@ mod tests {
             ))
         ));
         assert_eq!(*scope.last_rechecked.lock().unwrap(), None);
+    }
+
+    #[test]
+    fn held_recheck_persists_attestation_and_marks_process_tree_observed() {
+        use crate::environment_isolation::{
+            HeldScopeObservation, evaluate_isolation_admission, IsolationAdmissionError,
+            IsolationAdmissionRequest,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let journal = RuntimeLocalPreparationJournal::open(temp.path(), "runtime-1").unwrap();
+        let isolation_store =
+            RuntimeLocalIsolationStore::open(temp.path(), "runtime-1", "incarnation-1").unwrap();
+        let intent = preparation_journal_test_intent();
+        journal.begin(intent.clone()).unwrap();
+        let scope_identity = preparation_process_identity();
+        let scope = FakeHeldScopeIdentitySource::new(
+            format!("litecowork-attempt-{}.scope", intent.provider_scope_id),
+            scope_identity,
+        );
+        record_held_scope_identity(&journal, &intent.attempt_id, &scope).unwrap();
+
+        let identity = IsolationIdentity {
+            environment_id: intent.environment_id.clone(),
+            workspace_id: intent.workspace_id.clone(),
+            task_id: intent.task_id.clone(),
+            runtime_id: intent.runtime_id.clone(),
+            runtime_incarnation_id: intent.runtime_incarnation_id.clone(),
+            normalized_policy_digest: intent.normalized_policy_digest.clone(),
+        };
+        let prepared = PreparedRootDigests {
+            pinned_input_set_digest: intent.pinned_input_set_digest.clone(),
+            readable_root_set_digest: intent.readable_root_set_digest.clone(),
+            writable_root_set_digest: intent.writable_root_set_digest.clone(),
+        };
+        let observation = HeldScopeObservation {
+            operating_system: "linux".to_owned(),
+            operating_system_build: "6.8.0-test".to_owned(),
+            filesystem_roots_enforced: true,
+            process_tree_identity_rechecked: false,
+            network_namespace_denied: true,
+            resource_limits_matched: true,
+        };
+
+        let attestation = persist_attestation_after_held_recheck(
+            &journal,
+            &isolation_store,
+            &intent.attempt_id,
+            &scope,
+            &identity,
+            &prepared,
+            observation,
+            1_000,
+            60_000,
+        )
+        .expect("persist after recheck");
+
+        assert!(attestation.process_tree_enforcement.is_enforced());
+        assert_eq!(
+            isolation_store
+                .load(&intent.environment_id)
+                .expect("load"),
+            Some(attestation.clone())
+        );
+        assert_eq!(
+            evaluate_isolation_admission(
+                Some(&attestation),
+                &IsolationAdmissionRequest {
+                    environment_id: attestation.environment_id.clone(),
+                    workspace_id: attestation.workspace_id.clone(),
+                    task_id: attestation.task_id.clone(),
+                    runtime_id: attestation.runtime_id.clone(),
+                    runtime_incarnation_id: attestation.runtime_incarnation_id.clone(),
+                    normalized_policy_digest: attestation.normalized_policy_digest.clone(),
+                    pinned_input_set_digest: attestation.pinned_input_set_digest.clone(),
+                    readable_root_set_digest: attestation.readable_root_set_digest.clone(),
+                    writable_root_set_digest: attestation.writable_root_set_digest.clone(),
+                    now_ms: 2_000,
+                }
+            ),
+            Ok(())
+        );
+
+        let incomplete = HeldScopeObservation {
+            operating_system: "linux".to_owned(),
+            operating_system_build: "6.8.0-test".to_owned(),
+            filesystem_roots_enforced: true,
+            process_tree_identity_rechecked: false,
+            network_namespace_denied: false,
+            resource_limits_matched: false,
+        };
+        let refused = persist_attestation_after_held_recheck(
+            &journal,
+            &isolation_store,
+            &intent.attempt_id,
+            &scope,
+            &identity,
+            &prepared,
+            incomplete,
+            2_000,
+            60_000,
+        )
+        .expect("incomplete observation may still persist");
+        assert_eq!(
+            evaluate_isolation_admission(
+                Some(&refused),
+                &IsolationAdmissionRequest {
+                    environment_id: refused.environment_id.clone(),
+                    workspace_id: refused.workspace_id.clone(),
+                    task_id: refused.task_id.clone(),
+                    runtime_id: refused.runtime_id.clone(),
+                    runtime_incarnation_id: refused.runtime_incarnation_id.clone(),
+                    normalized_policy_digest: refused.normalized_policy_digest.clone(),
+                    pinned_input_set_digest: refused.pinned_input_set_digest.clone(),
+                    readable_root_set_digest: refused.readable_root_set_digest.clone(),
+                    writable_root_set_digest: refused.writable_root_set_digest.clone(),
+                    now_ms: 3_000,
+                }
+            ),
+            Err(IsolationAdmissionError::NetworkEnforcementMissing)
+        );
+    }
+
+    #[test]
+    fn held_recheck_attestation_is_visible_to_attempt_admission_lookup() {
+        use crate::environment_isolation::HeldScopeObservation;
+
+        let temp = tempfile::tempdir().unwrap();
+        let journal = RuntimeLocalPreparationJournal::open(temp.path(), "runtime-1").unwrap();
+        let isolation_store =
+            RuntimeLocalIsolationStore::open(temp.path(), "runtime-1", "incarnation-1").unwrap();
+        let intent = preparation_journal_test_intent();
+        journal.begin(intent.clone()).unwrap();
+        let scope_identity = preparation_process_identity();
+        let scope = FakeHeldScopeIdentitySource::new(
+            format!("litecowork-attempt-{}.scope", intent.provider_scope_id),
+            scope_identity,
+        );
+        record_held_scope_identity(&journal, &intent.attempt_id, &scope).unwrap();
+
+        let identity = IsolationIdentity {
+            environment_id: intent.environment_id.clone(),
+            workspace_id: intent.workspace_id.clone(),
+            task_id: intent.task_id.clone(),
+            runtime_id: intent.runtime_id.clone(),
+            runtime_incarnation_id: intent.runtime_incarnation_id.clone(),
+            normalized_policy_digest: intent.normalized_policy_digest.clone(),
+        };
+        let prepared = PreparedRootDigests {
+            pinned_input_set_digest: intent.pinned_input_set_digest.clone(),
+            readable_root_set_digest: intent.readable_root_set_digest.clone(),
+            writable_root_set_digest: intent.writable_root_set_digest.clone(),
+        };
+        let observation = HeldScopeObservation {
+            operating_system: "linux".to_owned(),
+            operating_system_build: "6.8.0-test".to_owned(),
+            filesystem_roots_enforced: true,
+            process_tree_identity_rechecked: false,
+            network_namespace_denied: true,
+            resource_limits_matched: true,
+        };
+        let attestation = persist_attestation_after_held_recheck(
+            &journal,
+            &isolation_store,
+            &intent.attempt_id,
+            &scope,
+            &identity,
+            &prepared,
+            observation,
+            1_000,
+            60_000,
+        )
+        .expect("persist after recheck");
+        let found = isolation_store
+            .find_current_for_task(&intent.workspace_id, &intent.task_id, 2_000)
+            .expect("lookup");
+        assert_eq!(found, Some(attestation));
+    }
+
+    #[test]
+    fn held_scope_prerequisite_status_is_ready_or_unavailable_without_panic() {
+        match held_scope_prerequisite_status() {
+            HeldScopePrerequisiteStatus::Ready {
+                commands,
+                bubblewrap,
+            } => {
+                assert!(commands.scope_gate.is_file());
+                assert!(commands.systemd_run.is_file());
+                assert!(commands.systemctl.is_file());
+                assert!(commands.env.is_file());
+                assert!(bubblewrap.is_file());
+            }
+            HeldScopePrerequisiteStatus::Unavailable(reason) => {
+                assert!(!reason.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn plan_attempt_private_held_launch_builds_candidate_plan_without_sqlite() {
+        let parent = tempfile::tempdir().unwrap();
+        let request = AttemptHeldLaunchPlanRequest {
+            workspace_id: "workspace-1".into(),
+            task_id: "task-1".into(),
+            attempt_id: "attempt-1".into(),
+            environment_id: "environment-1".into(),
+            runtime_id: "runtime-1".into(),
+            runtime_incarnation_id: "incarnation-1".into(),
+            step_id: "step-1".into(),
+            staging_parent: parent.path().to_path_buf(),
+            bubblewrap: PathBuf::from("/usr/bin/bwrap"),
+            executable: PathBuf::from("/usr/bin/true"),
+            args: Vec::new(),
+            runtime_mounts: vec![ReadOnlyRuntimeMount {
+                source: PathBuf::from("/usr"),
+                target: PathBuf::from("/usr"),
+            }],
+            candidate_limit_bytes: 4_096,
+        };
+        let (environment, prepared, plan) =
+            plan_attempt_private_held_launch(request).expect("plan");
+        assert_eq!(
+            environment.config().sharing_scope,
+            EnvironmentSharingScope::AttemptPrivate
+        );
+        assert_eq!(prepared.status, PreparationStatus::PreparedOnly);
+        assert_eq!(plan.identity.environment_id, "environment-1");
+        assert_eq!(plan.step_id, "step-1");
+        assert_eq!(
+            plan.launch.candidate_capture,
+            Some(CandidateCaptureSpec {
+                max_bytes: 4_096,
+                start_after_admission: false,
+            })
+        );
+    }
+
+    #[test]
+    fn attest_held_candidate_launch_persists_attestation_for_admit_lookup() {
+        let parent = tempfile::tempdir().unwrap();
+        let request = AttemptHeldLaunchPlanRequest {
+            workspace_id: "workspace-1".into(),
+            task_id: "task-1".into(),
+            attempt_id: "attempt-1".into(),
+            environment_id: "environment-1".into(),
+            runtime_id: "runtime-1".into(),
+            runtime_incarnation_id: "incarnation-1".into(),
+            step_id: "step-1".into(),
+            staging_parent: parent.path().to_path_buf(),
+            bubblewrap: PathBuf::from("/usr/bin/bwrap"),
+            executable: PathBuf::from("/usr/bin/true"),
+            args: Vec::new(),
+            runtime_mounts: vec![ReadOnlyRuntimeMount {
+                source: PathBuf::from("/usr"),
+                target: PathBuf::from("/usr"),
+            }],
+            candidate_limit_bytes: 4_096,
+        };
+        let (_environment, _prepared, plan) =
+            plan_attempt_private_held_launch(request).expect("plan");
+        let journal = RuntimeLocalPreparationJournal::open(parent.path(), "runtime-1").unwrap();
+        let isolation_store =
+            RuntimeLocalIsolationStore::open(parent.path(), "runtime-1", "incarnation-1").unwrap();
+        let intent = PreparationJournalIntent {
+            attempt_id: "attempt-1".to_owned(),
+            environment_id: plan.identity.environment_id.clone(),
+            workspace_id: plan.identity.workspace_id.clone(),
+            task_id: plan.identity.task_id.clone(),
+            step_id: plan.step_id.clone(),
+            runtime_id: plan.identity.runtime_id.clone(),
+            runtime_incarnation_id: plan.identity.runtime_incarnation_id.clone(),
+            provider_scope_id: provider_scope_id_from_launch(&plan),
+            admission_idempotency_key: "admit-1".to_owned(),
+            request_digest: format!("sha256:{}", hex::encode(Sha256::digest(b"request"))),
+            normalized_policy_digest: plan.identity.normalized_policy_digest.clone(),
+            pinned_input_set_digest: plan.roots.pinned_input_set_digest.clone(),
+            readable_root_set_digest: plan.roots.readable_root_set_digest.clone(),
+            writable_root_set_digest: plan.roots.writable_root_set_digest.clone(),
+        };
+        journal.begin(intent).unwrap();
+        let scope = FakeHeldScopeIdentitySource::new(
+            format!(
+                "litecowork-attempt-{}.scope",
+                provider_scope_id_from_launch(&plan)
+            ),
+            preparation_process_identity(),
+        );
+        let attestation = attest_held_candidate_launch(
+            &journal,
+            &isolation_store,
+            &scope,
+            &plan,
+            "attempt-1",
+            true,
+            1_000,
+            60_000,
+        )
+        .expect("attest");
+        assert_eq!(attestation.environment_id, "environment-1");
+        assert!(attestation.filesystem_enforcement.is_enforced());
+        assert!(attestation.process_tree_enforcement.is_enforced());
+        assert!(attestation.resource_limit_enforcement.is_enforced());
+        assert!(!attestation.network_enforcement.is_enforced());
+        let found = isolation_store
+            .find_current_for_task("workspace-1", "task-1", 1_000)
+            .expect("lookup")
+            .expect("attestation present");
+        assert_eq!(found, attestation);
     }
 }

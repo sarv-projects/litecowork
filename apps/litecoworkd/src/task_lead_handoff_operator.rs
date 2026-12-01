@@ -310,6 +310,10 @@ mod tests {
         .expect("SQLite store opens");
         let state = ApiState {
             supervisor: crate::operator::test_supervisor(&store, "handoff-runtime"),
+        connection_service: crate::operator::connection_service_for_store(&store),
+        isolation_store: None,
+        preparation_journal: None,
+        plan_proposal_store: None,
             store,
             principal_id: "handoff-owner".to_owned(),
             runtime_id: "handoff-runtime".to_owned(),

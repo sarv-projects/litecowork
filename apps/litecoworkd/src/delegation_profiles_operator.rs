@@ -249,6 +249,10 @@ mod response_header_tests {
         (
             ApiState {
                 supervisor: crate::operator::test_supervisor(&store, RUNTIME),
+        connection_service: crate::operator::connection_service_for_store(&store),
+        isolation_store: None,
+        preparation_journal: None,
+        plan_proposal_store: None,
                 store,
                 principal_id: OWNER.to_owned(),
                 runtime_id: RUNTIME.to_owned(),
@@ -267,6 +271,10 @@ mod response_header_tests {
     fn fork_state(state: &ApiState, principal_id: &str) -> ApiState {
         ApiState {
             supervisor: state.supervisor.clone(),
+            connection_service: state.connection_service.clone(),
+            isolation_store: None,
+            preparation_journal: None,
+        plan_proposal_store: None,
             store: state.store.clone(),
             principal_id: principal_id.to_owned(),
             runtime_id: state.runtime_id.clone(),

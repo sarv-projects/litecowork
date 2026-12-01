@@ -333,8 +333,13 @@ pub(crate) enum AdapterKind {
 /// exact executable identity and launch argument vector; none is a brand match.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AcpProvider {
-    ClaudeCode,
-    Codex,
+    /// Claude Agent SDK's official ACP adapter. This is not the native
+    /// `claude` CLI module; the module must keep its identity and auth model
+    /// explicit.
+    ClaudeAgentSdk,
+    /// The official Codex ACP bridge, which starts Codex App Server. This is
+    /// not a built-in `codex acp` subcommand.
+    CodexAppServer,
 }
 
 /// One entry in the per-provider launch catalog: the exact provider identity
@@ -357,15 +362,15 @@ pub(crate) struct LaunchEntry {
 pub(crate) fn acp_launch_catalog() -> &'static [LaunchEntry] {
     const CATALOG: &[LaunchEntry] = &[
         LaunchEntry {
-            provider: AcpProvider::ClaudeCode,
-            executable_identity: "claude-code-acp",
-            launch_args: &["--acp"],
+            provider: AcpProvider::ClaudeAgentSdk,
+            executable_identity: "claude-agent-acp",
+            launch_args: &[],
             acp_protocol_version: ACP_PROTOCOL_VERSION,
         },
         LaunchEntry {
-            provider: AcpProvider::Codex,
-            executable_identity: "codex",
-            launch_args: &["acp"],
+            provider: AcpProvider::CodexAppServer,
+            executable_identity: "codex-acp",
+            launch_args: &[],
             acp_protocol_version: ACP_PROTOCOL_VERSION,
         },
     ];
@@ -872,14 +877,7 @@ fn drive_opencode_stream_observed_with_control<S: RawEventSource>(
                 return Ok(TurnObservation::StopUnconfirmed);
             }
         } else if now >= hard_deadline || now >= idle_deadline {
-            // A quiet stream is bounded here, not by a fixed cap.
-            if saw_text && !answer_text.trim().is_empty() {
-                // Text was produced but the stream never idled; treat the
-                // accumulated answer as complete rather than losing it.
-                return Ok(TurnObservation::Completed {
-                    answer_text: answer_text.trim().to_owned(),
-                });
-            }
+            // Streamed text is provisional until the provider settles the turn.
             return Err(TurnFailure::Timeout);
         }
         let stopping = quiescence_deadline.is_some();
@@ -937,14 +935,9 @@ fn drive_opencode_stream_observed_with_control<S: RawEventSource>(
             Ok(None) => {}
             Err(OpenCodeError::StreamClosed) => {
                 if stopping {
-                    return Ok(TurnObservation::Stopped);
+                    return Ok(TurnObservation::StopUnconfirmed);
                 }
-                if saw_text && !answer_text.trim().is_empty() {
-                    return Ok(TurnObservation::Completed {
-                        answer_text: answer_text.trim().to_owned(),
-                    });
-                }
-                return Err(TurnFailure::EmptyResponse);
+                return Err(TurnFailure::Transport);
             }
             Err(error) => return Err(OpenCodeAdapter::map_transport_error(error)),
         }
@@ -958,17 +951,102 @@ mod tests {
 
     #[test]
     fn launch_catalog_selects_by_exact_identity_never_brand_match() {
-        let claude = select_launch_entry(AcpProvider::ClaudeCode).expect("claude entry");
-        assert_eq!(claude.executable_identity, "claude-code-acp");
+        assert_eq!(acp_launch_catalog().len(), 2);
+        let claude =
+            select_launch_entry(AcpProvider::ClaudeAgentSdk).expect("Claude SDK ACP entry");
+        assert_eq!(claude.executable_identity, "claude-agent-acp");
+        assert!(claude.launch_args.is_empty());
         assert_eq!(claude.acp_protocol_version, ACP_PROTOCOL_VERSION);
 
-        let codex = select_launch_entry(AcpProvider::Codex).expect("codex entry");
-        assert_eq!(codex.executable_identity, "codex");
+        let codex =
+            select_launch_entry(AcpProvider::CodexAppServer).expect("Codex App Server ACP entry");
+        assert_eq!(codex.executable_identity, "codex-acp");
+        assert!(codex.launch_args.is_empty());
+        assert_eq!(codex.acp_protocol_version, ACP_PROTOCOL_VERSION);
         // OpenCode v2 HTTP is deliberately not an ACP launch target.
-        assert!(
-            acp_launch_catalog()
-                .iter()
-                .all(|entry| entry.executable_identity != "opencode")
+        assert!(acp_launch_catalog().iter().all(|entry| {
+            !["opencode", "codex", "claude", "claude-code-acp"].contains(&entry.executable_identity)
+        }));
+    }
+
+    #[test]
+    fn acp_v1_contract_pin_matches_the_handwritten_client_source() {
+        use sha2::{Digest, Sha256};
+
+        let manifest_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/agents/acp/v1-pin.json");
+        let manifest_text = std::fs::read_to_string(&manifest_path)
+            .unwrap_or_else(|error| panic!("read ACP pin {}: {error}", manifest_path.display()));
+        let manifest: serde_json::Value = serde_json::from_str(&manifest_text).unwrap();
+
+        assert_eq!(manifest["schema_version"], json!(1));
+        assert_eq!(ACP_PROTOCOL_VERSION, 1);
+        assert_eq!(
+            manifest["protocol"]["wire_version"],
+            json!(ACP_PROTOCOL_VERSION)
+        );
+        assert_eq!(manifest["protocol"]["schema_release"], "schema-v1.34.1");
+        assert_eq!(
+            manifest["protocol"]["upstream_tag_object"],
+            "086583ed5365d124a205f8448ce216b4c103f6f5"
+        );
+        assert_eq!(
+            manifest["protocol"]["upstream_commit"],
+            "17747b91cd79442e796204b85cad7112bcc876b0"
+        );
+        assert_eq!(manifest["protocol"]["schema_path"], "schema/v1/schema.json");
+        assert_eq!(
+            manifest["protocol"]["schema_sha256"],
+            "79fbeccc5cb5668259ee35ff7440ffd79eaf813742366ac06f707b98bbf789db"
+        );
+        assert_eq!(manifest["protocol"]["meta_path"], "schema/v1/meta.json");
+        assert_eq!(
+            manifest["protocol"]["meta_sha256"],
+            "061edb6efa8fb2aa2792459a86ec7268de5fe665bba48b2ffe7939df01481f88"
+        );
+        assert_eq!(
+            manifest["protocol"]["negotiation_policy"],
+            "The client requests and accepts exactly the pinned wire_version; no caller-selectable preview negotiation"
+        );
+
+        // Git checkouts may use CRLF on Windows and LF on Linux. Pin the
+        // canonical LF source so the same reviewed client has one digest on
+        // every supported release row.
+        let client_source = include_str!("acp_client.rs").replace("\r\n", "\n");
+        let client_sha = hex::encode(Sha256::digest(client_source.as_bytes()));
+        assert_eq!(manifest["litecowork"]["sdk_dependency"], json!(false));
+        assert_eq!(
+            manifest["litecowork"]["client_source_path"],
+            "apps/litecoworkd/src/agents/acp_client.rs"
+        );
+        assert_eq!(
+            manifest["litecowork"]["client_source_hash_normalization"],
+            "CRLF normalized to LF before SHA-256"
+        );
+        assert_eq!(manifest["litecowork"]["client_source_sha256"], client_sha);
+        assert_eq!(
+            manifest["litecowork"]["client_requests"],
+            json!(["initialize", "session/new", "session/prompt"])
+        );
+        assert_eq!(
+            manifest["litecowork"]["client_notifications"],
+            json!(["session/cancel"])
+        );
+        assert_eq!(
+            manifest["litecowork"]["agent_notifications"],
+            json!(["session/update"])
+        );
+        assert_eq!(
+            manifest["litecowork"]["agent_requests"],
+            json!([
+                "session/request_permission",
+                "fs/read_text_file",
+                "fs/write_text_file",
+                "terminal/create",
+                "terminal/output",
+                "terminal/kill",
+                "terminal/release"
+            ])
         );
     }
 
@@ -1080,7 +1158,10 @@ mod selected_adapter_conversation_opencode_turn_fixture_tests {
             &mut service_control,
         );
 
-        assert_eq!(result, Err(TurnFailure::EmptyResponse));
+        // Outside Stop, stream EOF is Transport. EmptyResponse is reserved for a
+        // succeeded execution with no user-visible text. After an acknowledged
+        // interrupt, the same EOF maps to StopUnconfirmed (see eof_after_abort).
+        assert_eq!(result, Err(TurnFailure::Transport));
         assert_eq!(serviced.load(Ordering::SeqCst), 1);
     }
 
@@ -1231,9 +1312,8 @@ mod selected_adapter_conversation_opencode_turn_fixture_tests {
     }
 
     #[test]
-    fn selected_adapter_conversation_text_only_turn_completes_without_idle() {
-        // If the stream closes after a terminal text event but before execution
-        // frame, the accumulated answer is still committed, never lost.
+    fn selected_adapter_conversation_stream_close_without_execution_is_transport_failure() {
+        // A completed text part does not settle the enclosing provider execution.
         let lines: Vec<&str> = FIXTURE
             .lines()
             .filter(|line| !line.trim().is_empty())
@@ -1256,9 +1336,8 @@ mod selected_adapter_conversation_opencode_turn_fixture_tests {
             &mut normalizer,
             StreamBudget::default(),
             Instant::now(),
-        )
-        .expect("terminal text part yields a completed answer on stream close");
-        assert!(matches!(observation, TurnObservation::Completed { .. }));
+        );
+        assert_eq!(observation, Err(TurnFailure::Transport));
     }
 
     #[test]
@@ -1344,6 +1423,26 @@ mod selected_adapter_conversation_opencode_turn_fixture_tests {
         );
         assert_eq!(observation, Ok(TurnObservation::Stopped));
         assert_eq!(interrupts, 1, "the interrupt is sent exactly once");
+    }
+
+    #[test]
+    fn selected_adapter_conversation_eof_after_abort_does_not_confirm_stop() {
+        let cancel = CancelSignal::new();
+        cancel.request();
+        let mut source = ScriptedSource {
+            frames: Default::default(),
+            then_quiet: false,
+        };
+        let mut normalizer = OpenCodeEventNormalizer::new(FIXTURE_SESSION);
+        let observation = drive_opencode_stream_cancellable(
+            &mut source,
+            &mut normalizer,
+            stop_budget(),
+            Instant::now(),
+            Some(&cancel),
+            &mut || true,
+        );
+        assert_eq!(observation, Ok(TurnObservation::StopUnconfirmed));
     }
 
     #[test]

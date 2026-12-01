@@ -1307,6 +1307,7 @@ mod tests {
             store.clone(),
             RUNTIME.to_owned(),
         ));
+        let connection_service = crate::operator::connection_service_for_store(&store);
         let state = ApiState {
             store,
             principal_id: OWNER.to_owned(),
@@ -1321,6 +1322,10 @@ mod tests {
             runtime_inventory_revision: Arc::new(AtomicU64::new(1)),
             stream_shutdown,
             supervisor,
+            connection_service,
+            isolation_store: None,
+            preparation_journal: None,
+            plan_proposal_store: None,
         };
         let router = super::routes()
             .route_layer(middleware::from_fn(super::super::authenticate))

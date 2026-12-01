@@ -421,7 +421,9 @@ async fn test_capability_connection(
     Ok(no_store(
         Json(CapabilityHealthView {
             health: "UNKNOWN".to_owned(),
-            checked_at: new_id("cor").map_err(|_| unavailable())?,
+            checked_at: time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+                .map_err(|_| unavailable())?,
             safe_summary: Some(
                 "Connection readiness was not observed: the LiteSPM package service is not qualified, so no provider was contacted."
                     .to_owned(),

@@ -941,6 +941,12 @@ impl OpenCodeServer {
     }
 }
 
+impl crate::agents::host_supervisor::RetainedNativeHost for OpenCodeServer {
+    fn stop_and_observe_exit(&mut self) -> bool {
+        matches!(self.stop(), OpenCodeProcessState::Exited)
+    }
+}
+
 /// Wait for evidence from the owned process that its native server bind
 /// succeeded. The reader continues draining stdout after readiness so a later
 /// diagnostic cannot fill the pipe and stall the server process.
