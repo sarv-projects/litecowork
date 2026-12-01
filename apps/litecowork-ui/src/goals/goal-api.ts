@@ -49,7 +49,7 @@ export type GoalOptionPage<T> = { items: T[]; next_cursor: string | null };
 export type GoalTransport = (path: string, init: RequestInit) => Promise<Response>;
 
 export interface GoalApi {
-  list(cursor?: string, signal?: AbortSignal): Promise<GoalPage>;
+  list(cursor?: string, signal?: AbortSignal, limit?: number): Promise<GoalPage>;
   get(goalId: string, signal?: AbortSignal): Promise<Goal>;
   create(coworkerId: string | null, revision: GoalRevisionInput, requestId: string): Promise<Goal>;
   revise(goalId: string, expectedVersion: number, revision: GoalRevisionInput, requestId: string): Promise<Goal>;
@@ -209,8 +209,9 @@ export function createGoalApi(workspaceId: string, transport: GoalTransport): Go
     body: JSON.stringify(body),
   });
   return {
-    async list(cursor, signal) {
-      const query = new URLSearchParams({ limit: "50" });
+    async list(cursor, signal, limit = 50) {
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("Goal list limit must be between 1 and 100.");
+      const query = new URLSearchParams({ limit: String(limit) });
       if (cursor) query.set("cursor", cursor);
       const body = object(await (await request(`/v1/goals?${query}`, { signal })).json());
       if (!Array.isArray(body.items)) throw new Error("Invalid Goal page.");

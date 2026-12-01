@@ -780,6 +780,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/tasks/{taskId}/proposed-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Owner-facing Runtime-local pending plan proposal staged by a planning session for Accept. Missing or expired rows return an empty items list. This projection never invents steps and never implies an accepted PlanRevision. */
+        get: operations["getTaskProposedPlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/{taskId}/plan-revisions": {
         parameters: {
             query?: never;
@@ -813,6 +830,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/tasks/{taskId}/attempts/prepare-isolation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Authenticated route plans an Attempt-private CandidateLaunchPlan, writes a Runtime-local preparation journal intent, starts a held Bubblewrap Environment scope when host prerequisites are Ready, and persists a Runtime-local IsolationAttestation from observed held-scope dimensions. Network enforcement remains UNKNOWN until a positive network probe exists; Attempt admission still fails closed until every required dimension is ENFORCED. This route does not admit an Attempt or start a native harness. */
+        post: operations["prepareTaskAttemptIsolation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/tasks/{taskId}/attempts": {
         parameters: {
             query?: never;
@@ -822,7 +856,7 @@ export type paths = {
         };
         get: operations["listTaskAttempts"];
         put?: never;
-        /** @description TARGET ONLY; no Operator handler is currently mounted. Admission is owner-authorized only after a fresh ATTEMPT_PRIVATE Environment is prepared and attested outside SQLite by a trusted idle supervisor holding the exact probed scope. Runtime writes a private recovery intent before provider creation; no native harness, tool server, credential or user code may start before admission. In one transaction recheck Workspace, Task version/status, accepted plan, READY Step, current Runtime incarnation and replay identity, then persist the public Environment identity, Attempt, Step binding, lease, STARTING AgentSession and receipt. Resolve the exact receipt, then use a one-time private handoff to start the native provider inside the held scope. The service selects the current lead; request data cannot assert Runtime, AgentBinding, Environment, attestation, grant, lease, provider handle or transcript. If storage admission fails after preparation, destroy or quarantine the unbound Environment before retry. */
+        /** @description Authenticated route is mounted and fail-closes with DEPENDENCY_UNAVAILABLE until a current-incarnation IsolationAttestation from a held ATTEMPT_PRIVATE Environment is available to the Runtime-local store. Full admission remains owner-authorized only after that attestation: Runtime writes a private recovery intent before provider creation; no native harness, tool server, credential or user code may start before admission. In one transaction recheck Workspace, Task version/status, accepted plan, READY Step, current Runtime incarnation and replay identity, then persist the public Environment identity, Attempt, Step binding, lease, STARTING AgentSession and receipt. Resolve the exact receipt, then use a one-time private handoff to start the native provider inside the held scope. The service selects the current lead; request data cannot assert Runtime, AgentBinding, Environment, attestation, grant, lease, provider handle or transcript. If storage admission fails after preparation, destroy or quarantine the unbound Environment before retry. */
         post: operations["admitTaskAttempt"];
         delete?: never;
         options?: never;
@@ -2275,6 +2309,80 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/connections/device-authorization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Begin GitHub App device authorization (no browser callback)
+         * @description Starts a Workspace-scoped AuthAttempt for GitHub App user-to-server device flow. Returns only the user-visible verification URI and user code to the authenticated settings surface. Device codes and token bytes never enter this response, events, or logs. Target until ConnectionService is mounted.
+         */
+        post: operations["beginConnectionDeviceAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connections/device-authorization/availability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Probe Connect GitHub readiness without starting an AuthAttempt
+         * @description Returns whether a GitHub App client ID is configured and whether the OS keystore answered a non-secret availability probe. Never returns client IDs, tokens, device codes, or SecretRef locators.
+         */
+        get: operations["getConnectionDeviceAuthorizationAvailability"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connections/device-authorization/{authAttemptId}/poll": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Poll a pending device authorization AuthAttempt */
+        post: operations["pollConnectionDeviceAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connections/device-authorization/{authAttemptId}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel a pending device authorization AuthAttempt */
+        post: operations["cancelConnectionDeviceAuthorization"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/connections/{connectionId}": {
         parameters: {
             query?: never;
@@ -2301,6 +2409,57 @@ export type paths = {
         get?: never;
         put?: never;
         post: operations["disconnectConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connections/{connectionId}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Owner-issue an ACTIVE connector read grant for github.issues.read scoped to an exact Connection and repository under a Conversation. Requires a CONNECTED Connection. CONNECTED status alone never invents a grant. Responses never include tokens or SecretRef IDs. */
+        post: operations["issueConnectorReadGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connections/{connectionId}/golden-read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Request the golden GitHub issues read through the Capability Broker. Requires a CONNECTED Connection, an explicit connector read grant, and Invocation admission. CONNECTED status alone is never sufficient. Responses never include tokens or SecretRef IDs. Until grant load and Invocation admission are wired, the Operator fails closed. */
+        post: operations["requestGoldenRead"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/connections/{connectionId}/golden-write": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Request the golden GitHub issue-comment write through the Capability Broker. Requires CONNECTED Connection, exact Approval for the action digest, Invocation admission and token broker resolution. CONNECTED status alone never dispatches. Responses never include tokens or SecretRef IDs. Until Approval and admission are wired, the Operator fails closed. */
+        post: operations["requestGoldenWrite"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3268,7 +3427,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** @description Issues one host-owned MCP App frame and its sandbox contract. The App's server identity, resource URI, and content digest are resolved from the MCP capability host this Runtime already observes, never from the request body, so a client cannot claim another server's identity. The frame origin is host-assigned, the iframe sandbox never carries allow-same-origin, forms, popups, downloads, or top navigation, and the Content-Security-Policy applies default-src 'none' with only the exact declared domains. An absent or invalid declaration blocks every external connection and resource; the host never invents a fallback domain. The response carries the host-issued per-frame nonce that the desktop injects into the isolated frame. This route issues the frame contract only: it fetches no App bytes and dispatches no tool call. */
+        /** @description Issues a host-owned MCP App frame descriptor only after its server identity, resource URI and content digest have been resolved from the Runtime-observed MCP capability host named by `host_instance_id` (`RuntimeCapabilityRef::McpSkill`); callers cannot choose those identities in the request body. This is observed-host plumbing, not a Connection/Invocation grant check and not proof that a live MCP Connection or CapabilityInvocation exists. This operation does not fetch App bytes, dispatch a tool call, or by itself prove that the desktop WebView is an isolated, protocol-conformant host. The desktop MUST select the host profile defined by the pinned MCP Apps revision: a web host uses its distinct-origin sandbox proxy and restricted inner frame; a desktop/native host uses its separately specified direct-frame path only when the native host boundary is proven. The frame MUST NOT share LiteCowork's privileged host origin. Do not infer a safe sandbox from a particular allow-same-origin flag alone. The response carries a host-issued per-frame nonce used by later message validation against that frame; this route alone does not make App support available on any platform and does not forward tool calls through CapabilityInvocation. */
         post: operations["issueMcpAppFrame"];
         delete?: never;
         options?: never;
@@ -3285,7 +3444,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** @description Validates one App bridge message against the host-issued frame. The frame identity, the exact origin, the host-issued nonce, the bridge method allowlist, the payload size bound, and the credential check are all enforced before anything is accepted. A forged message, a CORS escape, a replayed nonce, an unknown method, or a payload that carries a credential is refused. The route validates and normalizes the message only; a tool call is dispatched solely through the CapabilityInvocation path with its own grant, Effect, and audit. */
+        /** @description Validates one App bridge message against the host-issued frame. The frame identity, the exact origin, equality with the host-issued per-frame nonce, the bridge method allowlist, the payload size bound, and the credential check are all enforced before anything is accepted. A forged message, a CORS escape, a wrong or missing nonce, an unknown method, or a payload that carries a credential is refused. This route does not maintain a single-use replay ledger for the nonce: a matching nonce remains acceptable until the frame expires. The route validates and normalizes the message only; a tool call is dispatched solely through the CapabilityInvocation path with its own grant, Effect, and audit when that owner path exists. */
         post: operations["validateMcpAppMessage"];
         delete?: never;
         options?: never;
@@ -3768,12 +3927,93 @@ export type components = {
             external_provider_ref: string;
             account_ref?: string | null;
             /** @enum {string} */
-            status: "CONNECTING" | "CONNECTED" | "DEGRADED" | "REAUTH_REQUIRED" | "DISCONNECTED";
+            status: "CONNECTING" | "CONNECTED" | "DEGRADED" | "REAUTH_REQUIRED" | "DISCONNECTED" | "REVOKED";
+            /** @enum {string} */
+            remote_revocation: "CONFIRMED" | "OWNER_ACTION_REQUIRED" | "NOT_ATTEMPTED";
             /** Format: date-time */
             created_at: string;
             /** Format: date-time */
             updated_at: string;
             version: number;
+        };
+        IssueConnectorReadGrantRequest: {
+            conversation_id: string;
+            repository_owner: string;
+            repository_name: string;
+            /** Format: date-time */
+            expires_at?: string | null;
+        };
+        ConnectorReadGrant: {
+            capability_grant_id: string;
+            connection_id: string;
+            conversation_id: string | null;
+            /** @constant */
+            operation_id: "github.issues.read";
+            repository_owner: string;
+            repository_name: string;
+            /** Format: date-time */
+            expires_at: string;
+        };
+        GoldenReadRequest: {
+            repository_owner: string;
+            repository_name: string;
+        };
+        GoldenReadResult: {
+            connection_id: string;
+            repository: string;
+            /** @constant */
+            operation_id: "github.issues.read";
+            http_status: number;
+            body_bytes: number;
+            truncated: boolean;
+        };
+        GoldenWriteRequest: {
+            repository_owner: string;
+            repository_name: string;
+            issue_number: number;
+            body: string;
+        };
+        GoldenWriteResult: {
+            connection_id: string;
+            repository: string;
+            issue_number: number;
+            /** @constant */
+            operation_id: "github.issues.comment.create";
+            http_status: number;
+        };
+        BeginConnectionDeviceAuthorization: {
+            workspace_id: string;
+            /**
+             * @description Fixed GitHub App provider identity for this golden Connection
+             * @default github.app
+             */
+            provider_ref: string;
+        };
+        DeviceAuthorizationView: {
+            auth_attempt_id: string;
+            version: number;
+            /** @enum {string} */
+            state: "PENDING";
+            /** @constant */
+            verification_uri: "https://github.com/login/device";
+            user_code: string;
+            /** Format: date-time */
+            expires_at: string;
+            poll_interval_seconds: number;
+            /** @description Provider App permission summary (Issues write); not a LiteCowork grant */
+            requested_permissions: string[];
+        };
+        DeviceAuthorizationAvailability: {
+            app_client_configured: boolean;
+            /** @enum {string} */
+            keystore: "AVAILABLE" | "UNAVAILABLE" | "UNKNOWN";
+        };
+        DeviceAuthorizationStateView: {
+            auth_attempt_id: string;
+            version: number;
+            /** @enum {string} */
+            state: "PENDING" | "AUTHORIZED" | "CANCELLED" | "DENIED" | "EXPIRED";
+            connection_id?: string | null;
         };
         ConnectionPage: {
             items: components["schemas"]["Connection"][];
@@ -4460,6 +4700,17 @@ export type components = {
             required_capabilities: components["schemas"]["CapabilityRequirement"][];
             acceptance_criteria: components["schemas"]["AcceptanceCriterion"][];
         };
+        ProposedPlanStep: {
+            title: string;
+            objective: string;
+            logical_key?: string | null;
+            dependencies: string[];
+        };
+        ProposedPlanResponse: {
+            items: components["schemas"]["ProposedPlanStep"][];
+            task_spec_revision?: number | null;
+            agent_session_id?: string | null;
+        };
         PlanRevision: {
             task_id: string;
             revision: number;
@@ -4625,6 +4876,31 @@ export type components = {
         AttemptAdmissionReceipt: {
             attempt: components["schemas"]["Attempt"];
             receipt: components["schemas"]["CommandReceipt"];
+        };
+        /** @description Runtime-local IsolationAttestation summary returned after a held Bubblewrap scope was observed. Not an Attempt admission receipt and not a capability grant. */
+        AttemptIsolationPreparationReceipt: {
+            attempt_id: string;
+            environment_id: string;
+            workspace_id: string;
+            task_id: string;
+            runtime_id: string;
+            runtime_incarnation_id: string;
+            normalized_policy_digest: string;
+            pinned_input_set_digest: string;
+            readable_root_set_digest: string;
+            writable_root_set_digest: string;
+            /** @enum {string} */
+            filesystem_enforcement: "ENFORCED" | "NOT_ENFORCED" | "UNKNOWN";
+            /** @enum {string} */
+            process_tree_enforcement: "ENFORCED" | "NOT_ENFORCED" | "UNKNOWN";
+            /** @enum {string} */
+            network_enforcement: "ENFORCED" | "NOT_ENFORCED" | "UNKNOWN";
+            /** @enum {string} */
+            resource_limit_enforcement: "ENFORCED" | "NOT_ENFORCED" | "UNKNOWN";
+            observed_at_ms: number;
+            expires_at_ms: number;
+            idempotency_key: string;
+            request_digest: string;
         };
         RuntimeIncarnation: {
             runtime_incarnation_id: string;
@@ -5570,10 +5846,40 @@ export type components = {
             /** Format: date-time */
             created_at: string;
         };
-        SteerTaskRequest: {
+        /** @description Text steering or a revision-bound diff-comment batch. Review batches are CHAT_ONLY and cannot approve, mutate TaskSpec, or write Effects. The server enforces a 65,536-byte canonical request limit, including UTF-8 comment bodies. */
+        SteerTaskRequest: components["schemas"]["SteerTaskTextRequest"] | components["schemas"]["SteerTaskReviewBatchRequest"];
+        SteerTaskTextRequest: {
             message: string;
             /** @enum {string} */
-            classification?: "CHAT_ONLY" | "TASK_SPEC_CHANGE" | "PLAN_HINT" | "URGENT_INTERRUPT" | "CANCEL";
+            classification: "CHAT_ONLY" | "TASK_SPEC_CHANGE" | "PLAN_HINT" | "URGENT_INTERRUPT" | "CANCEL";
+            expected_task_spec_revision?: number;
+        } & unknown;
+        SteerTaskReviewBatchRequest: {
+            /** @constant */
+            classification: "CHAT_ONLY";
+            expected_task_spec_revision: number;
+            review_comment_batch: components["schemas"]["TaskReviewCommentBatch"];
+        };
+        TaskReviewCommentBatch: {
+            /** @description Exact immutable Git object or owner-issued source snapshot identity for the displayed base. */
+            base_revision: string;
+            /** @description Exact immutable Git object or owner-issued source snapshot identity for the displayed result. */
+            result_revision: string;
+            /** @description SHA-256 of the canonical bounded diff bytes bound to the two source revisions. */
+            diff_digest: string;
+            comments: components["schemas"]["TaskReviewComment"][];
+        };
+        TaskReviewComment: {
+            /** @description Normalized Workspace-relative POSIX path. Server rejects absolute/drive/UNC paths */
+            path: string;
+            /** @enum {string} */
+            side: "BASE" | "RESULT";
+            start_line: number;
+            end_line: number;
+            /** @description SHA-256 of the exact selected line bytes together with the bound source revision and path. */
+            selected_lines_digest: string;
+            /** @description User-authored comment. Server also enforces the total UTF-8 request byte bound. */
+            body: string;
         };
         ChangeLeadAgentRequest: {
             expected_task_spec_revision: number;
@@ -9371,6 +9677,30 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getTaskProposedPlan: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pending proposed plan steps (may be empty) */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposedPlanResponse"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     listPlanRevisions: {
         parameters: {
             query?: never;
@@ -9452,6 +9782,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Step"][];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    prepareTaskAttemptIsolation: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Held-scope IsolationAttestation persisted for later Attempt admission */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttemptIsolationPreparationReceipt"];
+                };
+            };
+            /** @description Live held Environment scope, observation, or Runtime-local stores are unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             default: components["responses"]["Error"];
@@ -12183,7 +12547,7 @@ export interface operations {
     listConnections: {
         parameters: {
             query?: {
-                status?: "CONNECTING" | "CONNECTED" | "DEGRADED" | "REAUTH_REQUIRED" | "DISCONNECTED";
+                status?: "CONNECTING" | "CONNECTED" | "DEGRADED" | "REAUTH_REQUIRED" | "DISCONNECTED" | "REVOKED";
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
             };
@@ -12200,6 +12564,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectionPage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    beginConnectionDeviceAuthorization: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BeginConnectionDeviceAuthorization"];
+            };
+        };
+        responses: {
+            /** @description Device authorization pending */
+            201: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceAuthorizationView"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getConnectionDeviceAuthorizationAvailability: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Non-secret Connect readiness */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceAuthorizationAvailability"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    pollConnectionDeviceAuthorization: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Expected aggregate version as a decimal integer for optimistic concurrency. Current Operator parsers also accept a decimal value surrounded by double quotes. */
+                "If-Match": components["parameters"]["IfMatch"];
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                authAttemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current device authorization state without secrets */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceAuthorizationStateView"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    cancelConnectionDeviceAuthorization: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Expected aggregate version as a decimal integer for optimistic concurrency. Current Operator parsers also accept a decimal value surrounded by double quotes. */
+                "If-Match": components["parameters"]["IfMatch"];
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                authAttemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description AuthAttempt cancelled; no usable Connection was created */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceAuthorizationStateView"];
                 };
             };
             default: components["responses"]["Error"];
@@ -12250,6 +12720,102 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Connection"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    issueConnectorReadGrant: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueConnectorReadGrantRequest"];
+            };
+        };
+        responses: {
+            /** @description Exact idempotent replay of the prior grant */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorReadGrant"];
+                };
+            };
+            /** @description Connector read grant committed */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectorReadGrant"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    requestGoldenRead: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoldenReadRequest"];
+            };
+        };
+        responses: {
+            /** @description Bounded golden-read projection without credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoldenReadResult"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    requestGoldenWrite: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                connectionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoldenWriteRequest"];
+            };
+        };
+        responses: {
+            /** @description Bounded golden-write receipt without credentials */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoldenWriteResult"];
                 };
             };
             default: components["responses"]["Error"];

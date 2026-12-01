@@ -58,7 +58,14 @@ async function waitForNavigationDrawerVisible(label) {
 }
 
 async function openNavigationByPointer() {
-  const containerSelector = await evaluate("document.querySelector('.conversation-navigation-toggle') ? '.conversation-top-breadcrumbs' : '.topbar'");
+  const containerSelector = await evaluate(`(() => {
+    const conversationToggle = document.querySelector('.conversation-navigation-toggle');
+    const style = conversationToggle ? getComputedStyle(conversationToggle) : null;
+    const conversationToggleIsVisible = Boolean(
+      conversationToggle && style?.display !== 'none' && style?.visibility === 'visible' && conversationToggle.getClientRects().length > 0,
+    );
+    return conversationToggleIsVisible ? '.conversation-top-breadcrumbs' : '.topbar';
+  })()`);
   await evaluate(`document.querySelector(${JSON.stringify(containerSelector)} + " .mobile-navigation-toggle")?.scrollIntoView({ block: "nearest" })`);
   await clickButtonContainingByPointer(["open main navigation"], containerSelector);
 }
@@ -253,10 +260,10 @@ async function clickHarness(method, ...args) {
 }
 
 async function pressKey(key, modifiers = 0, emitCharacter = false) {
-  const codes = { Tab: 9, Escape: 27, Enter: 13, Space: 32, "Control+a": 65 };
+  const codes = { Tab: 9, Escape: 27, Enter: 13, Space: 32, "Control+a": 65, ArrowLeft: 37, ArrowRight: 39, Home: 36, End: 35, n: 78, N: 78 };
   const base = key.startsWith("Control+") ? key.slice("Control+".length) : key;
   const code = codes[key] ?? codes[base] ?? 0;
-  const event = { key: key === "Space" ? " " : base, code: key === "Space" ? "Space" : base, modifiers, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
+  const event = { key: key === "Space" ? " " : base, code: key === "Space" ? "Space" : base.length === 1 ? `Key${base.toUpperCase()}` : base, modifiers, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code };
   await cdp("Input.dispatchKeyEvent", {
     type: "keyDown", ...event,
   });
@@ -301,6 +308,18 @@ async function typeInputValue(selector, text) {
   await evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
   await cdp("Input.insertText", { text });
   await waitFor(() => evaluate(`document.querySelector(${JSON.stringify(selector)})?.value === ${JSON.stringify(text)}`), `${selector} value`);
+}
+
+async function clearInputValue(selector) {
+  await waitFor(() => evaluate(`(() => { const input = document.querySelector(${JSON.stringify(selector)}); return Boolean(input && !input.disabled); })()`), `${selector} enabled input before clear`);
+  await evaluate(`(() => {
+    const input = document.querySelector(${JSON.stringify(selector)});
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    setter.call(input, "");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  })()`);
+  await waitFor(() => evaluate(`document.querySelector(${JSON.stringify(selector)})?.value === ""`), `${selector} cleared`);
 }
 
 async function selectResourceUploadFiles(files) {
@@ -545,6 +564,7 @@ async function typeWorkspaceName(text) {
 
 async function openDirtyResource() {
   await clickHarness("resetResource");
+  await waitFor(() => evaluate("document.querySelector('[data-presentation-fixture]') === null"), "previous presentation fixture unmounted before Resource editor");
   await waitFor(() => evaluate("document.querySelector('#resource-revision-title')?.textContent === 'A.txt'"), "Resource A editor");
   await waitFor(() => evaluate("[...document.querySelectorAll('button')].some(button => button.textContent.trim() === 'Edit small text file')"), "Resource A text controls");
   await clickButton("Edit small text file");
@@ -776,6 +796,7 @@ async function runMarkdownChecks() {
 
 async function runContextDocumentDeletionChecks() {
   const checks = [];
+  let calls;
   await clickHarness("resetResource");
   await waitFor(() => evaluate("document.querySelector('#resource-revision-title')?.textContent === 'A.txt'"), "Resource A before deletion owner-scope check");
   await clickHarness("setResourceContextDocumentOwner", "COWORKER_NOTES", "workspace-a");
@@ -968,7 +989,7 @@ async function runConversationChecks() {
     const sidebar = document.querySelector('#main-navigation');
     return {
       newChat: Boolean(sidebar?.querySelector('.sidebar-new-chat-pill')),
-      recentChats: Boolean(sidebar?.querySelector('.sidebar-recent-chats-wrap')),
+      recents: Boolean(sidebar?.querySelector('.recents-sidebar')),
       projects: [...(sidebar?.querySelectorAll('button') ?? [])].some(button => button.textContent.includes('Projects')),
       needsYou: [...(sidebar?.querySelectorAll('button') ?? [])].some(button => button.textContent.includes('Needs You')),
       settings: Boolean(sidebar?.querySelector('.sidebar-settings-btn')),
@@ -976,7 +997,7 @@ async function runConversationChecks() {
       inventedCount: Boolean(sidebar?.querySelector('.sidebar-section-count')),
     };
   })()`);
-  assert.deepEqual(directDestinations, { newChat: true, recentChats: true, projects: true, needsYou: true, settings: true, more: true, inventedCount: false }, "the compact shell exposes core destinations without invented counts");
+  assert.deepEqual(directDestinations, { newChat: true, recents: true, projects: true, needsYou: true, settings: true, more: true, inventedCount: false }, "the compact shell exposes core destinations without invented counts");
   await clickButtonContaining(["projects"]);
   await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Projects'"), "Workspace-backed Projects page");
   assert.equal(await evaluate("document.querySelector('.workspace-project-card h2')?.textContent"), "Workspace A", "Projects reflects the existing Workspace projection");
@@ -993,11 +1014,11 @@ async function runConversationChecks() {
   await pressKey("Enter", 0, true);
   await waitFor(() => evaluate("document.querySelector('.sidebar-more')?.open === true"), "keyboard-open More disclosure");
   assert.equal(await evaluate("document.querySelector('.sidebar-more summary')?.matches(':focus-visible')"), true, "More remains visibly focused when opened from the keyboard");
+  await evaluate("document.querySelector('.sidebar-new-menu summary')?.click()");
   await clickButtonContaining(["new task"]);
-  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'New task'"), "New Task route through More");
-  assert.equal(await evaluate("document.querySelector('.sidebar-more summary')?.textContent.includes('New task')"), true, "More identifies its active secondary destination");
-  assert.equal(await evaluate("document.querySelector('.sidebar-more button[aria-current=page]')?.textContent.includes('New task')"), true, "the active secondary route is marked for assistive technology");
-  checks.push("A-123 More opens by keyboard and identifies the active secondary route");
+  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'New task'"), "explicit New Task action");
+  assert.equal(await evaluate("document.querySelector('.sidebar-new-menu button[aria-current=page]')?.textContent.includes('New Task')"), true, "New Task is marked as the selected explicit action");
+  checks.push("New Task opens the existing Home composer through its explicit New action");
 
   await cdp("Emulation.setDeviceMetricsOverride", { width: 800, height: 900, deviceScaleFactor: 1, mobile: false });
   await waitFor(() => evaluate("window.innerWidth <= 900 && Boolean(document.querySelector('.mobile-navigation-toggle'))"), "narrow shell navigation controls");
@@ -1069,10 +1090,9 @@ async function runConversationChecks() {
   await clickHarness("configureConversationList", "empty");
   await clickHarness("mountProductionApp", "first-use-conversation");
   await waitFor(() => evaluate("Boolean(document.querySelector('.sidebar-workspace-switcher'))"), "production App shell for empty Conversation");
-  await evaluate("document.querySelector('.sidebar-more summary')?.click()");
-  await waitFor(() => evaluate("document.querySelector('.sidebar-more')?.open === true"), "More before opening the Home Task composer");
+  await evaluate("document.querySelector('.sidebar-new-menu summary')?.click()");
   await clickButtonContaining(["new task"]);
-  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'New task'"), "production Home route through More");
+  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'New task'"), "production explicit New Task action");
   await waitFor(() => evaluate("Boolean(document.querySelector('#task-draft'))"), "production Home Task composer");
   await evaluate("document.querySelector('#task-draft').focus()");
   await pressKey("Tab");
@@ -1176,9 +1196,9 @@ async function runConversationChecks() {
 
   await clickHarness("configureConversationList", "single");
   await clickHarness("mountProductionApp", "first-use-conversation");
-  await waitFor(() => evaluate("document.querySelector('.sidebar-recent-chats-wrap')?.textContent.includes('Conversation A')"), "saved Conversation in Recent Chats");
-  assert.equal(await evaluate("document.querySelector('.sidebar-chat-item-row[aria-current=true]')?.textContent.includes('Conversation A')"), true, "the selected saved Conversation is marked in the compact sidebar");
-  checks.push("the compact sidebar projects and marks the selected saved Conversation");
+  await waitFor(() => evaluate("document.querySelector('.recents-sidebar-list')?.textContent.includes('Conversation A')"), "saved Conversation in Recents");
+  assert.equal(await evaluate("document.querySelector('.recents-sidebar-item')?.textContent.includes('Conversation A')"), true, "the selected Workspace Conversation appears in the compact Recents preview");
+  checks.push("the compact sidebar projects an owner-backed Conversation in Recents");
 
   await clickButtonContaining(["settings"]);
   await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'Settings'"), "Settings for presentation preference");
@@ -1243,12 +1263,856 @@ async function runConversationChecks() {
   return checks;
 }
 
+async function runRecentsChecks() {
+  const checks = [];
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("failNextRecentTaskList");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("Boolean(document.querySelector('#main-navigation .recents-sidebar'))"), "production Recents preview");
+  await waitFor(() => evaluate("document.querySelector('.recents-sidebar-list')?.textContent.includes('Conversation A') === true"), "available owner rows beside a failed Task source");
+  await waitFor(() => evaluate("document.querySelector('.recents-sidebar-note[role=status]')?.textContent.includes('Some recent-work sources are unavailable') === true"), "partial-source status in the sidebar");
+  await clickButton("Retry Tasks", ".recents-sidebar");
+  await waitFor(() => evaluate("document.querySelector('.recents-sidebar-list')?.textContent.includes('Task A') === true"), "independent Task source retry");
+  await clickButton("Recents", ".recents-sidebar-heading");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "full Recents destination");
+  await waitFor(() => evaluate("document.querySelectorAll('.recents-list .recents-row').length === 4"), "mixed current-Workspace owner rows");
+  const listCalls = await currentCalls();
+  for (const command of ["list_conversations", "list_tasks", "goal_request", "artifact_read"]) {
+    assert.ok(listCalls.some(call => call.command === command && call.args.workspaceId === "workspace-a"), `${command} is scoped to the selected Workspace`);
+  }
+  const recentListCalls = listCalls.filter(call => call.command === "list_tasks"
+    || (call.command === "goal_request" && call.args.operation === "list")
+    || (call.command === "artifact_read" && call.args.operation === "list"));
+  assert.ok(recentListCalls.length >= 4, "Recents queried each owner list endpoint");
+  assert.ok(recentListCalls.every(call => call.args.limit === 10), `each Recents first-page request is bounded to ten rows: ${JSON.stringify(recentListCalls)}`);
+  assert.ok(listCalls.some(call => call.command === "list_conversations" && call.args.limit === 10), "Recents requests a bounded Conversation first page alongside the active Conversation history load");
+  assert.equal(await evaluate("document.querySelector('.recents-list')?.textContent.includes('Created')"), true, "timestamp semantics are labelled Created");
+  checks.push("T25 merges only bounded, current-Workspace owner pages and reports partial failure independently");
+
+  await clickButton("Tasks", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelectorAll('.recents-list .recents-row').length === 1 && document.querySelector('.recents-list')?.textContent.includes('Task A')"), "Task filter");
+  assert.equal(await evaluate("document.querySelector('.recents-list')?.textContent.includes('Conversation A')"), false, "Task remains a distinct owner object from Conversation");
+  await clickButton("Saved", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Artifact A') === true"), "Saved Artifact filter");
+  assert.equal(await evaluate("document.querySelector('.recents-saved-note')?.textContent.includes('Saved Views are not available yet')"), true, "unserved Saved Views are disclosed instead of implied");
+  assert.equal(await evaluate("document.querySelectorAll('.recents-list .recents-row').length"), 1, "Saved includes only the committed SAVED Artifact fixture");
+  const savedCalls = await currentCalls();
+  assert.ok(savedCalls.some(call => call.command === "artifact_read" && call.args.operation === "library" && call.args.limit === 10), "the Saved filter uses a bounded SAVED Artifact owner list");
+  checks.push("Task and Saved filters preserve owner distinctions and do not imply Saved View support");
+
+  await clickButton("All", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelectorAll('.recents-list .recents-row').length === 4"), "return to all recent work");
+  await clickButtonContaining(["conversation a"], ".recents-list");
+  try {
+    await waitFor(() => evaluate("document.querySelector('.conversation-top-breadcrumbs .crumb-title')?.textContent === 'Conversation A'"), "owner-verified Conversation deep link");
+  } catch (error) {
+    const observed = await evaluate("({ title: document.querySelector('.conversation-top-breadcrumbs .crumb-title')?.textContent ?? null, selected: document.querySelector('.conversation-list .conversation-row[aria-current=page]')?.outerHTML ?? null, calls: window.litecoworkHarness.calls().slice(-20) })");
+    throw new Error(`${error.message}; rendered open evidence: ${JSON.stringify(observed)}`);
+  }
+  const openCalls = await currentCalls();
+  const detailRead = openCalls.find(call => call.command === "get_conversation");
+  assert.deepEqual(detailRead?.args, { workspaceId: "workspace-a", conversationId: "conversation-a" }, "opening a Recents Conversation re-reads that exact current Workspace owner detail");
+  checks.push("opening a Conversation from Recents re-reads the exact owner detail before navigating");
+
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "return to Recents before Task deep link");
+  await clickButton("Tasks", ".recents-filters");
+  await clickButtonContaining(["task a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.task-detail-panel .task-objective-heading h2')?.textContent === 'Task A'"), "owner-verified Task deep link");
+  const taskRead = (await currentCalls()).find(call => call.command === "get_task");
+  assert.deepEqual(taskRead?.args, { workspaceId: "workspace-a", taskId: "task-a" }, "opening a Recents Task re-reads that exact current Workspace owner detail");
+  checks.push("opening a Task from Recents re-reads the exact owner detail before navigating to Work");
+
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "return to Recents before stale Task recovery");
+  await clickButton("Tasks", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Task A') === true"), "Task row before stale owner recovery");
+  await clickHarness("deleteTaskBeforeNextRecentDetail");
+  await clickHarness("clearCalls");
+  await clickButtonContaining(["task a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.recents-state')?.textContent.includes('deleted before its detail read') === true"), "stale Task owner detail disclosure");
+  await waitFor(() => evaluate("document.querySelector('.recents-list .recents-row') === null"), "stale Task row removed by refreshed owner list");
+  const staleTaskCalls = await currentCalls();
+  assert.deepEqual(staleTaskCalls.filter(call => call.command === "get_task").map(call => call.args), [{ workspaceId: "workspace-a", taskId: "task-a" }], "stale row resolution reads only its exact owner detail");
+  assert.equal(staleTaskCalls.filter(call => call.command === "list_tasks").length, 1, "a missing owner detail refreshes that owner's list for repair");
+  checks.push("a deleted Task fails closed, stays in Recents until its owner list refresh removes it, and shows the read error");
+
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "return to Recents before Goal deep link");
+  await clickButton("Goals", ".recents-filters");
+  await clickButtonContaining(["goal a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.goal-detail-heading h2')?.textContent === 'Goal A'"), "owner-verified Goal deep link");
+  const goalRead = (await currentCalls()).find(call => call.command === "goal_request" && call.args.operation === "get");
+  assert.equal(goalRead?.args.workspaceId, "workspace-a", "opening a Recents Goal is re-read in the selected Workspace");
+  assert.equal(goalRead?.args.goalId, "goal-a", "opening a Recents Goal re-reads its exact owner identity");
+  checks.push("opening a Goal from Recents re-reads the exact owner detail before navigating");
+
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "return to Recents before Artifact deep link");
+  await clickButton("All", ".recents-filters");
+  await clickButtonContaining(["artifact a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.artifact-workbench h2')?.textContent === 'Artifact A'"), "owner-verified Artifact deep link");
+  const artifactRead = (await currentCalls()).find(call => call.command === "artifact_read" && call.args.operation === "get");
+  assert.equal(artifactRead?.args.workspaceId, "workspace-a", "opening a Recents Artifact is re-read in the selected Workspace");
+  assert.equal(artifactRead?.args.artifactId, "artifact-a", "opening a Recents Artifact re-reads its exact owner identity");
+  checks.push("opening an Artifact from Recents re-reads the exact owner detail before navigating");
+
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "Recents before revoked Conversation recovery");
+  await clickButton("Chats", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Conversation A') === true"), "Conversation row before owner revocation");
+  await clickHarness("deleteConversationBeforeNextRecentDetail");
+  await clickHarness("clearCalls");
+  await clickButtonContaining(["conversation a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.recents-state')?.textContent.includes('Conversation was revoked') === true"), "revoked Conversation detail disclosure");
+  await waitFor(() => evaluate("document.querySelector('.recents-list .recents-row') === null"), "revoked Conversation row removed by owner refresh");
+  const staleConversationCalls = await currentCalls();
+  assert.deepEqual(staleConversationCalls.filter(call => call.command === "get_conversation").map(call => call.args), [{ workspaceId: "workspace-a", conversationId: "conversation-a" }], "revoked Conversation is re-read by exact owner identity");
+  assert.equal(staleConversationCalls.filter(call => call.command === "list_conversations" && call.args.limit === 10).length, 1, "Conversation repair refreshes only the owner-backed Recents list");
+  assert.equal(await evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), true, "revoked Conversation does not navigate from cached data");
+  checks.push("a revoked Conversation fails closed, refreshes only its owner list, and does not navigate from cached data");
+
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "Recents before revoked Goal recovery");
+  await clickButton("Goals", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Goal A') === true"), "Goal row before owner revocation");
+  await clickHarness("deleteGoalBeforeNextRecentDetail");
+  await clickHarness("clearCalls");
+  await clickButtonContaining(["goal a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.recents-state')?.textContent.includes('Goal was revoked') === true"), "revoked Goal detail disclosure");
+  await waitFor(() => evaluate("document.querySelector('.recents-list .recents-row') === null"), "revoked Goal row removed by owner refresh");
+  const staleGoalCalls = await currentCalls();
+  assert.equal(staleGoalCalls.filter(call => call.command === "goal_request" && call.args.operation === "get").length, 1, "revoked Goal is re-read by exact owner identity");
+  assert.equal(staleGoalCalls.filter(call => call.command === "goal_request" && call.args.operation === "list").length, 1, "Goal repair refreshes only the owner-backed Recents list");
+  assert.equal(await evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), true, "revoked Goal does not navigate from cached data");
+  checks.push("a revoked Goal fails closed, refreshes only its owner list, and does not navigate from cached data");
+
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "Recents before revoked Artifact recovery");
+  await clickButton("Saved", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Artifact A') === true"), "Saved Artifact row before owner revocation");
+  await clickHarness("deleteArtifactBeforeNextRecentDetail");
+  await clickHarness("clearCalls");
+  await clickButtonContaining(["artifact a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.recents-state')?.textContent.includes('Artifact was revoked') === true"), "revoked Artifact detail disclosure");
+  await waitFor(() => evaluate("document.querySelector('.recents-list .recents-row') === null"), "revoked Artifact row removed by owner refresh");
+  const staleArtifactCalls = await currentCalls();
+  assert.equal(staleArtifactCalls.filter(call => call.command === "artifact_read" && call.args.operation === "get").length, 1, "revoked Artifact is re-read by exact owner identity");
+  assert.equal(staleArtifactCalls.filter(call => call.command === "artifact_read" && call.args.operation === "library").length, 1, "Saved repair refreshes only the SAVED Artifact owner list");
+  assert.equal(await evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), true, "revoked Artifact does not navigate from cached data");
+  checks.push("a revoked Saved Artifact fails closed, refreshes only its owner list, and does not navigate from cached data");
+
+  await clickHarness("changeConversationVersionBeforeNextRecentDetail");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("document.querySelector('.recents-sidebar-list')?.textContent.includes('Conversation A') === true"), "Conversation row before version race");
+  await clickButton("Recents", ".recents-sidebar-heading");
+  await clickButton("Chats", ".recents-filters");
+  await clickHarness("clearCalls");
+  await clickButtonContaining(["conversation a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.recents-state')?.textContent.includes('Conversation changed since Recents loaded it') === true"), "stale Conversation version disclosure");
+  await waitFor(() => evaluate("document.querySelector('.recents-list .recents-row') !== null"), "refreshed Conversation row after version mismatch");
+  assert.equal(await evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), true, "changed Conversation does not open until the user selects the refreshed row");
+  assert.equal((await currentCalls()).filter(call => call.command === "list_conversations" && call.args.limit === 10).length, 1, "stale Conversation refreshes its owner list once");
+  await clickButtonContaining(["conversation a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.conversation-top-breadcrumbs .crumb-title')?.textContent === 'Conversation A'"), "reselected current Conversation");
+  checks.push("a changed Conversation is refreshed and requires a second selection before navigation");
+
+  await clickHarness("changeGoalVersionBeforeNextRecentDetail");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await clickButton("Recents", ".recents-sidebar-heading");
+  await clickButton("Goals", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Goal A') === true"), "Goal row before version race");
+  await clickHarness("clearCalls");
+  await clickButtonContaining(["goal a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.recents-state')?.textContent.includes('Goal changed since Recents loaded it') === true"), "stale Goal version disclosure");
+  await waitFor(() => evaluate("document.querySelector('.recents-list .recents-row') !== null"), "refreshed Goal row after version mismatch");
+  assert.equal(await evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), true, "changed Goal does not open until the user selects the refreshed row");
+  assert.equal((await currentCalls()).filter(call => call.command === "goal_request" && call.args.operation === "list").length, 1, "stale Goal refreshes its owner list once");
+  await clickButtonContaining(["goal a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.goal-detail-heading h2')?.textContent === 'Goal A'"), "reselected current Goal");
+  checks.push("a changed Goal is refreshed and requires a second selection before navigation");
+
+  await clickHarness("changeArtifactVersionBeforeNextRecentDetail");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await clickButton("Recents", ".recents-sidebar-heading");
+  await clickButton("All", ".recents-filters");
+  await clickButton("Saved", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Artifact A') === true"), "Saved Artifact row before version race");
+  await clickHarness("clearCalls");
+  await clickButtonContaining(["artifact a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.recents-state')?.textContent.includes('Artifact changed since Recents loaded it') === true"), "stale Artifact version disclosure");
+  await waitFor(() => evaluate("document.querySelector('.recents-list .recents-row') !== null"), "refreshed Saved Artifact row after version mismatch");
+  assert.equal(await evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), true, "changed Artifact does not open until the user selects the refreshed row");
+  const staleArtifactVersionCalls = await currentCalls();
+  assert.equal(staleArtifactVersionCalls.filter(call => call.command === "artifact_read" && call.args.operation === "library").length, 1, "stale Saved Artifact refreshes the Saved owner list once");
+  assert.equal(staleArtifactVersionCalls.filter(call => call.command === "artifact_read" && call.args.operation === "list").length, 0, "stale Saved Artifact does not issue a redundant full Artifact refresh");
+  await clickButtonContaining(["artifact a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.artifact-workbench h2')?.textContent === 'Artifact A'"), "reselected current Artifact");
+  checks.push("a changed Saved Artifact refreshes its Saved owner list once and requires a second selection before navigation");
+
+  await clickHarness("configureRecentPagination");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("document.querySelector('.recents-sidebar-list')?.textContent.includes('Chat page 1') === true"), "first bounded Conversation Recents page");
+  await clickButton("Recents", ".recents-sidebar-heading");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "Recents page for owner pagination");
+  await clickButton("Chats", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelectorAll('.recents-list .recents-row').length === 7"), "complete Conversation owner page over the former five-row cap");
+  assert.equal(await evaluate("document.querySelector('.recents-list')?.textContent.includes('Chat page 7') === true"), true, "all rows returned in the bounded owner page remain visible");
+  const chatFirstPageCalls = (await currentCalls()).filter(call => call.command === "list_conversations" && call.args.limit === 10);
+  assert.ok(chatFirstPageCalls.some(call => call.args.workspaceId === "workspace-a" && call.args.cursor == null), "Conversation first page uses the current Workspace and no cursor");
+  checks.push("Recents displays the full owner-bounded page instead of adding a smaller client cap");
+
+  await clickButton("All", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelectorAll('.recents-list .recents-row').length === 28"), "all four independent Recents owner pages");
+  for (const source of ["Chats", "Tasks", "Goals", "Artifacts"]) {
+    await clickButton(`Load more ${source.toLowerCase()}`, `.recents-source-state[aria-label="${source} source"]`);
+    await waitFor(() => evaluate(`document.querySelectorAll('.recents-list .recents-row').length === ${29 + ["Chats", "Tasks", "Goals", "Artifacts"].indexOf(source)}`), `${source} owner-specific next page`);
+  }
+  const pagedCalls = await currentCalls();
+  const expectedCursors = [
+    ["list_conversations", "chats-next"],
+    ["list_tasks", "tasks-next"],
+    ["goal_request", "goals-next"],
+    ["artifact_read", "artifacts-next"],
+  ];
+  for (const [command, cursor] of expectedCursors) {
+    assert.equal(pagedCalls.filter(call => call.command === command && call.args.cursor === cursor).length, 1, `${command} advances only with its own cursor`);
+  }
+  assert.equal(await evaluate("document.querySelectorAll('.recents-list .recents-row').length"), 32, "each of the four owner pages appends exactly its own next row");
+  checks.push("Load more advances Conversation, Task, Goal and Artifact with four independent cursors and no global overfetch");
+
+  await clickHarness("configureRecentWorkspaceRace");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("window.litecoworkHarness.recentChatPendingCount('workspace-a') === 1"), "deferred Workspace A Recents response");
+  await waitFor(() => evaluate("[...document.querySelector('[aria-label=\"Current Workspace Root\"]')?.options ?? []].some(option => option.value === 'workspace-b')"), "Workspace B option for Recents race");
+  await evaluate(`(() => { const select = document.querySelector('[aria-label="Current Workspace Root"]'); const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set; setter?.call(select, "workspace-b"); select?.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+  await waitFor(() => evaluate("document.querySelector('[aria-label=\"Current Workspace Root\"]')?.value === 'workspace-b'"), "switch to Workspace B during Recents read");
+  await waitFor(() => evaluate("document.querySelector('.recents-sidebar-list')?.textContent.includes('Workspace B conversation') === true"), "Workspace B Recents projection");
+  await clickButton("Recents", ".recents-sidebar-heading");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Workspace B conversation') === true"), "Workspace B full Recents projection");
+  await clickHarness("resolveRecentChatPage", "workspace-a");
+  await waitFor(() => evaluate("window.litecoworkHarness.recentChatPendingCount('workspace-a') === 0"), "late Workspace A response settlement");
+  await new Promise(resolveDelay => setTimeout(resolveDelay, 120));
+  assert.equal(await evaluate("document.querySelector('.recents-list')?.textContent.includes('Conversation A') === true"), false, "late Workspace A rows cannot repopulate Workspace B Recents");
+  assert.equal(await evaluate("document.querySelector('.recents-list')?.textContent.includes('Workspace B conversation') === true"), true, "Workspace B rows remain after the late Workspace A response");
+  checks.push("late Workspace A Recents response is discarded after switching to Workspace B");
+  return checks;
+}
+
+async function runNeedsYouChecks() {
+  const checks = [];
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("Boolean(document.querySelector('#main-navigation .sidebar-new-chat-pill'))"), "production shell for Needs You");
+  await clickButtonContaining(["needs you"], "#main-navigation");
+  await waitFor(() => evaluate("Boolean(document.querySelector('.needs-you-workspace-tabs[role=tablist]'))"), "Needs You tab workspace");
+  await waitFor(() => evaluate("document.querySelector('#needs-you-decisions-tab')?.getAttribute('aria-selected') === 'true'"), "default Decisions & approvals tab");
+  await waitFor(() => evaluate("window.litecoworkHarness.calls().some(call => call.command === 'list_needs_you') && window.litecoworkHarness.calls().some(call => call.command === 'list_workspace_live_conversation_permissions')"), "existing decision and live-permission owners");
+  assert.equal(await evaluate("document.querySelector('#needs-you-delivery-panel')?.hidden"), true, "delivery owner view remains unmounted until its tab is opened");
+  assert.equal(await evaluate("window.litecoworkHarness.calls().filter(call => call.command === 'notification_request').length"), 0, "opening Decisions does not read the delivery owner");
+  assert.equal(await evaluate("[...document.querySelectorAll('#main-navigation .sidebar-more button')].some(button => /notification|delivery/i.test(button.textContent))"), false, "More has no duplicate notification route");
+  checks.push("Needs You opens the existing Decisions view first and does not eagerly load Delivery & updates");
+
+  await clickButton("Delivery & updates", ".needs-you-workspace-tabs");
+  await waitFor(() => evaluate("document.querySelector('#needs-you-delivery-tab')?.getAttribute('aria-selected') === 'true' && document.querySelector('#needs-you-delivery-panel')?.hidden === false"), "Delivery & updates tab");
+  await waitFor(() => evaluate("document.querySelector('.notifications-heading h1')?.textContent === 'Delivery & updates'"), "existing Notifications owner view under its new label");
+  await waitFor(() => evaluate("window.litecoworkHarness.calls().filter(call => call.command === 'notification_request').length === 2"), "owner-backed notification history and policy reads");
+  const deliveryCalls = await evaluate("window.litecoworkHarness.calls().filter(call => call.command === 'notification_request').map(call => ({workspaceId: call.args.workspaceId, operation: call.args.operation}))");
+  assert.deepEqual(deliveryCalls, [
+    { workspaceId: "workspace-a", operation: "list" },
+    { workspaceId: "workspace-a", operation: "preferences" },
+  ], "Delivery uses only the existing selected-Workspace read operations");
+  const ownerCallCount = await evaluate("window.litecoworkHarness.calls().length");
+  await clickButton("Decisions & approvals", ".needs-you-workspace-tabs");
+  await waitFor(() => evaluate("document.querySelector('#needs-you-decisions-tab')?.getAttribute('aria-selected') === 'true'"), "return to Decisions & approvals");
+  await evaluate("document.querySelector('#needs-you-decisions-tab')?.focus(); document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}))");
+  await waitFor(() => evaluate("document.querySelector('#needs-you-delivery-tab')?.getAttribute('aria-selected') === 'true' && document.activeElement?.id === 'needs-you-delivery-tab'"), "roving keyboard focus to Delivery & updates");
+  assert.equal(await evaluate("window.litecoworkHarness.calls().length"), ownerCallCount, "switching tabs and using arrow navigation issue no owner commands");
+  assert.equal(await evaluate("window.litecoworkHarness.calls().some(call => ['resolve_approval','reply_conversation_permission','send_notification'].includes(call.command))"), false, "tab navigation cannot approve, answer or send");
+  checks.push("Delivery reads only its existing owner data; switching back and arrow navigation preserve mounted state without a decision or send action");
+
+  await evaluate("document.querySelector('#main-navigation .sidebar-settings-btn')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.settings-sidebar') !== null"), "Settings surface");
+  await evaluate("document.querySelector('.settings-nav-item[data-control-id=nav-notifications]')?.click()");
+  await evaluate("document.querySelector('[data-control-id=notifications-open]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('#needs-you-delivery-tab')?.getAttribute('aria-selected') === 'true' && document.querySelector('.notifications-heading h1')?.textContent === 'Delivery & updates'"), "Settings notification link resolves to the same Delivery tab");
+  assert.equal(await evaluate("[...document.querySelectorAll('#main-navigation .sidebar-nav-btn')].find(button => button.textContent.includes('Needs You'))?.getAttribute('aria-current')"), "page", "the legacy Notifications page identifier still selects Needs You in the rail");
+  assert.equal(await evaluate("[...document.querySelectorAll('#main-navigation .sidebar-more button')].some(button => /notification|delivery/i.test(button.textContent))"), false, "the compatibility route is not duplicated under More");
+  checks.push("the Settings notification link and legacy route identifier resolve to Delivery & updates inside Needs You");
+
+  await cdp("Emulation.clearDeviceMetricsOverride");
+  return checks;
+}
+
+async function tabTo(selector, label, maxTabs = 80) {
+  for (let index = 0; index < maxTabs; index += 1) {
+    if (await evaluate(`document.activeElement?.matches(${JSON.stringify(selector)})`)) return;
+    await pressKey("Tab");
+  }
+  assert.fail(`Tab order did not reach ${label} (${selector})`);
+}
+
+async function runWorkbenchLayoutChecks() {
+  const checks = [];
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await evaluate("window.localStorage.removeItem('litecowork.workbench.layout.v1')");
+  await clickHarness("clearCalls");
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("configureConversation", "workspace-a", "success", "AVAILABLE", true, "message-a");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("[...document.querySelectorAll('.recents-sidebar-item')].some(button => button.textContent.includes('Conversation A'))"), "saved Conversation row for the default workspace check");
+  assert.equal(await evaluate("(() => { const button = [...document.querySelectorAll('.recents-sidebar-item')].find(item => item.textContent.includes('Conversation A')); if (!button) return false; button.click(); return true; })()"), true, "the existing Conversation must be opened from its visible Recents entry");
+  await waitFor(async () => (await currentCalls()).some(call => call.command === "get_conversation" && call.args.conversationId === "conversation-a"), "Recents revalidates the selected Conversation with its owner");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === true && document.querySelector('.workbench-new-tab[aria-selected=true]') !== null"), "selected Conversation opens its companion workspace by default");
+  assert.equal(await evaluate("document.querySelector('.conversation-top-breadcrumbs .crumb-title')?.textContent === 'Conversation A'"), true, "the selected Conversation remains beside its workspace");
+  checks.push("selecting an existing Conversation opens the companion workspace while blank New Chat stays full width");
+  await clickButtonContaining(["new chat"]);
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === false"), "blank New Chat returns to the full-width conversation surface");
+  checks.push("New Chat remains full width after the active Conversation is cleared");
+
+  await typeInputValue(".composer-textarea", "Keep this unsent question while I inspect the workspace");
+  await evaluate("document.querySelector('.conversation-action-icon-btn[aria-label=\\\"Open side panel\\\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === true"), "open the side workspace while a chat draft is present");
+  assert.equal(await evaluate("document.querySelector('.composer-textarea')?.value"), "Keep this unsent question while I inspect the workspace", "opening the side workspace does not clear the unsent chat draft");
+  await evaluate("document.querySelector('.conversation-action-icon-btn[aria-label=\\\"Close side panel\\\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === false"), "close the side workspace while a chat draft is present");
+  assert.equal(await evaluate("document.querySelector('.composer-textarea')?.value"), "Keep this unsent question while I inspect the workspace", "closing the side workspace does not clear the unsent chat draft");
+  checks.push("opening and closing the side workspace preserves the unsent central chat draft");
+  await evaluate("window.localStorage.removeItem('litecowork.workbench.layout.v1')");
+  await evaluate("document.querySelector('.conversation-action-icon-btn[aria-label=\\\"Open side panel\\\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === true"), "restore the default visible workspace fixture for subsequent assertions");
+
+  assert.equal(await evaluate("(() => { const button = [...document.querySelectorAll('.recents-sidebar-item')].find(item => item.textContent.includes('Conversation A')); if (!button) return false; button.click(); return true; })()"), true, "reselect the existing Conversation for explicit visibility preference checks");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === true && document.querySelector('.workbench-new-tab[aria-selected=true]') !== null"), "explicitly saved Workspace show preference remains visible after Conversation selection");
+  await evaluate("document.querySelector('.conversation-action-icon-btn[aria-label=\\\"Close side panel\\\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === false && document.querySelector('.conversation-action-icon-btn[aria-label=\\\"Open side panel\\\"]') !== null"), "explicit Workspace hide closes the side panel");
+  assert.equal(await evaluate("document.querySelector('.conversation-top-breadcrumbs .crumb-title')?.textContent === 'Conversation A'"), true, "hiding the panel does not navigate away from the active Conversation");
+  checks.push("the user can explicitly open and close the New tab workspace without leaving the Conversation");
+  await evaluate("document.querySelector('.conversation-action-icon-btn[aria-label=\\\"Open side panel\\\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === true"), "explicit Workspace show opens the companion workspace");
+  checks.push("an explicit Workspace show choice opens the companion workspace");
+
+  await evaluate("window.localStorage.removeItem('litecowork.workbench.layout.v1')");
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("configureConversation", "workspace-a", "success", "AVAILABLE", true, "message-a");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("[...document.querySelectorAll('.recents-sidebar-item')].some(button => button.textContent.includes('Conversation A'))"), "active-run fixture Conversation appears in Recents");
+  await clickButtonContaining(["new chat"]);
+  await waitFor(() => evaluate("Boolean(document.querySelector('.conversation-empty-state'))"), "clear any preselected Conversation before the active-run fixture");
+  await clickHarness("configureConversationRun", "turn-live-a", "RUNNING", 0);
+  await clickHarness("clearCalls");
+  assert.equal(await evaluate("(() => { const button = [...document.querySelectorAll('.recents-sidebar-item')].find(item => item.textContent.includes('Conversation A')); if (!button) return false; button.click(); return true; })()"), true, "open the fixture Conversation from its visible Recents row");
+  await waitFor(async () => (await currentCalls()).some(call => call.command === "get_conversation" && call.args.conversationId === "conversation-a"), "active Conversation is revalidated through its owner");
+  await waitFor(async () => (await currentCalls()).some(call => call.command === "get_conversation_presentation" && call.args.conversationId === "conversation-a"), "active turn is read with the selected Conversation projection");
+  await waitFor(() => evaluate("document.querySelector('.message-row.agent') !== null"), "selected Conversation message projection becomes visible");
+  await waitFor(() => evaluate(`document.querySelector('.composer-submit-btn[aria-label="Stop responding"]') !== null`), "Conversation retains its own active-turn control");
+  assert.equal(await evaluate("document.querySelector('#desktop-workbench')?.hidden === false && document.querySelector('.workbench-new-tab[aria-selected=true]') !== null"), true, "the active Conversation keeps its companion workspace open without duplicating run activity");
+  assert.equal(await evaluate(`document.querySelector('.workbench-object-tab[aria-label="Run activity"]') === null`), true, "the right side is reserved for a concrete work object, not a duplicate run log");
+  assert.equal(await evaluate("document.querySelector('#main-content')?.innerText.includes('A conversation turn is running')"), true, "active-turn status remains in the central Conversation");
+  checks.push("ordinary active Conversation status and Stop stay in chat while its companion workspace remains available");
+
+  await clickHarness("clearCalls");
+  await evaluate("window.localStorage.removeItem('litecowork.workbench.layout.v1')");
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "Recents before opening a Task detail");
+  await clickButton("Tasks", ".recents-filters");
+  await clickButtonContaining(["task a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.task-detail-panel .task-objective-heading h2')?.textContent === 'Task A'"), "owner-verified Task detail for side-panel visibility");
+  await waitFor(async () => (await currentCalls()).some(call => call.command === "get_task" && call.args.taskId === "task-a"), "Task detail is re-read through its owning service");
+  const taskDetailRead = (await currentCalls()).find(call => call.command === "get_task" && call.args.taskId === "task-a");
+  assert.deepEqual(taskDetailRead?.args, { workspaceId: "workspace-a", taskId: "task-a" }, "Task-detail visibility follows an exact current-Workspace owner read");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === true && document.querySelector('.workbench-new-tab[aria-selected=true]') !== null"), "owner-verified Task detail opens its companion workspace by default");
+  checks.push("opening an owner-verified same-Workspace Task shows its companion workspace by default");
+  await evaluate("document.querySelector('button[aria-label=\\\"Hide side panel\\\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === false"), "saved Workspace hide applies to Task detail");
+  assert.equal(await evaluate("document.querySelector('.task-detail-panel .task-objective-heading h2')?.textContent === 'Task A'"), true, "hiding the companion pane does not leave the Task detail");
+  await evaluate("document.querySelector('button[aria-label=\\\"Show side panel\\\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workspace-shell')?.classList.contains('has-workbench') === true"), "saved Workspace show applies to Task detail");
+  checks.push("explicit Workspace hide/show preferences work from Task detail without changing its owner route");
+
+  await clickButton("Recents", "#main-navigation");
+  await waitFor(() => evaluate("document.querySelector('.page-content h1')?.textContent === 'Recents'"), "Recents before revoking the Task between owner reads");
+  await clickButton("Tasks", ".recents-filters");
+  await waitFor(() => evaluate("document.querySelector('.recents-list')?.textContent.includes('Task A') === true"), "Task A before its owner revokes it");
+  await clickHarness("revokeTaskAfterRecentValidation");
+  await clickHarness("clearCalls");
+  await clickButtonContaining(["task a"], ".recents-list");
+  await waitFor(() => evaluate("document.querySelector('.task-empty-state h2')?.textContent === 'Task details unavailable'"), "Work page refuses a Task revoked after the Recents owner check");
+  assert.equal(await evaluate("document.querySelector('.task-detail-panel .task-objective-heading h2') === null"), true, "the Work page does not render stale Task objective after its second owner read fails");
+  assert.equal(await evaluate("document.querySelector('.task-empty-state')?.textContent.includes('Task details could not be loaded from the local Runtime.') === true"), true, "the Task owner failure is mapped to the public Task detail error state without leaking provider detail");
+  assert.deepEqual((await currentCalls()).filter(call => call.command === "get_task").map(call => call.args), [
+    { workspaceId: "workspace-a", taskId: "task-a" },
+    { workspaceId: "workspace-a", taskId: "task-a" },
+  ], "Recents and Work independently re-read the same Task from its exact Workspace owner");
+  assert.equal(await evaluate("document.querySelector('#desktop-workbench')?.hidden === false && document.querySelector('.workbench-new-tab[aria-selected=true]') !== null"), true, "an explicit saved show preference may leave the passive New surface visible after Task owner failure");
+  await clickHarness("resetRecentTaskFixture");
+  checks.push("a Task revoked between Recents validation and Work detail shows the owner error without stale content");
+
+  for (const width of [1440, 1280, 1096]) {
+    await cdp("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    await evaluate("window.localStorage.setItem('litecowork.workbench.layout.v1', JSON.stringify({ 'workspace-a': true }))");
+    if (width === 1440) await evaluate("window.localStorage.removeItem('litecowork.workbenchWidth.v2')");
+    await clickHarness("configureConversationList", "single");
+    await clickHarness("mountProductionApp", "first-use-conversation");
+    await waitFor(() => evaluate("Boolean(document.querySelector('.conversation-empty-state'))"), `Conversation at ${width}px`);
+    await waitFor(() => evaluate("document.querySelector('#desktop-workbench')?.hidden === false"), `persisted side panel at ${width}px`);
+    const openedPanel = await evaluate(`(() => {
+      const panel = document.querySelector('#desktop-workbench');
+      const trigger = document.querySelector('.conversation-action-icon-btn[aria-label*="side panel"]');
+      return {
+        hidden: panel?.hidden ?? null,
+        rectCount: panel?.getClientRects().length ?? 0,
+        triggerLabel: trigger?.getAttribute('aria-label') ?? null,
+        viewportWidth: window.innerWidth,
+        mainWidth: document.querySelector('#main-content')?.clientWidth ?? 0,
+      };
+    })()`);
+    assert.ok(openedPanel.rectCount > 0, `the persisted workspace has a rendered box at ${width}px: ${JSON.stringify(openedPanel)}`);
+    if (width === 1440) {
+      const startSurface = await evaluate(`(() => {
+        const panel = document.querySelector('#desktop-workbench');
+        return {
+          title: panel?.querySelector('.workbench-new-tab')?.textContent.trim() ?? null,
+          heading: panel?.querySelector('.workbench-start-section-heading')?.textContent.trim() ?? null,
+          emptyTitle: panel?.querySelector('.workbench-start-empty h2')?.textContent.trim() ?? null,
+          emptyMessage: panel?.querySelector('.workbench-start-empty p')?.textContent.trim() ?? null,
+          actions: [...(panel?.querySelectorAll('.workbench-start-action') ?? [])].map(node => node.getAttribute('data-view')),
+          actionLabels: [...(panel?.querySelectorAll('.workbench-start-action-label') ?? [])].map(node => node.textContent.trim()),
+          actionDescriptions: [...(panel?.querySelectorAll('.workbench-start-action-description') ?? [])].map(node => node.textContent.trim()),
+          disabledActions: [...(panel?.querySelectorAll('.workbench-start-action:disabled') ?? [])].map(node => node.getAttribute('data-view')),
+          gridColumns: getComputedStyle(panel?.querySelector('.workbench-start-grid')).gridTemplateColumns.split(' ').length,
+          gridWidth: Math.round(panel?.querySelector('.workbench-start-content')?.getBoundingClientRect().width ?? 0),
+          verticalCenterDelta: Math.round(Math.abs(
+            (panel?.querySelector('.workbench-start-content')?.getBoundingClientRect().top ?? 0)
+            + (panel?.querySelector('.workbench-start-content')?.getBoundingClientRect().height ?? 0) / 2
+            - ((panel?.querySelector('.workbench-panel-content')?.getBoundingClientRect().top ?? 0)
+            + (panel?.querySelector('.workbench-panel-content')?.getBoundingClientRect().height ?? 0) / 2)
+          )),
+          duplicateTools: panel?.querySelector('.workbench-start-more-tools, .workbench-start-add') !== null,
+          chooserLabel: panel?.querySelector('.workbench-view-chooser > summary')?.getAttribute('aria-label') ?? null,
+          newTabSearch: panel?.querySelector('.workbench-start-search') !== null,
+          chooserSearch: panel?.querySelector('.workbench-view-search input')?.getAttribute('placeholder') ?? null,
+        };
+      })()`);
+      assert.ok(startSurface.verticalCenterDelta <= 2, `the New workspace surface is vertically centered within the right pane: ${JSON.stringify(startSurface)}`);
+      assert.equal(startSurface.gridColumns, startSurface.gridWidth > 639 ? 4 : startSurface.gridWidth > 319 ? 2 : 1,
+        `the app row responds to its own content width: ${JSON.stringify(startSurface)}`);
+      assert.deepEqual(startSurface, {
+        title: "New tab",
+        heading: "New",
+        emptyTitle: null,
+        emptyMessage: null,
+        actions: ["terminal", "diffs", "sideChat", "files"],
+        actionLabels: ["Terminal", "Changes", "Side chat", "Files"],
+        actionDescriptions: [
+          "Requires a real terminal in an admitted Environment.",
+          "Requires verified file changes from a Task.",
+          "Requires a host-owned side Conversation with an explicit context snapshot.",
+          "Browse files in this Workspace.",
+        ],
+        disabledActions: ["terminal", "diffs", "sideChat"],
+        gridColumns: startSurface.gridColumns,
+        gridWidth: startSurface.gridWidth,
+        verticalCenterDelta: startSurface.verticalCenterDelta,
+        duplicateTools: false,
+        chooserLabel: "Open a file, URL, or app",
+        newTabSearch: true,
+        chooserSearch: "Open a file, URL, or app…",
+      }, "the New actions match the supplied right-workspace reference and unavailable owners remain explicit");
+      checks.push("the right workspace New tab puts Terminal, Changes, Side chat and Files in the app row; unserved actions stay disabled");
+      checks.push("New-tab file/URL search stays separate from the + chooser and its broader view catalog");
+      assert.equal(await evaluate("document.querySelector('.workbench-start-action[data-view=\\\"computer\\\"]') === null && document.querySelector('[role=tab][aria-label=\\\"Desktop\\\"]') === null && document.querySelector('.workbench-computer-view') === null"), true,
+        "the New launcher has no generic Desktop action or fabricated live computer view");
+      checks.push("Desktop remains a contextual session view rather than a generic New-tab launch action");
+
+      await evaluate("document.querySelector('.workbench-view-chooser > summary')?.click()");
+      await waitFor(() => evaluate("document.querySelector('.workbench-view-chooser')?.open === true && document.activeElement?.matches('.workbench-view-search input')"), "open the unified chooser at its focused search field");
+      const primaryChooser = await evaluate(`(() => ({
+        labels: [...document.querySelectorAll('.workbench-quick-view-option .workbench-quick-view-label')].map(node => node.textContent.trim()),
+        disabled: [...document.querySelectorAll('.workbench-quick-view-option')].map(node => node.disabled),
+        moreLabel: document.querySelector('.workbench-unavailable-views > summary')?.textContent.trim() ?? null,
+        moreOpen: document.querySelector('.workbench-unavailable-views')?.open ?? null,
+        newTabListed: [...document.querySelectorAll('.workbench-view-chooser button')].some(button => button.getAttribute('aria-label') === 'Open New tab'),
+        blockerHints: [...document.querySelectorAll('.workbench-quick-view-option:disabled')].map(button => ({
+          title: Boolean(button.title),
+          accessibleDescription: button.querySelector('.workbench-view-option-description')?.classList.contains('sr-only') ?? false,
+        })),
+      }))()`);
+      assert.deepEqual(primaryChooser, {
+        labels: ["Files", "Terminal", "Changes", "Canvas", "Side chat", "Desktop"],
+        disabled: [false, true, true, true, true, false],
+        moreLabel: "More views (3)",
+        moreOpen: false,
+        newTabListed: false,
+        blockerHints: [
+          { title: true, accessibleDescription: true },
+          { title: true, accessibleDescription: true },
+          { title: true, accessibleDescription: true },
+          { title: true, accessibleDescription: true },
+        ],
+      }, "the + menu keeps common actions and safe Desktop setup directly discoverable, while unavailable actions stay disabled");
+      assert.deepEqual(await evaluate(`(() => {
+        const row = [...document.querySelectorAll('.workbench-quick-view-option')].find(button => button.querySelector('.workbench-quick-view-label')?.textContent.trim() === 'Desktop');
+        return { label: row?.getAttribute('aria-label') ?? null, detail: row?.getAttribute('aria-describedby') ?? null };
+      })()`), { label: "Open Desktop setup", detail: "workbench-chooser-computer-description" }, "Desktop is announced as setup, not as working capture");
+      checks.push("the + menu exposes the idle Desktop setup surface separately from Computer capture readiness");
+      await typeInputValue(".workbench-view-search input", "file:///C:/Users/Sonali/secret.txt");
+      await evaluate("document.querySelector('.workbench-view-search')?.requestSubmit()");
+      await waitFor(() => evaluate("document.querySelector('.workbench-view-options [role=status]')?.textContent === 'Enter a valid HTTP or HTTPS address.'"), "reject a non-web URL from the + chooser");
+      assert.equal(await evaluate("document.querySelector('[role=tab][aria-label=\\\"Browser preview\\\"]') === null"), true, "the unified chooser cannot open file or script schemes");
+      checks.push("the + chooser accepts only HTTP and HTTPS for manual page previews");
+      await evaluate("document.querySelector('.workbench-view-chooser > summary')?.click()");
+
+      await evaluate("document.querySelector('.workbench-view-chooser > summary')?.click()");
+      await clearInputValue(".workbench-view-search input");
+      await typeInputValue(".workbench-view-search input", "quartz-no-match");
+      assert.equal(await evaluate("document.querySelector('.workbench-view-options')?.textContent.includes('Search Workspace files for')"), true, "plain unmatched search text offers a visible Workspace Files fallback");
+      await evaluate("[...document.querySelectorAll('.workbench-view-chooser button')].find(button => button.textContent.includes('Search Workspace files for'))?.click()");
+      await waitFor(() => evaluate("document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() === 'Files' && document.querySelector('[aria-label=\\\"Filter Workspace files\\\"]')?.value === 'quartz-no-match'"), "open Files with the unmatched query as its filter");
+      await evaluate("document.querySelector('.workbench-new-tab')?.click()");
+      await waitFor(() => evaluate("document.querySelector('.workbench-new-tab[aria-selected=true]') !== null"), "return to the Apps landing page after filtering Files");
+      checks.push("unmatched app-search text offers a visible Workspace Files filter action");
+
+      await evaluate("document.querySelector('.workbench-start-action[data-view=\\\"files\\\"]')?.click()");
+      await waitFor(() => evaluate("document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() === 'Files'"), "Workspace files quick action");
+      assert.equal(await evaluate("document.querySelector('.workbench-new-tab[aria-selected=false]') !== null"), true, "New tab stays in the tab strip beside opened objects");
+      assert.equal(await evaluate("document.querySelector('.workbench-new-tab-group .workbench-object-tab-close[aria-label=\\\"Close New tab\\\"]') !== null"), true, "New tab has a separate close control while another object tab remains");
+      await evaluate("document.querySelector('.workbench-new-tab-group .workbench-object-tab-close')?.click()");
+      await waitFor(() => evaluate("document.querySelector('.workbench-new-tab') === null && document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() === 'Files'"), "close New tab and retain Files");
+      assert.equal(await evaluate("document.querySelector('.workbench-view-chooser > summary') !== null"), true, "the + chooser remains available when New tab is closed");
+      await evaluate("document.querySelector('.workbench-view-chooser > summary')?.click()");
+      await waitFor(() => evaluate("document.querySelector('.workbench-view-chooser')?.open === true"), "reopen New tab from +");
+      assert.equal(await evaluate("[...document.querySelectorAll('.workbench-view-chooser button')].some(button => button.getAttribute('aria-label') === 'Open New tab')"), true, "+ exposes a New tab action");
+      await evaluate("[...document.querySelectorAll('.workbench-view-chooser button')].find(button => button.getAttribute('aria-label') === 'Open New tab')?.click()");
+      await waitFor(() => evaluate("document.querySelector('.workbench-new-tab[aria-selected=true]') !== null && document.querySelector('[role=tab][aria-label=Files]') !== null"), "restore New tab without closing Files");
+      await evaluate("document.querySelector('[role=\"tab\"][aria-label=\"Files\"]')?.parentElement?.querySelector('.workbench-object-tab-close')?.click()");
+      await waitFor(() => evaluate("document.querySelector('.workbench-new-tab[aria-selected=true]') !== null && document.querySelector('[role=tab][aria-label=Files]') === null"), "keep New tab active after closing the final object");
+      checks.push("New tab closes and reopens beside Files, and remains selected when the final object closes");
+    }
+    const metrics = await evaluate(`(() => {
+      const shell = document.querySelector('.workspace-shell');
+      const conversation = document.querySelector('.workspace-route-content');
+      const divider = document.querySelector('.workbench-resizer');
+      const panel = document.querySelector('#desktop-workbench');
+      const rect = element => {
+        const value = element?.getBoundingClientRect();
+        return value ? { left: value.left, right: value.right, top: value.top, bottom: value.bottom, width: value.width, height: value.height } : null;
+      };
+      return {
+        shellDisplay: shell ? getComputedStyle(shell).display : null,
+        conversation: rect(conversation),
+        divider: rect(divider),
+        panel: rect(panel),
+        drawer: panel?.classList.contains('is-drawer') ?? false,
+        mainWidth: document.querySelector('#main-content')?.clientWidth ?? 0,
+        shellWidth: shell?.clientWidth ?? 0,
+        mainRight: document.querySelector('#main-content')?.getBoundingClientRect().right ?? 0,
+        requestedWidth: shell?.style.getPropertyValue('--workbench-width') ?? null,
+        preferredWidth: window.localStorage.getItem('litecowork.workbenchWidth.v2') === null ? null : Number(window.localStorage.getItem('litecowork.workbenchWidth.v2')),
+      };
+    })()`);
+    assert.equal(metrics.shellDisplay, "flex", `the ${width}px shell is a horizontal flex split`);
+    assert.equal(metrics.drawer, false, `the ${width}px shell remains side by side`);
+    assert.ok(metrics.conversation.width >= 420, `Conversation keeps at least 420px at ${width}px`);
+    assert.ok(metrics.panel.width >= 420 && metrics.panel.width <= 1600, `the right workspace has its bounded target width at ${width}px`);
+    const preferredWidth = metrics.preferredWidth ?? Math.round(metrics.shellWidth * 0.62);
+    const expectedWidth = Math.max(420, Math.min(1600, preferredWidth, metrics.shellWidth - 426));
+    assert.equal(Math.round(metrics.panel.width), expectedWidth, `the side panel applies its measured-content default or clamps the saved preference at ${width}px: ${JSON.stringify(metrics)}`);
+    if (width === 1096) assert.equal(metrics.shellWidth, 846, "the exact fit boundary keeps both 420px columns and the divider in split mode");
+    assert.ok(metrics.conversation.right <= metrics.divider.left + 1, `Conversation ends before the divider at ${width}px`);
+    assert.ok(metrics.divider.right <= metrics.panel.left + 1, `the divider ends before the right workspace at ${width}px`);
+    assert.ok(Math.abs(metrics.conversation.top - metrics.panel.top) <= 1, `Conversation and workspace share a row at ${width}px`);
+    checks.push(`the side-by-side Conversation/workspace split preserves readable columns at ${width}px`);
+    if (width === 1280 || width === 1096) checks.push(`the saved width clamps to the live content bounds at ${width}px`);
+
+    if (width === 1440) {
+      await evaluate("document.querySelector('.workbench-view-chooser > summary')?.click()");
+      await waitFor(() => evaluate("document.querySelector('.workbench-view-chooser')?.open === true"), "side-panel object chooser");
+      const chooserState = await evaluate(`(() => {
+        const quick = [...document.querySelectorAll('.workbench-quick-view-option .workbench-quick-view-label')].map(node => node.textContent.trim());
+        const allViews = [...document.querySelectorAll('.workbench-view-options .workbench-view-option-topline > span:first-child')]
+          .map(node => node.textContent.trim())
+          .filter(label => label !== 'New tab');
+        const moreViews = document.querySelector('.workbench-unavailable-views');
+        return { quick, allViews, moreViewsOpen: moreViews?.open ?? null };
+      })()`);
+      assert.deepEqual(chooserState, {
+        quick: ["Files", "Terminal", "Changes", "Canvas", "Side chat", "Desktop"],
+        allViews: ["Files", "Terminal", "Changes", "Canvas", "Side chat", "Desktop", "Activity", "Browser preview", "Subagents"],
+        moreViewsOpen: false,
+      }, "the reference actions are immediately visible and the rest of the full view catalog remains discoverable");
+      checks.push("the right-side chooser shows reference quick actions first and keeps the full remaining catalog in More views");
+
+      await typeInputValue(".workbench-view-search input", "Computer");
+      const computerRow = await evaluate(`(() => {
+        const row = [...document.querySelectorAll('.workbench-quick-view-option')].find(button => button.querySelector('.workbench-quick-view-label')?.textContent.trim() === 'Desktop');
+        return { found: Boolean(row), disabled: row?.disabled ?? false, detail: row ? document.getElementById('workbench-chooser-computer-description')?.textContent.trim() ?? null : null };
+      })()`);
+      assert.equal(computerRow.found, true, "searching by the Computer alias finds the Desktop chooser action");
+      assert.equal(computerRow.disabled, false, "the idle Computer setup surface can open without enabling capture");
+      assert.match(computerRow.detail, /idle Desktop setup.*Screen selection is unavailable.*separate consent.*never starts capture/);
+      await evaluate(`(() => {
+        const row = [...document.querySelectorAll('.workbench-quick-view-option')].find(button => button.querySelector('.workbench-quick-view-label')?.textContent.trim() === 'Desktop');
+        row?.click();
+        return true;
+      })()`);
+      await waitFor(() => evaluate("document.querySelector('[role=tab][aria-selected=true]')?.getAttribute('aria-label') === 'Desktop'"), "open the idle Desktop setup tab");
+      const computerSetup = await evaluate(`(() => ({
+        chooseScreen: [...document.querySelectorAll('.workbench-computer-setup button')].find(button => button.textContent.trim() === 'Choose screen')?.disabled ?? null,
+        unavailable: document.querySelector('.workbench-computer-unavailable')?.textContent.trim() ?? null,
+        duplicateNotices: document.querySelectorAll('.workbench-computer-view .workbench-unavailable').length,
+        images: document.querySelectorAll('.workbench-computer-view img, .workbench-computer-view canvas').length,
+      }))()`);
+      assert.equal(computerSetup.chooseScreen, true, "screen selection stays disabled until a native owner path exists");
+      assert.match(computerSetup.unavailable, /Screen sharing is unavailable in this build\. No screen is being captured/);
+      assert.equal(computerSetup.duplicateNotices, 0, "the Desktop tab has one concise setup explanation, not a repeated blocker card");
+      assert.equal(computerSetup.images, 0, "the idle surface does not display a fabricated or stale screen frame");
+      await evaluate("document.querySelector('[aria-label=\"Close Desktop\"]')?.click()");
+      await waitFor(() => evaluate("document.querySelector('#workbench-tab-new-tab')?.getAttribute('aria-selected') === 'true'"), "close Desktop setup and return to New");
+      checks.push("the Desktop chooser opens an idle setup tab with a blocked Choose screen action and no fabricated frame");
+
+      await evaluate(`(() => {
+        const input = document.querySelector('.workbench-view-search input');
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        setter.call(input, '');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        return true;
+      })()`);
+      await waitFor(() => evaluate("document.querySelector('.workbench-view-search input')?.value === '' && document.querySelector('.workbench-unavailable-views')?.open === false"), "clear object search and collapse unavailable group");
+      const openedFiles = await evaluate(`(() => {
+        const option = [...document.querySelectorAll('.workbench-quick-view-option')].find(button => button.querySelector('.workbench-quick-view-label')?.textContent.trim() === 'Files');
+        if (!option || option.disabled) return false;
+        option.click();
+        return true;
+      })()`);
+      assert.equal(openedFiles, true, "Files opens from the quick-action group");
+      await waitFor(() => evaluate("document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() === 'Files'"), "Files object tab");
+      await waitFor(() => evaluate("document.activeElement?.getAttribute('aria-label') === 'Filter Workspace files'"), "let Files finish moving focus to its search field before tab-navigation coverage");
+      await evaluate("document.querySelector('[role=tab][aria-selected=true]')?.focus()");
+      await waitFor(() => evaluate("document.activeElement?.getAttribute('aria-label') === 'Files'"), "focus the selected Files tab before keyboard navigation");
+      await pressKey("End");
+      await waitFor(() => evaluate("document.querySelector('#workbench-tab-new-tab')?.getAttribute('aria-selected') === 'true' && document.activeElement?.id === 'workbench-tab-new-tab'"), "keyboard return to the persistent New tab");
+      assert.equal(await evaluate("document.querySelector('[role=tab][aria-label=Files]') !== null"), true, "returning to New tab keeps the Files tab available");
+      assert.equal(await evaluate("document.activeElement?.matches('.composer-textarea')"), false, "right-pane tab navigation does not move focus into the central composer");
+      checks.push("keyboard navigation returns to persistent New tab without closing the Files tab or moving focus into chat");
+      const openedBrowser = await evaluate(`(() => {
+        const summary = document.querySelector('.workbench-view-chooser > summary');
+        summary?.click();
+        const option = [...document.querySelectorAll('.workbench-unavailable-views .workbench-view-option')].find(button => button.querySelector('.workbench-view-option-topline > span:first-child')?.textContent.trim() === 'Browser preview');
+        if (!option || option.disabled) return false;
+        option.click();
+        return true;
+      })()`);
+      assert.equal(openedBrowser, true, "Browser preview opens as a contextual object");
+      await waitFor(() => evaluate("document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() === 'Browser preview'"), "Browser preview object tab");
+      await evaluate("document.querySelector('.workbench-object-tab-group.active .workbench-object-tab-close')?.click()");
+      await waitFor(() => evaluate("document.querySelector('[role=tab][aria-selected=true]')?.textContent.trim() === 'Files'"), "close fallback returns to neighboring Files object");
+      checks.push("opening and closing object tabs keeps the user's active workspace view predictable");
+
+      const resizerPosition = await evaluate("(() => { const rect = document.querySelector('.workbench-resizer').getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()");
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: resizerPosition.x, y: resizerPosition.y });
+      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: resizerPosition.x, y: resizerPosition.y, button: "left", clickCount: 1 });
+      await waitFor(() => evaluate("document.querySelector('.workbench-resizer')?.classList.contains('is-dragging') === true"), "pointer resize capture");
+      const pointerWidth = metrics.panel.width - 16;
+      const targetX = metrics.mainRight - pointerWidth;
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: targetX, y: resizerPosition.y });
+      await waitFor(() => evaluate(`Math.round(document.querySelector('#desktop-workbench')?.getBoundingClientRect().width ?? 0) === ${pointerWidth}`), "pointer-resized side panel");
+      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: targetX, y: resizerPosition.y, button: "left", clickCount: 1 });
+      assert.equal(Number(await evaluate("window.localStorage.getItem('litecowork.workbenchWidth.v2')")), pointerWidth, "the pointer width is persisted in the versioned local preference");
+      checks.push("the divider resizes the right workspace by pointer and persists a bounded width");
+
+      assert.equal(await evaluate("Boolean(document.querySelector('.workbench-resizer'))"), true, "the resized split keeps its keyboard divider mounted");
+      const ariaBounds = await evaluate("(() => { const item = document.querySelector('.workbench-resizer'); return { min: Number(item?.getAttribute('aria-valuemin')), max: Number(item?.getAttribute('aria-valuemax')), now: Number(item?.getAttribute('aria-valuenow')) }; })()");
+      assert.deepEqual(ariaBounds, { min: 420, max: 764, now: pointerWidth }, "the divider announces its current width and exact live bounds");
+      await evaluate("document.querySelector('.workbench-resizer')?.focus()");
+      await pressKey("ArrowLeft");
+      await waitFor(() => evaluate(`Number(document.querySelector('.workbench-resizer')?.getAttribute('aria-valuenow')) === ${pointerWidth + 16}`), "keyboard width adjustment");
+      await pressKey("Home");
+      await waitFor(() => evaluate("Number(document.querySelector('.workbench-resizer')?.getAttribute('aria-valuenow')) === 420"), "minimum keyboard width");
+      await pressKey("End");
+      await waitFor(() => evaluate("Number(document.querySelector('.workbench-resizer')?.getAttribute('aria-valuenow')) === 764"), "maximum keyboard width");
+      checks.push("keyboard resizing announces and enforces its minimum and maximum");
+
+      const resetPosition = await evaluate("(() => { const rect = document.querySelector('.workbench-resizer').getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()");
+      await cdp("Input.dispatchMouseEvent", { type: "mouseMoved", x: resetPosition.x, y: resetPosition.y });
+      await cdp("Input.dispatchMouseEvent", { type: "mousePressed", x: resetPosition.x, y: resetPosition.y, button: "left", clickCount: 2 });
+      await cdp("Input.dispatchMouseEvent", { type: "mouseReleased", x: resetPosition.x, y: resetPosition.y, button: "left", clickCount: 2 });
+      const defaultWidth = Math.round(metrics.mainWidth * 0.62);
+      await waitFor(() => evaluate(`Number(document.querySelector('.workbench-resizer')?.getAttribute('aria-valuenow')) === ${defaultWidth}`), "double-click reset to the measured default width");
+      assert.equal(Number(await evaluate("window.localStorage.getItem('litecowork.workbenchWidth.v2')")), defaultWidth, "reset persists the current content-aware default");
+      checks.push("double-click reset restores and persists the measured-content default width");
+
+      await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+      assert.equal(await evaluate("getComputedStyle(document.querySelector('#desktop-workbench')).transitionDuration"), "0s", "the side panel disables transitions for reduced motion");
+      await cdp("Emulation.setEmulatedMedia", { features: [] });
+      checks.push("the side workspace respects reduced-motion preferences");
+    }
+  }
+
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await evaluate("window.localStorage.setItem('litecowork.workbench.layout.v1', JSON.stringify({ 'workspace-a': true })); window.localStorage.removeItem('litecowork.workbenchWidth.v2')");
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("Boolean(document.querySelector('.conversation-empty-state')) && document.querySelector('#desktop-workbench')?.hidden === false"), "wide split with the contextual workspace open");
+  const wideGrid = await evaluate(`(() => {
+    const panel = document.querySelector('#desktop-workbench');
+    return {
+      columns: getComputedStyle(panel?.querySelector('.workbench-start-grid')).gridTemplateColumns.split(' ').length,
+      width: Math.round(panel?.querySelector('.workbench-start-content')?.getBoundingClientRect().width ?? 0),
+      labels: [...(panel?.querySelectorAll('.workbench-start-action-label') ?? [])].map(node => node.textContent.trim()),
+    };
+  })()`);
+  assert.equal(wideGrid.columns, 4, `the 1920px split shows the full four-card New surface in one row: ${JSON.stringify(wideGrid)}`);
+  assert.deepEqual(wideGrid.labels, ["Terminal", "Changes", "Side chat", "Files"], "the New cards follow the A-152 reference-matched workbench order");
+  checks.push("the 1920px right workspace shows Terminal, Changes, Side chat and Files in the New app row");
+
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1095, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate("window.localStorage.removeItem('litecowork.workbench.layout.v1')");
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("Boolean(document.querySelector('.conversation-empty-state'))"), "Conversation just below the split threshold");
+  await waitFor(() => evaluate("(document.querySelector('#main-content')?.clientWidth ?? 846) < 846"), "measured main content below the side-by-side fit threshold");
+  await clickButtonContainingByPointer(["open side panel"]);
+  await waitFor(() => evaluate("document.querySelector('#desktop-workbench')?.classList.contains('is-drawer') === true && document.querySelector('#desktop-workbench')?.getAttribute('role') === 'dialog'"), "focus-managed side-panel drawer below the fit threshold");
+  assert.ok(await evaluate("document.querySelector('#main-content')?.clientWidth < 846"), "the drawer appears when the measured main content cannot fit both columns and divider");
+  assert.equal(await evaluate("document.querySelector('#desktop-workbench')?.getAttribute('aria-modal')"), "true", "the narrow panel is exposed as a modal dialog");
+  assert.equal(await evaluate("document.activeElement?.getAttribute('aria-label')"), "Close side panel", "opening the drawer places focus on its labelled close button");
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 350, height: 900, deviceScaleFactor: 1, mobile: false });
+  await waitFor(() => evaluate("document.querySelector('#desktop-workbench')?.classList.contains('is-drawer') === true"), "compact right workspace drawer");
+  const compactStart = await evaluate(`(() => {
+    const panel = document.querySelector('#desktop-workbench');
+    return {
+      width: Math.round(panel?.querySelector('.workbench-start-content')?.getBoundingClientRect().width ?? 0),
+      columns: getComputedStyle(panel?.querySelector('.workbench-start-grid')).gridTemplateColumns.split(' ').length,
+      labels: [...(panel?.querySelectorAll('.workbench-start-action-label') ?? [])].map(node => node.textContent.trim()),
+    };
+  })()`);
+  assert.equal(compactStart.columns, 1, `the narrow drawer retains one readable column at its measured content width: ${JSON.stringify(compactStart)}`);
+  assert.deepEqual(compactStart.labels, ["Terminal", "Changes", "Side chat", "Files"], "the compact drawer retains every core work surface in the New card order");
+  checks.push("the 350px right drawer keeps the New surface in one readable column without hiding unavailable core cards");
+  await pressKey("Tab");
+  assert.equal(await evaluate("document.activeElement?.getAttribute('aria-label') === 'Search Workspace files or enter a URL'"), true, "Tab from the header close reaches the New-tab file/URL field first");
+  await pressKey("Tab");
+  assert.equal(await evaluate("document.activeElement?.matches('.workbench-start-action[data-view=\\\"files\\\"]')"), true, "Tab from the New-tab field skips disabled cards and reaches the enabled Files action");
+  await pressKey("Tab");
+  assert.equal(await evaluate("document.activeElement?.id === 'workbench-tab-new-tab'"), true, "Tab from the last Apps action wraps to the first workspace tab");
+  await pressKey("Tab");
+  assert.equal(await evaluate("document.activeElement?.matches('.workbench-view-chooser > summary')"), true, "the next keyboard stop is the unified + chooser");
+  await pressKey("Enter");
+  await waitFor(() => evaluate("document.querySelector('.workbench-view-chooser')?.open === true && document.activeElement?.matches('.workbench-view-search input')"), "keyboard-open the chooser and focus its unified search");
+  await evaluate("document.querySelector('.workbench-view-chooser > summary')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workbench-view-chooser')?.open === false"), "close the chooser before testing the New surface focus order");
+  await evaluate("document.querySelector('.workbench-view-chooser > summary')?.focus()");
+  await pressKey("Space");
+  await waitFor(() => evaluate("document.querySelector('.workbench-view-chooser')?.open === true && document.activeElement?.matches('.workbench-view-search input')"), "Space-open the chooser and focus its unified search");
+  await evaluate("document.querySelector('.workbench-view-chooser > summary')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.workbench-view-chooser')?.open === false"), "close the chooser after checking Space activation");
+  checks.push("Enter and Space open the unified chooser and focus its search field");
+  await tabTo(".workbench-start-action[data-view=\"files\"]", "Files action at end of drawer tab order");
+  assert.equal(await evaluate(`(() => {
+    const panel = document.querySelector('#desktop-workbench');
+    const focusable = [...(panel?.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]') ?? [])]
+      .filter(element => element.getClientRects().length > 0 && !element.closest('[hidden], [inert]'));
+    return document.activeElement === focusable.at(-1);
+  })()`), true, "Files is the final visible focus stop after the duplicate browse control is removed");
+  await pressKey("Tab");
+  assert.equal(await evaluate(`(() => {
+    const panel = document.querySelector('#desktop-workbench');
+    const focusable = [...(panel?.querySelectorAll('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]') ?? [])]
+      .filter(element => element.getClientRects().length > 0 && !element.closest('[hidden], [inert]'));
+    return document.activeElement === focusable[0];
+  })()`), true, "focus wraps from the last visible control to the first visible control");
+  await pressKey("Escape");
+  await waitFor(() => evaluate("(!document.querySelector('#desktop-workbench') || document.querySelector('#desktop-workbench').hidden) && document.activeElement?.getAttribute('aria-label') === 'Open side panel'"), "Escape closes the drawer and restores focus to its trigger");
+  checks.push("the narrow side-panel drawer traps focus, closes with Escape and restores the trigger");
+
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await evaluate("window.localStorage.setItem('litecowork.workbench.layout.v1', JSON.stringify({ 'workspace-a': true, 'workspace-b': true }))");
+  await clickHarness("setAppSecondWorkspaceIncluded", true);
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("[...document.querySelector('[aria-label=\\\"Current Workspace Root\\\"]')?.options ?? []].some(option => option.value === 'workspace-b')"), "second Workspace for object-tab isolation");
+  await clickHarness("setAppSecondWorkspaceIncluded", false);
+  await waitFor(() => evaluate("document.querySelector('#desktop-workbench')?.hidden === false"), "saved Workspace A/B panel preference");
+  await evaluate("document.querySelector('.workbench-start-action[data-view=\\\"files\\\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('[role=tab][aria-selected=true][aria-label=\\\"Files\\\"]') !== null"), "open a Workspace A Files object before switching");
+  await evaluate(`(() => {
+    const select = document.querySelector('[aria-label="Current Workspace Root"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+    setter?.call(select, "workspace-b");
+    select?.dispatchEvent(new Event("change", { bubbles: true }));
+    return true;
+  })()`);
+  await waitFor(() => evaluate("document.querySelector('[aria-label=\\\"Current Workspace Root\\\"]')?.value === 'workspace-b'"), "switch the selected Workspace while Files is open");
+  await waitFor(() => evaluate("document.querySelector('.workbench-new-tab[aria-selected=true]') !== null && document.querySelector('[role=tab][aria-label=\\\"Files\\\"]') === null"), "Workspace B remount clears Workspace A object tabs");
+  assert.equal(await evaluate("document.querySelector('#desktop-workbench')?.hidden === false"), true, "Workspace B's own saved panel preference is used after switching");
+  assert.equal(await evaluate("document.querySelector('.workspace-shell')?.textContent.includes('Task A') === false"), true, "switching Workspace does not retain the prior Workspace Task detail");
+  checks.push("switching Workspaces clears the prior object tabs and uses the next Workspace's own side-panel preference");
+  await cdp("Emulation.clearDeviceMetricsOverride");
+  return checks;
+}
+
+async function runKeyboardFocusChecks() {
+  const checks = [];
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 800, height: 900, deviceScaleFactor: 1, mobile: false });
+  await clickHarness("configureConversationList", "single");
+  await clickHarness("mountProductionApp", "first-use-conversation");
+  await waitFor(() => evaluate("Boolean(document.querySelector('.composer-textarea'))"), "New Chat composer");
+  await clickHarness("clearCalls");
+
+  await tabTo(".conversation-navigation-toggle", "main navigation from Conversation");
+  await pressKey("Enter", 0, true);
+  await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === true && document.activeElement?.classList.contains('sidebar-close') === true"), "keyboard-open main navigation");
+  await tabTo(".sidebar-new-chat-pill", "New Chat in main navigation");
+  await pressKey("Enter", 0, true);
+  await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === false"), "New Chat closes navigation");
+  await waitFor(() => evaluate("document.activeElement?.matches('.composer-textarea') === true"), "New Chat moves focus into the blank Conversation composer");
+  assert.equal(await evaluate("document.querySelector('.conversation-empty-state') !== null"), true, "New Chat opens a blank Conversation");
+  checks.push("keyboard-operated New Chat opens a blank Conversation and moves focus to its composer");
+
+  await tabTo('.conversation-action-icon-btn[aria-label="Open side panel"]', "the Conversation side-panel control");
+  await pressKey("Enter", 0, true);
+  await waitFor(() => evaluate('document.querySelector(".conversation-action-icon-btn[aria-label=\\"Close side panel\\"]")?.getAttribute("aria-label") === "Close side panel"'), "keyboard-open side panel");
+  checks.push("Tab and Enter open the contextual side panel from the Conversation");
+  await pressKey("Escape");
+  await waitFor(() => evaluate('document.querySelector(".conversation-action-icon-btn[aria-label=\\"Open side panel\\"]") !== null && document.activeElement?.getAttribute("aria-label") === "Open side panel"'), "Escape closes the side panel and restores focus to its Conversation trigger");
+  checks.push("Escape closes the side panel and returns focus to the Conversation trigger");
+
+  await tabTo('.conversation-navigation-toggle[aria-label="Open main navigation"]', "main navigation from Conversation");
+  await pressKey("Enter", 0, true);
+  await waitFor(() => evaluate('document.querySelector(".sidebar")?.classList.contains("is-open") === true && document.activeElement?.classList.contains("sidebar-close") === true'), "keyboard-open main navigation");
+  await tabTo(".sidebar-settings-btn", "Settings in main navigation");
+  await pressKey("Enter", 0, true);
+  await waitFor(() => evaluate("document.querySelector('.settings-sidebar[aria-label=\\\"Settings categories\\\"]') !== null"), "Settings category navigation landmark");
+  await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === false && document.activeElement?.matches('.mobile-navigation-toggle') === true"), "route change closes navigation and returns focus to its trigger");
+  checks.push("selecting Settings closes the drawer and returns focus to the current screen's Menu trigger");
+  await tabTo('[data-control-id="nav-agents"]', "Settings Agents category");
+  await pressKey("Enter", 0, true);
+  await waitFor(() => evaluate('document.querySelector("[data-control-id=\\"nav-agents\\"]")?.getAttribute("aria-current") === "page"'), "keyboard-select Agents Settings category");
+  checks.push("Settings categories are reachable by Tab and announce the active category");
+
+  await tabTo('.mobile-navigation-toggle', "main navigation on Settings");
+  await pressKey("Enter", 0, true);
+  await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === true"), "reopen navigation from Settings");
+  await pressKey("Escape");
+  await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === false && document.activeElement?.matches('.mobile-navigation-toggle') === true"), "Escape closes navigation and restores focus to the Settings trigger");
+  checks.push("Escape closes the navigation drawer and restores focus to its Settings-page trigger");
+
+  const calls = await currentCalls();
+  assert.equal(calls.some(call => call.command === "create_conversation" || call.command === "create_conversation_turn" || call.command === "create_task"), false, "keyboard navigation does not create/send a Conversation or create a Task");
+  await cdp("Emulation.clearDeviceMetricsOverride");
+  return checks;
+}
+
 async function runShellReachabilityChecks() {
   const checks = [];
   await clickHarness("configureConversationList", "single");
   await clickHarness("mountProductionApp", "first-use-conversation");
   await waitFor(() => evaluate("Boolean(document.querySelector('#main-navigation .sidebar-new-chat-pill') && document.querySelector('.sidebar-workspace-select'))"), "production compact shell");
-  await waitFor(() => evaluate("document.querySelector('.sidebar-recent-chat-list')?.textContent.includes('Conversation A') === true"), "Recent Chats source projection");
+  await waitFor(() => evaluate("document.querySelector('.recents-sidebar-list')?.textContent.includes('Conversation A') === true"), "Recents source projection");
   await evaluate(`(() => {
     window.__lcFocusTrace = [];
     document.addEventListener("focusin", event => window.__lcFocusTrace.push({ type: "focusin", target: event.target?.outerHTML?.slice(0, 240) ?? null }));
@@ -1269,7 +2133,7 @@ async function runShellReachabilityChecks() {
     const sidebar = document.querySelector('#main-navigation');
     return {
       newChat: Boolean(sidebar?.querySelector('.sidebar-new-chat-pill')),
-      recentChats: Boolean(sidebar?.querySelector('.sidebar-recent-chats-wrap')),
+      recents: Boolean(sidebar?.querySelector('.recents-sidebar')),
       projects: [...(sidebar?.querySelectorAll('button') ?? [])].some(button => button.textContent.includes('Projects')),
       needsYou: [...(sidebar?.querySelectorAll('button') ?? [])].some(button => button.textContent.includes('Needs You')),
       settings: Boolean(sidebar?.querySelector('.sidebar-settings-btn')),
@@ -1277,7 +2141,7 @@ async function runShellReachabilityChecks() {
       inventedCount: Boolean(sidebar?.querySelector('.sidebar-section-count')),
     };
   })()`);
-  assert.deepEqual(destinations, { newChat: true, recentChats: true, projects: true, needsYou: true, settings: true, more: true, inventedCount: false }, "the compact shell exposes core destinations without invented counts");
+  assert.deepEqual(destinations, { newChat: true, recents: true, projects: true, needsYou: true, settings: true, more: true, inventedCount: false }, "the compact shell exposes core destinations without invented counts");
 
   await cdp("Emulation.setDeviceMetricsOverride", { width: 800, height: 900, deviceScaleFactor: 1, mobile: false });
   const narrowMenuState = await evaluate("(() => { const control = document.querySelector('.conversation-navigation-toggle'); return { innerWidth: window.innerWidth, mediaMatches: matchMedia('(max-width: 900px)').matches, found: Boolean(control), display: control ? getComputedStyle(control).display : null, rects: control?.getClientRects().length ?? 0 }; })()");
@@ -1307,18 +2171,61 @@ async function runShellReachabilityChecks() {
   await openNavigationByPointer();
   await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === true"), "reopen narrow navigation for More");
   await waitForNavigationDrawerVisible("visible navigation before focusing More");
-  await evaluate("(() => { const summary = document.querySelector('.sidebar-more summary'); summary?.scrollIntoView({ block: 'nearest' }); summary?.focus(); return document.activeElement === summary; })()");
-  assert.equal(await evaluate("document.activeElement === document.querySelector('.sidebar-more summary')"), true, "More summary receives keyboard focus while the drawer is open");
+  await waitFor(() => evaluate("document.activeElement?.classList.contains('sidebar-close') === true"), "drawer open-focus target before keyboard navigation");
+  await tabTo(".sidebar-more summary", "More disclosure in the open navigation drawer");
+  await evaluate("document.querySelector('.sidebar-more summary')?.scrollIntoView({ block: 'nearest' })");
+  assert.equal(await evaluate("document.activeElement === document.querySelector('.sidebar-more summary') && document.querySelector('.sidebar-more summary')?.matches(':focus-visible') === true"), true, "keyboard Tab gives the More summary visible focus");
   assert.equal(await evaluate("document.querySelector('.sidebar-more')?.open"), false, "More starts collapsed before keyboard activation");
   await pressKey("Enter", 0, true);
   await waitFor(() => evaluate("document.querySelector('.sidebar-more')?.open === true"), "keyboard-open More disclosure after Enter");
   assert.equal(await evaluate("document.querySelector('.sidebar-more summary')?.matches(':focus-visible')"), true, "More remains visibly focused when opened from the keyboard");
+  await cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
+  const reducedMotionDuration = await evaluate("getComputedStyle(document.querySelector('.sidebar-more-hub summary'), '::before').transitionDuration");
+  assert.ok(reducedMotionDuration.split(",").every(value => Number.parseFloat(value.trim()) <= 0.01), `group motion is reduced: ${reducedMotionDuration}`);
+  await cdp("Emulation.setEmulatedMedia", { features: [] });
+  checks.push("More route disclosures respect reduced-motion preference without changing keyboard focus");
+  await evaluate("document.querySelector('.sidebar-new-menu summary')?.click()");
   await clickButtonContaining(["new task"]);
-  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'New task'"), "New Task route through More");
+  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'New task'"), "New Task route through explicit New actions");
   await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === false"), "close narrow navigation after secondary route selection");
-  assert.equal(await evaluate("document.querySelector('.sidebar-more summary')?.textContent.includes('New task')"), true, "More identifies its active secondary destination");
-  assert.equal(await evaluate("document.querySelector('.sidebar-more button[aria-current=page]')?.textContent.includes('New task')"), true, "the active secondary route is marked for assistive technology");
-  checks.push("More opens by keyboard and exposes the active secondary route");
+  assert.equal(await evaluate("document.querySelector('.sidebar-new-menu button[aria-current=page]')?.textContent.includes('New Task')"), true, "New Task is marked accessibly");
+  assert.equal((await currentCalls()).some(call => call.command === "create_task"), false, "opening the explicit Task composer does not create a Task before its owner action");
+  checks.push("New Task stays explicit in keyboard-operated narrow navigation");
+
+  await openNavigationByPointer();
+  await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === true"), "reopen navigation for More groups");
+  await evaluate("document.querySelector('.sidebar-more-hub summary')?.click()");
+  await clickButtonContaining(["automations"]);
+  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'Automations'"), "Automations destination inside More");
+  await openNavigationByPointer();
+  await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === true"), "open navigation to check local pin recovery");
+  await evaluate(`(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      if (key === 'litecowork.local-preferences.v1') throw new DOMException('blocked', 'QuotaExceededError');
+      return original.call(this, key, value);
+    };
+    window.__restoreNavigationPreferenceStorage = () => { Storage.prototype.setItem = original; };
+  })()`);
+  await evaluate("document.querySelector('.sidebar-more-groups button[aria-label=\"Pin Automations\"]')?.click()");
+  await waitFor(() => evaluate("document.querySelector('.sidebar-navigation-notice[role=status]')?.textContent.includes('session only') === true"), "session-only pin disclosure after local storage failure");
+  await evaluate("window.__restoreNavigationPreferenceStorage?.()");
+  await evaluate("document.querySelector('.sidebar-pinned-groups button[aria-label=\"Unpin Automations\"]')?.click()");
+  await waitFor(() => evaluate("!document.querySelector('.sidebar-pinned-groups')"), "unpin after local preference storage recovers");
+  await evaluate("document.querySelector('.sidebar-more-groups button[aria-label=\"Pin Automations\"]')?.click()");
+  await evaluate("(() => { const summary = [...document.querySelectorAll('.sidebar-more-groups .sidebar-more-hub summary')].find(item => item.textContent.includes('Customize')); summary?.click(); return Boolean(summary); })()");
+  await evaluate("document.querySelector('.sidebar-more-groups button[aria-label=\"Pin Customize\"]')?.click()");
+  await evaluate("(() => { const summary = [...document.querySelectorAll('.sidebar-more-groups .sidebar-more-hub summary')].find(item => item.textContent.includes('Overview')); summary?.click(); return Boolean(summary); })()");
+  assert.equal(await evaluate("document.querySelector('.sidebar-more-groups button[aria-label=\"Pin Overview\"]')?.disabled"), true, "a third hub cannot be pinned");
+  await evaluate("document.querySelector('.sidebar-more-groups button[aria-label=\"Unpin Automations\"]')?.click()");
+  await evaluate("document.querySelector('.sidebar-more-groups button[aria-label=\"Unpin Customize\"]')?.click()");
+  await waitFor(() => evaluate("!document.querySelector('.sidebar-pinned-groups')"), "remove test pins after cap check");
+  await evaluate("(() => { const summary = [...document.querySelectorAll('.sidebar-more-hub summary')].find(item => item.textContent.includes('Customize')); summary?.click(); return Boolean(summary); })()");
+  assert.equal(await evaluate("document.querySelector('.sidebar-unavailable-note')?.textContent.includes('Connections & tools are not available yet')"), true, "unserved Connections stay explanatory text");
+  await clickButtonContaining(["agent settings"]);
+  await waitFor(() => evaluate("document.querySelector('.settings-nav-item.active[data-control-id=nav-agents]') !== null"), "Agents Settings category deep link");
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.settings-sidebar-heading')].map(item => item.textContent.trim())"), ["General & Appearance", "Workspace & Memory", "Agents & Coworkers", "Workbench & Security", "Runtime", "Data, Backup & Usage"], "Settings exposes the six target groups without inventing category actions");
+  checks.push("A-126 More groups, reversible local pin, and Customize-to-Agents Settings deep link work");
 
   await waitFor(() => evaluate("window.innerWidth <= 900 && Boolean(document.querySelector('.mobile-navigation-toggle'))"), "narrow shell navigation controls");
   await openNavigationByPointer();
@@ -2243,6 +3150,10 @@ try {
     ["resource", runResourceChecks],
     ["context-document-deletion", runContextDocumentDeletionChecks],
     ["conversation", runConversationChecks],
+    ["recents", runRecentsChecks],
+    ["needs-you", runNeedsYouChecks],
+    ["keyboard-focus", runKeyboardFocusChecks],
+    ["workbench-layout", runWorkbenchLayoutChecks],
     ["shell-reachability", runShellReachabilityChecks],
     ["library-navigation", runLibraryNavigationChecks],
     ["workspace-first-run", runWorkspaceFirstRunChecks],
@@ -2263,7 +3174,7 @@ try {
   let pageSnapshot = null;
   let chromeTargets = null;
   try {
-    const snapshot = await cdp("Runtime.evaluate", { expression: `(() => { const close = document.querySelector("#main-navigation .sidebar-close"); const active = document.activeElement; return { readyState: document.readyState, hasFocus: document.hasFocus(), url: location.href, title: document.title, body: document.body?.innerText?.slice(-1600) ?? null, root: document.querySelector("#root")?.innerHTML?.slice(0, 1200) ?? null, active: active ? { tag: active.tagName, className: active.className, label: active.getAttribute("aria-label"), html: active.outerHTML.slice(0, 300) } : null, close: close ? { tag: close.tagName, className: close.className, inert: close.closest("[inert]") !== null, display: getComputedStyle(close).display, visibility: getComputedStyle(close).visibility, rects: close.getClientRects().length, disabled: close.disabled, html: close.outerHTML } : null, more: [...document.querySelectorAll(".sidebar-more")].map(item => ({ open: item.open, visibility: getComputedStyle(item.querySelector("summary")).visibility, className: item.className })), focusTrace: (window.__lcFocusTrace ?? []).slice(-20), scripts: [...document.scripts].map(script => ({ src: script.src, type: script.type, ready: script.readyState ?? null })), resources: performance.getEntriesByType("resource").map(entry => ({ name: entry.name, type: entry.initiatorType, duration: Math.round(entry.duration), bytes: entry.transferSize })).slice(-50) }; })()`, returnByValue: true });
+    const snapshot = await cdp("Runtime.evaluate", { expression: `(() => { const close = document.querySelector("#main-navigation .sidebar-close"); const active = document.activeElement; return { readyState: document.readyState, hasFocus: document.hasFocus(), url: location.href, title: document.title, body: document.body?.innerText?.slice(-1600) ?? null, root: document.querySelector("#root")?.innerHTML?.slice(0, 1200) ?? null, harnessCalls: window.litecoworkHarness?.calls?.() ?? null, active: active ? { tag: active.tagName, className: active.className, label: active.getAttribute("aria-label"), html: active.outerHTML.slice(0, 300) } : null, close: close ? { tag: close.tagName, className: close.className, inert: close.closest("[inert]") !== null, display: getComputedStyle(close).display, visibility: getComputedStyle(close).visibility, rects: close.getClientRects().length, disabled: close.disabled, html: close.outerHTML } : null, more: [...document.querySelectorAll(".sidebar-more")].map(item => ({ open: item.open, visibility: getComputedStyle(item.querySelector("summary")).visibility, className: item.className })), focusTrace: (window.__lcFocusTrace ?? []).slice(-20), scripts: [...document.scripts].map(script => ({ src: script.src, type: script.type, ready: script.readyState ?? null })), resources: performance.getEntriesByType("resource").map(entry => ({ name: entry.name, type: entry.initiatorType, duration: Math.round(entry.duration), bytes: entry.transferSize })).slice(-50) }; })()`, returnByValue: true });
     pageSnapshot = snapshot.result?.value ?? snapshot;
     pageText = JSON.stringify(pageSnapshot);
   } catch {}

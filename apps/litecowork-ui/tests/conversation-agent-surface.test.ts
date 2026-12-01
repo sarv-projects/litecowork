@@ -136,6 +136,33 @@ test("unknown, expired, disabled, and non-lead states never report ready", () =>
   assert.equal(deriveConversationAgentSurface(state({ leadEligible: false }), Date.parse("2026-10-18T12:01:00Z")).status, "BLOCKED");
 });
 
+test("BYOA modules with unknown auth and no declared methods stay ready", () => {
+  const surface = deriveConversationAgentSurface(state({
+    descriptor: descriptor({
+      auth: { state: "UNKNOWN", methods: [], credential_slots: [] },
+    }),
+  }), Date.parse("2026-10-18T12:01:00Z"));
+  assert.equal(surface.status, "READY");
+});
+
+test("declared auth methods still require AUTHENTICATED before send", () => {
+  const surface = deriveConversationAgentSurface(state({
+    descriptor: descriptor({
+      auth: {
+        state: "UNKNOWN",
+        methods: [{
+          auth_method_id: "native-login",
+          display_name: "Sign in",
+          kind: "NATIVE_FLOW",
+          requires_restart: false,
+        }],
+        credential_slots: [],
+      },
+    }),
+  }), Date.parse("2026-10-18T12:01:00Z"));
+  assert.equal(surface.status, "NEEDS_AUTH");
+});
+
 
 test("an authenticated descriptor cannot make a missing, broken, stale, or mismatched installation ready", () => {
   const now = Date.parse("2026-10-18T12:01:00Z");

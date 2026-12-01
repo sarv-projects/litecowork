@@ -1,0 +1,307 @@
+/**
+ * Pure Work execution view mapping for Feature 005-T13.
+ *
+ * Maps owner Attempt/Effect/Verification records to UI labels. Never invents a
+ * running worker from a READY Task snapshot. NOT_APPLIED is an outcome label,
+ * never an Effect state. AMBIGUOUS never renders as success or Retry.
+ */
+
+export type EffectStateView =
+  | "PROPOSED"
+  | "STARTED"
+  | "ACKNOWLEDGED"
+  | "RECONCILING"
+  | "OBSERVED"
+  | "VERIFIED"
+  | "FAILED"
+  | "AMBIGUOUS"
+  | "UNKNOWN";
+
+export type AttemptStateView =
+  | "NONE"
+  | "STARTING"
+  | "RUNNING"
+  | "FAILED"
+  | "CANCELLED"
+  | "COMPLETED"
+  | "UNKNOWN";
+
+export type VerificationRunView =
+  | "PASSED"
+  | "FAILED"
+  | "INCONCLUSIVE"
+  | "RUNNING"
+  | "UNKNOWN";
+
+export type ExecutionActionAvailability = {
+  acceptPlan: { allowed: boolean; reason: string };
+  prepareIsolation: { allowed: boolean; reason: string };
+  startAttempt: { allowed: boolean; reason: string };
+  cancel: { allowed: boolean; reason: string };
+  recover: { allowed: boolean; reason: string };
+};
+
+export type ProposedPlanStep = {
+  title: string;
+  objective: string;
+  logicalKey?: string | null;
+  dependencies?: string[];
+  requiredCapabilities?: unknown[];
+  acceptanceCriteria?: unknown[];
+};
+
+const EFFECT_STATES: readonly EffectStateView[] = [
+  "PROPOSED",
+  "STARTED",
+  "ACKNOWLEDGED",
+  "RECONCILING",
+  "OBSERVED",
+  "VERIFIED",
+  "FAILED",
+  "AMBIGUOUS",
+];
+
+/**
+ * Map a durable Effect status. Unknown and NOT_APPLIED never become VERIFIED.
+ * NOT_APPLIED is shown as RECONCILING when still unsettled, else FAILED.
+ */
+export function effectStateView(status: string | null | undefined): EffectStateView {
+  if (status === "NOT_APPLIED") return "RECONCILING";
+  if (typeof status === "string" && (EFFECT_STATES as readonly string[]).includes(status)) {
+    return status as EffectStateView;
+  }
+  return "UNKNOWN";
+}
+
+export function effectOutcomeNote(status: string | null | undefined): string | null {
+  if (status === "NOT_APPLIED") {
+    return "Provider reported NOT_APPLIED. This is an outcome while reconciling, not an Effect state.";
+  }
+  if (status === "AMBIGUOUS") {
+    return "Effect is AMBIGUOUS. Retry is unavailable until reconciliation settles; use Recover after reconcile.";
+  }
+  return null;
+}
+
+export function attemptStateView(status: string | null | undefined): AttemptStateView {
+  switch (status) {
+    case "STARTING":
+    case "CREATED":
+    case "PREPARING":
+      // Operator AttemptState uses CREATED/PREPARING before RUNNING; treat as STARTING in the view.
+      return "STARTING";
+    case "RUNNING":
+    case "WAITING_APPROVAL":
+    case "WAITING_RESOURCE":
+    case "CHECKPOINTING":
+      return "RUNNING";
+    case "FAILED":
+    case "ABANDONED":
+      return "FAILED";
+    case "CANCEL_REQUESTED":
+    case "CANCELLED":
+      return "CANCELLED";
+    case "COMPLETED":
+      return "COMPLETED";
+    case null:
+    case undefined:
+    case "":
+      return "NONE";
+    default:
+      return "UNKNOWN";
+  }
+}
+
+export function verificationRunView(status: string | null | undefined): VerificationRunView {
+  switch (status) {
+    case "PASSED":
+    case "FAILED":
+    case "INCONCLUSIVE":
+    case "RUNNING":
+      return status;
+    default:
+      return "UNKNOWN";
+  }
+}
+
+/**
+ * Decide which execution controls may be offered. READY Task snapshots never
+ * enable Start as if a worker were already running. Windows provider unavailability
+ * replaces Start/Prepare with an UNAVAILABLE reason (B-35).
+ */
+export function executionActionAvailability(input: {
+  operatorReady: boolean;
+  taskStatus: string;
+  hasAcceptedPlan: boolean;
+  hasProposedPlanSteps: boolean;
+  windowsProviderUnavailable: boolean;
+  attemptStatus: AttemptStateView;
+  hasAmbiguousEffect: boolean;
+  hasRecoverableStep: boolean;
+}): ExecutionActionAvailability {
+  if (!input.operatorReady) {
+    const offline = { allowed: false, reason: "Local Runtime is offline." };
+    return {
+      acceptPlan: offline,
+      prepareIsolation: offline,
+      startAttempt: offline,
+      cancel: offline,
+      recover: offline,
+    };
+  }
+  if (input.windowsProviderUnavailable) {
+    const unavailable = {
+      allowed: false,
+      reason:
+        "Task execution is not available on Windows yet: no qualified Windows Environment provider (B-35).",
+    };
+    return {
+      acceptPlan: {
+        allowed: false,
+        reason: input.hasAcceptedPlan
+          ? "A plan is already accepted."
+          : !input.hasProposedPlanSteps
+            ? "No proposed plan from a planning session is available to accept."
+            : unavailable.reason,
+      },
+      prepareIsolation: unavailable,
+      startAttempt: unavailable,
+      cancel: {
+        allowed: ["RUNNING", "PAUSE_REQUESTED", "PAUSED", "WAITING_USER", "NEEDS_USER", "BLOCKED", "VERIFYING"].includes(input.taskStatus),
+        reason: ["RUNNING", "PAUSE_REQUESTED", "PAUSED", "WAITING_USER", "NEEDS_USER", "BLOCKED", "VERIFYING"].includes(input.taskStatus)
+          ? ""
+          : "Cancel is only available while the Task is active.",
+      },
+      recover: {
+        allowed: input.hasRecoverableStep && input.hasAmbiguousEffect,
+        reason: input.hasRecoverableStep && input.hasAmbiguousEffect
+          ? ""
+          : "Recover appears only after an AMBIGUOUS Effect needs reconciliation.",
+      },
+    };
+  }
+
+  const terminalTask = ["COMPLETED", "FAILED", "CANCELLED", "CANCEL_REQUESTED"].includes(input.taskStatus);
+  const attemptActive = input.attemptStatus === "STARTING" || input.attemptStatus === "RUNNING";
+
+  return {
+    acceptPlan: (() => {
+      if (input.hasAcceptedPlan) {
+        return { allowed: false, reason: "A plan is already accepted for this Task." };
+      }
+      if (terminalTask) {
+        return { allowed: false, reason: "This Task is terminal; plan Accept is unavailable." };
+      }
+      if (!input.hasProposedPlanSteps) {
+        return {
+          allowed: false,
+          reason: "No proposed plan from a planning session is available to accept.",
+        };
+      }
+      return {
+        allowed: true,
+        reason: "",
+      };
+    })(),
+    prepareIsolation: {
+      allowed: input.hasAcceptedPlan && !terminalTask && !attemptActive,
+      reason: !input.hasAcceptedPlan
+        ? "Accept a plan before preparing Attempt isolation."
+        : terminalTask
+          ? "This Task is terminal; isolation cannot start."
+          : attemptActive
+            ? "An Attempt is already active."
+            : "",
+    },
+    startAttempt: (() => {
+      const allowed = input.hasAcceptedPlan
+        && !terminalTask
+        && !attemptActive
+        && (input.taskStatus === "READY" || input.taskStatus === "RUNNING");
+      return {
+        allowed,
+        reason: !input.hasAcceptedPlan
+          ? "Accept a plan before starting an Attempt."
+          : attemptActive
+            ? "An Attempt is already active; a READY snapshot is not a running worker."
+            : terminalTask
+              ? "This Task is terminal."
+              : input.taskStatus !== "READY" && input.taskStatus !== "RUNNING"
+                ? `Start is unavailable while the Task is ${input.taskStatus}.`
+                : "",
+      };
+    })(),
+    cancel: {
+      allowed: !["COMPLETED", "FAILED", "CANCELLED"].includes(input.taskStatus),
+      reason: ["COMPLETED", "FAILED", "CANCELLED"].includes(input.taskStatus)
+        ? "This Task is already terminal."
+        : "",
+    },
+    recover: {
+      allowed: input.hasRecoverableStep && input.hasAmbiguousEffect,
+      reason: input.hasAmbiguousEffect
+        ? input.hasRecoverableStep
+          ? ""
+          : "No Step is available for Recover."
+        : "Recover appears only after an AMBIGUOUS Effect needs reconciliation.",
+    },
+  };
+}
+
+export type EnforcementDimensionView = "ENFORCED" | "NOT_ENFORCED" | "UNKNOWN";
+
+export type IsolationEnforcementView = {
+  filesystem: EnforcementDimensionView;
+  processTree: EnforcementDimensionView;
+  network: EnforcementDimensionView;
+  resourceLimit: EnforcementDimensionView;
+};
+
+/**
+ * Map Runtime-local IsolationAttestation enforcement fields. Absent attestation
+ * never invents ENFORCED; unknown/missing values stay UNKNOWN.
+ */
+export function isolationEnforcementView(
+  attestation: {
+    filesystem_enforcement?: string | null;
+    process_tree_enforcement?: string | null;
+    network_enforcement?: string | null;
+    resource_limit_enforcement?: string | null;
+  } | null | undefined,
+): IsolationEnforcementView {
+  const map = (value: string | null | undefined): EnforcementDimensionView => {
+    if (value === "ENFORCED" || value === "NOT_ENFORCED") return value;
+    return "UNKNOWN";
+  };
+  if (!attestation) {
+    return {
+      filesystem: "UNKNOWN",
+      processTree: "UNKNOWN",
+      network: "UNKNOWN",
+      resourceLimit: "UNKNOWN",
+    };
+  }
+  return {
+    filesystem: map(attestation.filesystem_enforcement),
+    processTree: map(attestation.process_tree_enforcement),
+    network: map(attestation.network_enforcement),
+    resourceLimit: map(attestation.resource_limit_enforcement),
+  };
+}
+
+/** READY Task never renders as a running worker in the execution summary. */
+export function executionSummaryLabel(input: {
+  taskStatus: string;
+  attemptStatus: AttemptStateView;
+}): string {
+  if (input.taskStatus === "READY" && (input.attemptStatus === "NONE" || input.attemptStatus === "UNKNOWN")) {
+    return "Ready — no Attempt is running.";
+  }
+  if (input.attemptStatus === "RUNNING" || input.attemptStatus === "STARTING") {
+    return `Attempt ${input.attemptStatus.toLowerCase()}.`;
+  }
+  if (input.attemptStatus === "NONE") {
+    return `Task ${input.taskStatus}; no Attempt listed.`;
+  }
+  return `Task ${input.taskStatus}; Attempt ${input.attemptStatus}.`;
+}

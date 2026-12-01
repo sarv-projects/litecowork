@@ -25,6 +25,7 @@ mod approval_bridge;
 mod artifact_bridge;
 mod automation_bridge;
 mod context_document_deletion_bridge;
+mod connection_bridge;
 mod conversation_bridge;
 mod conversation_create_journal;
 mod conversation_stream_bridge;
@@ -43,6 +44,7 @@ mod runtime_lifecycle_bridge;
 mod suggestions_bridge;
 #[cfg(target_os = "linux")]
 mod systemd_user_service;
+mod task_execution_bridge;
 mod user_request_bridge;
 #[cfg(all(test, unix))]
 mod workspace_instruction_bridge_tests;
@@ -68,10 +70,10 @@ static OPERATOR_IPC_RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> =
 #[cfg(any(unix, windows))]
 static OPERATOR_IPC_BODY_BUDGET: OnceLock<Arc<InFlightBodyBudget>> = OnceLock::new();
 
-const RUNTIME_STARTUP_DEADLINE: Duration = Duration::from_secs(5);
-const RUNTIME_STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-const STATUS_COMMAND_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
-const OPERATOR_READINESS_PROBE_TIMEOUT: Duration = Duration::from_millis(400);
+const RUNTIME_STARTUP_DEADLINE: Duration = Duration::from_secs(15);
+const RUNTIME_STATUS_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+const STATUS_COMMAND_PROBE_TIMEOUT: Duration = Duration::from_millis(2000);
+const OPERATOR_READINESS_PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_RUNTIME_STATUS_BYTES: usize = 1024 * 1024;
 const MAX_TASK_INPUT_REFS: usize = 256;
 const MAX_INSTRUCTION_PARENTS: usize = 256;
@@ -820,6 +822,7 @@ enum TaskPlanningBlocker {
     PlanningContextResourceUnavailable,
     SessionSettlementUnavailable,
     ProviderUnsupported,
+    WindowsEnvironmentProviderUnavailable,
 }
 
 #[derive(serde::Deserialize)]
@@ -885,7 +888,7 @@ impl TryFrom<TaskPlanningReadinessWire> for TaskPlanningReadinessView {
             || value.planning_started
             || value.agent_session_started
             || value.plan_created
-            || value.blockers.len() > 10
+            || value.blockers.len() > 11
         {
             return Err(
                 "Local Runtime returned an unsupported planning readiness response".to_owned(),
@@ -2959,8 +2962,7 @@ async fn list_workspace_runtime_bindings(
         let (client, workspace_url) = operator_client(&app)?;
         let response = client
             .get(format!(
-                "{}/{workspace_id}/runtime-bindings/current-local",
-                workspace_url.trim_end_matches("/workspaces")
+                "{workspace_url}/{workspace_id}/runtime-bindings/current-local"
             ))
             .header("X-Workspace-ID", &workspace_id)
             .send()
@@ -2992,8 +2994,7 @@ async fn enroll_local_runtime(
         let (client, workspace_url) = operator_client(&app)?;
         let response = client
             .post(format!(
-                "{}/{workspace_id}/runtime-bindings/local-enrollment",
-                workspace_url.trim_end_matches("/workspaces")
+                "{workspace_url}/{workspace_id}/runtime-bindings/local-enrollment"
             ))
             .header("X-Workspace-ID", &workspace_id)
             .header("If-Match", expected_workspace_version.to_string())
@@ -3117,8 +3118,7 @@ async fn archive_workspace(
         let (client, workspace_url) = operator_client(&app)?;
         let response = client
             .post(format!(
-                "{}/{workspace_id}/archive",
-                workspace_url.trim_end_matches("/workspaces")
+                "{workspace_url}/{workspace_id}/archive"
             ))
             .header("X-Workspace-ID", &workspace_id)
             .header("If-Match", expected_version.to_string())
@@ -3172,8 +3172,7 @@ async fn rename_workspace(
         let (client, workspace_url) = operator_client(&app)?;
         let response = client
             .put(format!(
-                "{}/{workspace_id}/name",
-                workspace_url.trim_end_matches("/workspaces")
+                "{workspace_url}/{workspace_id}/name"
             ))
             .header("X-Workspace-ID", &workspace_id)
             .header("If-Match", expected_version.to_string())
@@ -3209,11 +3208,7 @@ async fn set_workspace_default_agent_binding(
             return Err("Workspace default agent request is invalid".to_owned());
         }
         let (client, workspace_url) = operator_client(&app)?;
-        let url = format!(
-            "{}/{}/default-agent-binding",
-            workspace_url.trim_end_matches("/workspaces"),
-            workspace_id
-        );
+        let url = format!("{workspace_url}/{workspace_id}/default-agent-binding");
         let response = client
             .patch(url)
             .header("X-Workspace-ID", &workspace_id)
@@ -5569,6 +5564,17 @@ pub fn run() {
             agent_binding_bridge::open_agent_native_configuration,
             agent_quota_bridge::get_agent_quota_observation,
             discover_bridge::discover_request,
+            connection_bridge::list_connections,
+            connection_bridge::get_connection,
+            connection_bridge::disconnect_connection,
+            connection_bridge::begin_connection,
+            connection_bridge::probe_connection_device_authorization_availability,
+            connection_bridge::poll_connection_device_authorization,
+            connection_bridge::cancel_connection_device_authorization,
+            connection_bridge::open_github_device_verification_uri,
+            connection_bridge::issue_connector_read_grant,
+            connection_bridge::request_golden_read,
+            connection_bridge::request_golden_write,
             agent_registry_bridge::list_agent_registry,
             agent_registry_bridge::refresh_agent_registry,
             list_agent_profiles,
@@ -5599,6 +5605,15 @@ pub fn run() {
             list_task_spec_revisions,
             get_task_planning_readiness,
             revise_task_spec,
+            task_execution_bridge::accept_task_plan,
+            task_execution_bridge::start_task_attempt,
+            task_execution_bridge::prepare_task_attempt_isolation,
+            task_execution_bridge::list_task_attempts,
+            task_execution_bridge::get_task_proposed_plan,
+            task_execution_bridge::list_task_effects,
+            task_execution_bridge::list_task_verification_runs,
+            task_execution_bridge::cancel_task,
+            task_execution_bridge::recover_task_step,
             create_workspace,
             update_workspace_policy,
             archive_workspace,

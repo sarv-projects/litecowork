@@ -1,7 +1,8 @@
+import type { NavigationHubId } from "../shell/navigation-registry";
+
 export type ThemePreference = "system" | "light" | "dark";
 export type DensityPreference = "comfortable" | "compact";
 export type TextScalePreference = "100" | "110" | "125";
-
 export type LocalPreferences = {
   theme: ThemePreference;
   density: DensityPreference;
@@ -9,6 +10,8 @@ export type LocalPreferences = {
   reducedMotion: boolean;
   /** Local display-only choice; it never changes the semantic answer or provider request. */
   richPresentationEnabled: boolean;
+  /** Up to two More shortcuts; local display state only. */
+  pinnedMoreGroups: NavigationHubId[];
 };
 
 export const LOCAL_PREFERENCES_STORAGE_KEY = "litecowork.local-preferences.v1";
@@ -19,6 +22,7 @@ export const DEFAULT_LOCAL_PREFERENCES: LocalPreferences = {
   textScale: "100",
   reducedMotion: false,
   richPresentationEnabled: true,
+  pinnedMoreGroups: [],
 };
 
 export type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
@@ -26,6 +30,14 @@ export type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
 const THEMES: readonly ThemePreference[] = ["system", "light", "dark"];
 const DENSITIES: readonly DensityPreference[] = ["comfortable", "compact"];
 const TEXT_SCALES: readonly TextScalePreference[] = ["100", "110", "125"];
+const NAVIGATION_HUBS: readonly NavigationHubId[] = ["automations", "customize", "library", "overview"];
+
+function parsePinnedMoreGroups(value: unknown): NavigationHubId[] {
+  if (!Array.isArray(value) || value.length > 2 || value.some(item => !NAVIGATION_HUBS.includes(item as NavigationHubId))) return [];
+  const hubs = value as NavigationHubId[];
+  if (new Set(hubs).size !== hubs.length) return [];
+  return [...hubs];
+}
 
 /** Field-wise validation: an unknown or corrupt field falls back to its default; nothing throws. */
 export function parseLocalPreferences(raw: string | null | undefined): LocalPreferences {
@@ -49,6 +61,7 @@ export function parseLocalPreferences(raw: string | null | undefined): LocalPref
     richPresentationEnabled: typeof record.richPresentationEnabled === "boolean"
       ? record.richPresentationEnabled
       : DEFAULT_LOCAL_PREFERENCES.richPresentationEnabled,
+    pinnedMoreGroups: parsePinnedMoreGroups(record.pinnedMoreGroups),
   };
 }
 

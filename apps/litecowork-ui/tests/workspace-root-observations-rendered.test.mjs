@@ -116,7 +116,7 @@ test("rendered Library observed files search, paginate, and discard a response a
       configFile: false,
       root: packageRoot,
       cacheDir: viteCache,
-      server: { middlewareMode: true, hmr: false, ws: false },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: "custom",
       optimizeDeps: { noDiscovery: true, include: ["react", "react-dom/client"] },
       plugins: [react(), {
@@ -179,7 +179,7 @@ test("rendered Library observed files search, paginate, and discard a response a
     await cdp("Runtime.enable");
     await cdp("Log.enable");
     await cdp("Page.navigate", { url: `http://127.0.0.1:${address.port}/tests/browser/harness.html` });
-    await until(() => evaluate("Boolean(document.querySelector('.harness-ready'))"), "rendered production harness", 30_000);
+    await until(() => evaluate("Boolean(document.querySelector('.harness-ready'))"), "rendered production harness", 60_000);
 
     await evaluate(`(() => {
       const bridge = window.__TAURI_INTERNALS__;

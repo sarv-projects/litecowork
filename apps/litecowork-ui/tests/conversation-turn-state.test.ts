@@ -18,7 +18,15 @@ import {
 import { parseConversationSnapshot } from "../src/conversations/conversation-view.ts";
 
 const idle = { activeTurn: null, transientStreaming: false, submitting: false };
-const ready = { ...idle, draft: "hello", hasWorkspace: true, operatorReady: true, executionReady: true, bindingEligible: true };
+const ready = {
+  ...idle,
+  draft: "hello",
+  hasWorkspace: true,
+  operatorReady: true,
+  executionReady: true,
+  bindingEligible: true,
+  agentSurfaceReady: true,
+};
 
 test("send is fenced for every nonterminal turn status and the gap after the 202", () => {
   assert.equal(isSendEligible(ready), true);
@@ -39,6 +47,7 @@ test("send requires a draft, a Workspace, a ready Operator and a dispatch-eligib
   assert.equal(isSendEligible({ ...ready, operatorReady: false }), false);
   assert.equal(isSendEligible({ ...ready, executionReady: false }), false, "Runtime is not ONLINE and READY");
   assert.equal(isSendEligible({ ...ready, bindingEligible: false }), false);
+  assert.equal(isSendEligible({ ...ready, agentSurfaceReady: false }), false, "fresh agent surface not READY");
 });
 
 test("Stop binds to the projected turn id and aggregate version", () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { RichResponseView } from "../presentation/RichResponseView";
@@ -7,6 +7,11 @@ import type { PresentationStreamState, TransientTurn } from "../presentation/pre
 import { activityTurnForRead, appendConversationListPage, appendConversationPage, conversationDraftScope, ConversationCreateRequestCache, ConversationRequestEpochs, ConversationWorkspaceSelectionEpochs, mergeConversationStreamSnapshot, parseConversationListPage, parseConversationList, parseConversationSnapshot, parseConversationSendOutcome, parsePendingConversationSends, pendingConversationSendText, retainPendingConversationSend, restorePendingConversationAttachmentChips, richPresentationCacheKey, type ConversationMessageView, type ConversationSnapshotView, type ConversationSummary, type PendingConversationCreate, type PendingConversationFirstTurn, type PendingConversationSend } from "./conversation-view";
 import { ConversationStreamController, type ConversationStreamDriver, type StreamEnvelope } from "./conversation-stream";
 import { buildConversationAgentChoices, type ConversationAgentBindingOption, type ConversationAgentProfileOption } from "./conversation-agent-selection";
+import {
+  deriveConversationAgentSurface,
+  type AgentControlDescriptor,
+} from "./conversation-agent-surface";
+import { desktopAgentControlDescriptorApi } from "../agents/desktop-agent-control-api";
 import {
   COMPOSER_PLACEHOLDER,
   canRetryTurn,
@@ -48,6 +53,7 @@ import "./conversations-page.css";
 const pendingCreates = new ConversationCreateRequestCache();
 const conversationWorkspaceSelections = new ConversationWorkspaceSelectionEpochs();
 const taskPromotionRequests = new ConversationTaskPromotionCache();
+const EMPTY_ACTIVITY_ENTRIES: ActivityEntry[] = [];
 
 function messageText(message: ConversationMessageView): string {
   return message.content.map(block => block.kind === "TEXT" ? block.text : "Attachment").join("\n");
@@ -342,6 +348,7 @@ function ConversationMessageContent({ workspaceId, conversationId, message, auto
   }, [cacheKey, richPresentationEnabled]);
 
   if (!reference || message.role !== "AGENT") return <div className="conversation-message-body">{messageText(message)}</div>;
+  if (!richPresentationEnabled) return <div className="conversation-message-body">{messageText(message)}</div>;
   const availability = reference.availability;
   const canFetch = richPresentationEnabled && availability === "AVAILABLE";
   return <div className="conversation-message-body" ref={element}>
@@ -397,6 +404,7 @@ export function ConversationsPage({
   onRegisterRefreshConversationList,
   onConversationListPaginationChange,
   onToggleWorkbench,
+  workbenchTriggerRef,
   onOpenNavigation,
   navigationTriggerRef,
   navigationOpen = false,
@@ -423,16 +431,18 @@ export function ConversationsPage({
   onRegisterRefreshConversationList?: (handler: (() => void) | null) => void;
   onConversationListPaginationChange?: (workspaceId: string, hasMore: boolean, loading: boolean) => void;
   onToggleWorkbench?: () => void;
+  workbenchTriggerRef?: Ref<HTMLButtonElement>;
   onOpenNavigation?: () => void;
   navigationTriggerRef?: Ref<HTMLButtonElement>;
   navigationOpen?: boolean;
   workbenchOpen?: boolean;
 }) {
+  const turnPresentationPreference = richPresentationEnabled ? "RICH" : "SIMPLE";
   const [items, setItems] = useState<ConversationSummary[]>([]);
   const [listCursor, setListCursor] = useState<string | null>(null);
   const [loadingMoreConversations, setLoadingMoreConversations] = useState(false);
   
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(externalSelectedId);
   const selectedConversationId = useRef<string | null>(selectedId);
   const lastNewChatRequestId = useRef(0);
   const suppressAutoSelectFirstConversation = useRef(false);
@@ -665,7 +675,6 @@ export function ConversationsPage({
       setListCursor(null);
       setSnapshot(null);
       setSnapshotLoadedKey(null);
-      setSelectedId(null);
     }
     reportListStatus("LOADING");
     setBusy(true); setError(null);
@@ -677,6 +686,9 @@ export function ConversationsPage({
       onConversationsLoaded?.(page.items);
       setListCursor(page.next_cursor);
       setLoadingMoreConversations(false);
+      if (externalSelectedId !== null && externalSelectedId !== undefined) {
+        if (!page.items.some(item => item.conversation_id === externalSelectedId)) setSelectedId(null);
+      }
       if (shouldAutoSelectFirstConversation(externalSelectedId, suppressAutoSelectFirstConversation.current)) {
         setSelectedId(page.items[0]?.conversation_id ?? null);
       }
@@ -687,7 +699,7 @@ export function ConversationsPage({
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     } finally { if (activeWorkspace.current === workspaceId && requests.current.isCurrentList(current)) setBusy(false); }
-  }, [operatorReady, reportListStatus, workspaceId]);
+  }, [externalSelectedId, operatorReady, reportListStatus, workspaceId]);
 
   const loadMoreConversations = useCallback(async () => {
     const cursor = listCursor;
@@ -1264,9 +1276,12 @@ export function ConversationsPage({
   }, [workspaceId, selectedId, activityTurnId, activityRetry, activityStatus]);
   const activityKey = activityTurnId && selectedId ? JSON.stringify([workspaceId, selectedId, activityTurnId, activityRetry]) : null;
   const liveActivity = activityTurnId && selectedId
-    ? currentPresentationStream?.activities[JSON.stringify([selectedId, activityTurnId, activityRetry])]?.entries ?? []
-    : [];
-  const activityEntries = mergeActivity(storedActivity && storedActivity.key === activityKey ? storedActivity.entries : [], liveActivity);
+    ? currentPresentationStream?.activities[JSON.stringify([selectedId, activityTurnId, activityRetry])]?.entries ?? EMPTY_ACTIVITY_ENTRIES
+    : EMPTY_ACTIVITY_ENTRIES;
+  const activityEntries = useMemo(
+    () => mergeActivity(storedActivity && storedActivity.key === activityKey ? storedActivity.entries : [], liveActivity),
+    [activityKey, storedActivity?.entries, storedActivity?.key, liveActivity],
+  );
 
   const transientStreaming = transientTurns.some(t => t.state === "STREAMING" || t.state === "RECONNECTING");
   // Every nonterminal status, a visible streamed turn and an in-flight submit (including the gap
@@ -1277,8 +1292,9 @@ export function ConversationsPage({
 
   // A-24 disabled-until-dispatch-eligible UI gate (docs/V1-UI-SCREEN-CONTRACT.md "Conversation screen" steps 1/3):
   // Send requires a selectable AgentBinding, not merely a non-empty draft. Selection checks
-  // Workspace, enabled/lead-eligible state and a known Conversation dispatch branch; it does not
-  // prove provider authentication, native-session readiness, or qualification of the user journey.
+  // Workspace, enabled/lead-eligible state and a known Conversation dispatch branch. Send also
+  // requires a fresh READY AgentControlDescriptor surface for that binding (001-T09 / AC-016
+  // progress); packaged OS/build/auth QUALIFIED evidence remains a separate release gate.
   // When no Conversation is selected yet, the composer creates one via `create()`; eligibility is
   // re-checked against the resulting Conversation's binding, so a draft with no dispatch-eligible binding
   // cannot submit a turn.
@@ -1290,17 +1306,70 @@ export function ConversationsPage({
   // For an unstarted Conversation (no selectedId) a dispatch-eligible binding still must exist to submit; the
   // workspace default (when selectable) or any selectable choice makes Send eligible after creation.
   const bindingEligibleForSend = selectedBindingEligible;
-  const sendEligible = isSendEligible({
-    activeTurn: currentSnapshot?.active_turn ?? null,
-    transientStreaming,
-    submitting: sendingTurn,
-    draft: composerDraft,
-    hasWorkspace: Boolean(workspaceId),
-    operatorReady,
-    executionReady,
-    bindingEligible: bindingEligibleForSend,
-  });
-
+  const selectedBinding = selectedAgentBindingId
+    ? agentBindings.find(binding => binding.agentBindingId === selectedAgentBindingId) ?? null
+    : null;
+  const [agentDescriptorLoad, setAgentDescriptorLoad] = useState<{
+    bindingId: string | null;
+    status: "LOADING" | "READY" | "FAILED";
+    descriptor: AgentControlDescriptor | null;
+    observedAt: string | null;
+    reason: string | null;
+  }>({ bindingId: null, status: "LOADING", descriptor: null, observedAt: null, reason: null });
+  useEffect(() => {
+    if (!workspaceId || !selectedBinding || !selectedBindingEligible) {
+      setAgentDescriptorLoad({
+        bindingId: selectedAgentBindingId,
+        status: "FAILED",
+        descriptor: null,
+        observedAt: null,
+        reason: "Select an available agent to send",
+      });
+      return;
+    }
+    const bindingId = selectedBinding.agentBindingId;
+    const profileId = selectedBinding.agentProfileId;
+    let cancelled = false;
+    setAgentDescriptorLoad({
+      bindingId,
+      status: "LOADING",
+      descriptor: null,
+      observedAt: null,
+      reason: "Checking agent controls…",
+    });
+    const observedAt = new Date().toISOString();
+    void desktopAgentControlDescriptorApi.get(workspaceId, profileId)
+      .catch(() => desktopAgentControlDescriptorApi.refresh(workspaceId, profileId))
+      .then((descriptor: AgentControlDescriptor) => {
+        if (cancelled) return;
+        setAgentDescriptorLoad({
+          bindingId,
+          status: "READY",
+          descriptor,
+          observedAt,
+          reason: null,
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setAgentDescriptorLoad({
+          bindingId,
+          status: "FAILED",
+          descriptor: null,
+          observedAt: null,
+          reason: "Refresh this agent’s current controls before sending.",
+        });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    workspaceId,
+    selectedAgentBindingId,
+    selectedBindingEligible,
+    selectedBinding?.agentBindingId,
+    selectedBinding?.agentProfileId,
+  ]);
   // Composer attachments (T14): chips are kept per selected Conversation and survive a refused send.
   const [attachmentChips, setAttachmentChips] = useState<Record<string, AttachmentChip[]>>({});
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -1328,12 +1397,67 @@ export function ConversationsPage({
   }, [pickerScopeKey]);
 
   const chips = attachmentDraftKey ? attachmentChips[attachmentDraftKey] ?? [] : [];
+  const composerAttachments = chips.map(chip => ({
+    id: chip.resourceId,
+    kind: "RESOURCE" as const,
+    name: chip.displayName,
+  }));
+  const agentSurface = (() => {
+    if (!workspaceId || !selectedBinding || !selectedBindingEligible) {
+      return { status: "BLOCKED" as const, reason: "Select an available agent to send", resourcesSupported: false };
+    }
+    if (agentDescriptorLoad.bindingId !== selectedBinding.agentBindingId) {
+      return { status: "BLOCKED" as const, reason: "Checking agent controls…", resourcesSupported: false };
+    }
+    if (agentDescriptorLoad.status === "LOADING") {
+      return { status: "BLOCKED" as const, reason: agentDescriptorLoad.reason ?? "Checking agent controls…", resourcesSupported: false };
+    }
+    if (agentDescriptorLoad.status !== "READY" || !agentDescriptorLoad.descriptor || !agentDescriptorLoad.observedAt) {
+      return {
+        status: "BLOCKED" as const,
+        reason: agentDescriptorLoad.reason ?? "Refresh this agent’s current controls before sending.",
+        resourcesSupported: false,
+      };
+    }
+    const resourcesSupported = agentDescriptorLoad.descriptor.input_surface.resources;
+    const surface = deriveConversationAgentSurface({
+      workspaceId,
+      conversationId: selectedId ?? "__new_chat__",
+      agentBindingId: selectedBinding.agentBindingId,
+      descriptor: agentDescriptorLoad.descriptor,
+      descriptorObservedAt: agentDescriptorLoad.observedAt,
+      enabled: selectedBinding.enabled,
+      leadEligible: selectedBinding.leadEligible,
+      draft: composerDraft,
+      attachments: composerAttachments,
+      nativeTokens: [],
+      selectedOptions: {},
+    }, Date.now());
+    return {
+      status: surface.status === "READY" ? "READY" as const : "BLOCKED" as const,
+      reason: surface.status === "READY" ? null : (surface.blockers[0] ?? "Agent controls are not ready"),
+      resourcesSupported,
+    };
+  })();
+  const agentSurfaceReady = agentSurface.status === "READY";
+  const attachmentPickerEnabled = agentSurface.resourcesSupported;
+  const sendEligible = isSendEligible({
+    activeTurn: currentSnapshot?.active_turn ?? null,
+    transientStreaming,
+    submitting: sendingTurn,
+    draft: composerDraft,
+    hasWorkspace: Boolean(workspaceId),
+    operatorReady,
+    executionReady,
+    bindingEligible: bindingEligibleForSend,
+    agentSurfaceReady,
+  });
   const pendingSendsInWorkspace = pendingConversationSends.filter(send => send.workspaceId === workspaceId);
   const pendingSendForSelection = selectedId
     ? pendingSendsInWorkspace.find(send => send.conversationId === selectedId) ?? null
     : null;
   const openPicker = () => {
-    if (!workspaceId) return;
+    if (!workspaceId || !attachmentPickerEnabled) return;
     const generation = pickerGeneration.current + 1;
     pickerGeneration.current = generation;
     pickerMoreRequest.current = null;
@@ -1484,7 +1608,11 @@ export function ConversationsPage({
     }
     const text = composerDraft.trim();
     if (!text || !workspaceId || !operatorReady || !executionReady || sendingTurn || isTurnRunning) return;
-    if (!bindingEligibleForSend || (selectedId && sendJournalStatus !== "READY")) return;
+    if (!bindingEligibleForSend || !agentSurfaceReady || (selectedId && sendJournalStatus !== "READY")) return;
+    if (chips.length > 0 && !attachmentPickerEnabled) {
+      setTurnError("Attachments are unavailable for the selected agent surface.");
+      return;
+    }
     if (!selectedId) {
       if (busy || createJournalStatus !== "READY" || !attachmentDraftKey) return;
       try {
@@ -1500,7 +1628,7 @@ export function ConversationsPage({
             revisionId: reference.revision_id,
           })),
           agentBindingId: selectedAgent,
-          presentationPreference: "RICH",
+          presentationPreference: turnPresentationPreference,
         };
         const normalizedTitle = Array.from(text).slice(0, 36).join("");
         const request = pendingCreates.get(workspaceId, normalizedTitle, () => crypto.randomUUID(), firstTurn);
@@ -1524,7 +1652,7 @@ export function ConversationsPage({
       content: [{ kind: "TEXT", text }],
       resourceRefs: references,
       agentBindingId: selectedAgentBindingId,
-      presentationPreference: "RICH",
+      presentationPreference: turnPresentationPreference,
       attachmentLabels: chips.map(chip => chip.displayName),
     };
     try {
@@ -1720,9 +1848,11 @@ export function ConversationsPage({
             </svg>
           </button>
           <button
+            ref={workbenchTriggerRef}
             className="conversation-action-icon-btn"
             type="button"
             onClick={onToggleWorkbench}
+              aria-label={workbenchOpen ? "Close side panel" : "Open side panel"}
             title={workbenchOpen ? "Close side pane" : "Open side pane"}
           >
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -2019,7 +2149,7 @@ export function ConversationsPage({
               title="Attach a text file from this Workspace"
               aria-label="Add context or file"
               aria-expanded={pickerOpen}
-              disabled={!operatorReady || !workspaceId || isTurnRunning || pendingSendForSelection !== null || sendJournalStatus !== "READY"}
+              disabled={!operatorReady || !workspaceId || !attachmentPickerEnabled || isTurnRunning || pendingSendForSelection !== null || sendJournalStatus !== "READY"}
               onClick={() => (pickerOpen ? closePicker() : openPicker())}
             >
               +
@@ -2035,7 +2165,7 @@ export function ConversationsPage({
                   {pickerState.items.map(item => (
                     <li key={item.resourceId}>
                       <button type="button" onClick={() => {
-                        if (!attachmentDraftKey || !workspaceId || pendingSendForSelection) return;
+                        if (!attachmentDraftKey || !workspaceId || !attachmentPickerEnabled || pendingSendForSelection) return;
                         setAttachmentChips(current => ({ ...current, [attachmentDraftKey]: addAttachment(current[attachmentDraftKey] ?? [], item, workspaceId) }));
                         closePicker();
                       }}>{item.displayName}</button>
@@ -2109,6 +2239,8 @@ export function ConversationsPage({
                         ? "Runtime must be online and ready before starting new work"
                       : !bindingEligibleForSend
                         ? "Select an available agent to send"
+                        : !agentSurfaceReady
+                          ? (agentSurface.reason ?? "Agent controls are not ready")
                         : sendingTurn
                           ? "Sending…"
                           : "Send message"
@@ -2137,4 +2269,4 @@ export function ConversationsPage({
       />}
     </div>
   );
-};
+};

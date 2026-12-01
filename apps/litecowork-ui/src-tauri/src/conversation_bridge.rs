@@ -22,6 +22,14 @@ fn valid_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
+fn conversation_list_limit(value: Option<u16>) -> Result<u16, String> {
+    let limit = value.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err("Conversation list limit is invalid".to_owned());
+    }
+    Ok(limit)
+}
+
 fn valid_conversation_turn_receipt(
     value: &serde_json::Value,
     conversation_id: &str,
@@ -556,11 +564,13 @@ pub(crate) async fn list_conversations(
     app: AppHandle,
     workspace_id: String,
     cursor: Option<String>,
+    limit: Option<u16>,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         if !valid_id(&workspace_id) {
             return Err("Conversation Workspace selection is invalid".to_owned());
         }
+        let limit = conversation_list_limit(limit)?.to_string();
         if cursor.as_ref().is_some_and(|value| !valid_cursor(value)) {
             return Err("Conversation pagination cursor is invalid".to_owned());
         }
@@ -568,7 +578,7 @@ pub(crate) async fn list_conversations(
         let mut request = client
             .get("/v1/conversations")
             .header("X-Workspace-ID", &workspace_id)
-            .query(&[("limit", "50")]);
+            .query(&[("limit", limit.as_str())]);
         if let Some(cursor) = cursor {
             request = request.query(&[("cursor", cursor)]);
         }
@@ -1871,5 +1881,24 @@ mod native_permission_response_tests {
             }),
             "workspace-1"
         ));
+    }
+}
+
+#[cfg(test)]
+mod conversation_list_limit_tests {
+    use super::conversation_list_limit;
+
+    #[test]
+    fn uses_existing_default_and_accepts_bounded_owner_page_sizes() {
+        assert_eq!(conversation_list_limit(None).unwrap(), 50);
+        assert_eq!(conversation_list_limit(Some(1)).unwrap(), 1);
+        assert_eq!(conversation_list_limit(Some(10)).unwrap(), 10);
+        assert_eq!(conversation_list_limit(Some(100)).unwrap(), 100);
+    }
+
+    #[test]
+    fn rejects_zero_and_overlarge_owner_page_sizes() {
+        assert!(conversation_list_limit(Some(0)).is_err());
+        assert!(conversation_list_limit(Some(101)).is_err());
     }
 }

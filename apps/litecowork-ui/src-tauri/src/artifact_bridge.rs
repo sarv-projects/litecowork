@@ -492,11 +492,20 @@ pub(crate) fn write_export_atomically(destination: &Path, bytes: &[u8]) -> Resul
     }
     let temporary =
         temporary.ok_or_else(|| "File could not be saved to the selected location".to_owned())?;
-    if fs::rename(&temporary, destination).is_err() {
+    if commit_export_file(&temporary, destination).is_err() {
         let _ = fs::remove_file(&temporary);
         return Err("File could not be saved to the selected location".to_owned());
     }
     Ok(())
+}
+
+fn commit_export_file(source: &Path, destination: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        return windows_local_security::replace_file_write_through(source, destination);
+    }
+    #[cfg(not(windows))]
+    fs::rename(source, destination)
 }
 
 #[cfg(test)]

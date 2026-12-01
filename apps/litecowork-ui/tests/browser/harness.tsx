@@ -303,14 +303,59 @@ function resourcePreviewKey(workspaceId: string, resourceId: string): string {
   return JSON.stringify([workspaceId, resourceId]);
 }
 
-function conversationSummary(workspaceId: string, conversationId: string, title: string) {
+function conversationSummary(workspaceId: string, conversationId: string, title: string, version = 1) {
   return {
     conversation_id: conversationId,
     workspace_id: workspaceId,
     title,
     active_agent_binding_id: null,
-    version: 1,
+    version,
     created_at: now,
+  };
+}
+
+function goalSummary(workspaceId: string, goalId = "goal-a", objective = "Goal A", createdAt = now, version = 1) {
+  return {
+    goal_id: goalId,
+    workspace_id: workspaceId,
+    coworker_id: null,
+    current_revision: 1,
+    revision: {
+      objective,
+      success_criteria: [],
+      constraints: [],
+      horizon: null,
+      related_task_ids: [],
+      related_routine_refs: [],
+      related_artifact_refs: [],
+    },
+    status: "ACTIVE",
+    created_at: createdAt,
+    updated_at: now,
+    version,
+  };
+}
+
+function artifactSummary(workspaceId: string, artifactId = "artifact-a", displayName = "Artifact A", createdAt = now, version = 1) {
+  return {
+    artifact_id: artifactId,
+    workspace_id: workspaceId,
+    resource_id: "resource-a",
+    kind: "DOCUMENT",
+    display_name: displayName,
+    current_version: version,
+    version,
+    library_status: "SAVED",
+    created_at: createdAt,
+    task_id: null,
+  };
+}
+
+function operatorJson(value: unknown) {
+  return {
+    status: 200,
+    contentType: "application/json",
+    bodyBase64: btoa(JSON.stringify(value)),
   };
 }
 
@@ -362,6 +407,7 @@ function deferred<T>(): Deferred<T> {
 const rich = await richDocument();
 const conversationCommands = new Set([
   "list_conversations",
+  "get_conversation",
   "get_conversation_presentation",
   "get_rich_presentation",
   "list_pending_conversation_creates",
@@ -393,6 +439,8 @@ const state = {
   conversationListMode: "single" as "single" | "51" | "empty" | "defer" | "reject",
   conversationListPending: [] as Deferred<unknown>[],
   emptyConversationSnapshot: false,
+  activeConversationTurn: null as { turn_id: string; version: number; status: string; retry_ordinal: number } | null,
+  conversationActivity: null as { turn_id: string; retry_ordinal: number; attribution: "REPORTED"; items: unknown[] } | null,
   activeStream: null as { sessionId: string; workspaceId: string; conversationId: string } | null,
   resourceReadDeferral: null as ResourceReadCommand | null,
   resourcePending: new Map<string, Deferred<unknown>[]>(),
@@ -418,6 +466,27 @@ const state = {
   appWorkspacePolicyRequests: [] as InvokeArgs[],
   appWorkspacePolicyCommitted: null as WorkspaceAppWorkspace | null,
   appWorkspacePolicyListRefreshFails: false,
+  appSecondWorkspaceIncluded: false,
+  recentTaskListFailures: 0,
+  recentTaskDetailFailures: 0,
+  recentTaskDeleted: false,
+  recentTaskRevocationStage: 0 as 0 | 1 | 2,
+  recentConversationDetailFailures: 0,
+  recentConversationDeleted: false,
+  recentConversationVersion: 1,
+  recentConversationVersionChanges: 0,
+  recentGoalDetailFailures: 0,
+  recentGoalDeleted: false,
+  recentGoalVersion: 1,
+  recentGoalVersionChanges: 0,
+  recentArtifactDetailFailures: 0,
+  recentArtifactDeleted: false,
+  recentArtifactVersion: 1,
+  recentArtifactVersionChanges: 0,
+  recentPaginationEnabled: false,
+  recentChatDeferrals: 0,
+  recentChatPending: [] as Array<{ workspaceId: string; request: Deferred<unknown> }>,
+  recentWorkspaceRace: false,
   workspaceRootScanPending: [] as Deferred<unknown>[],
   f90UploadSession: null as RenderedResourceUploadSession | null,
   f90UploadCreates: 0,
@@ -582,6 +651,8 @@ function appRuntimeLifecycle() {
 function appWorkspaceListResponse(): WorkspaceAppWorkspace[] {
   const workspace = state.appWorkspacePolicyCommitted ?? state.appCreatedWorkspace;
   if (!workspace) return [];
+  if (state.appSecondWorkspaceIncluded) return [workspace, { ...workspace, workspaceId: "workspace-b", name: "Workspace B" }];
+  if (state.recentWorkspaceRace) return [workspace, { ...workspace, workspaceId: "workspace-b", name: "Workspace B" }];
   if (state.appScenario === "resource-upload-progress-read-deferred") {
     return [workspace, {
       ...workspace,
@@ -843,6 +914,103 @@ function handleWorkspaceAppInvoke(command: string, args: InvokeArgs): unknown {
   }
   if (command === "list_agent_installations") return [];
   if (command === "list_agent_profiles" || command === "list_agent_bindings") return { items: [], nextCursor: null };
+  if (command === "list_tasks") {
+    if (state.recentTaskListFailures > 0) {
+      state.recentTaskListFailures -= 1;
+      return Promise.reject(new Error("Rendered harness Task source is temporarily unavailable."));
+    }
+    if (state.recentPaginationEnabled && args.limit === 10 && args.workspaceId === "workspace-a") {
+      const cursor = typeof args.cursor === "string" ? args.cursor : "";
+      const items = cursor === "tasks-next"
+        ? [{ taskId: "task-page-8", status: "READY", objective: "Task page 8", createdAt: "2026-10-12T12:00:00.000Z", updatedAt: now }]
+        : Array.from({ length: 7 }, (_, index) => ({ taskId: `task-page-${index + 1}`, status: "READY", objective: `Task page ${index + 1}`, createdAt: now, updatedAt: now }));
+      return { items, nextCursor: cursor ? null : "tasks-next" };
+    }
+    return state.appScenario === "first-use-conversation" && args.workspaceId === "workspace-a"
+      ? { items: state.recentTaskDeleted ? [] : [{ taskId: "task-a", status: "READY", objective: "Task A", createdAt: now, updatedAt: now }], next_cursor: null }
+      : { items: [], next_cursor: null };
+  }
+  if (command === "get_task" && args.workspaceId === "workspace-a" && args.taskId === "task-a") {
+    if (state.recentTaskDetailFailures > 0) {
+      state.recentTaskDetailFailures -= 1;
+      state.recentTaskDeleted = true;
+      return Promise.reject(new Error("Rendered harness Task was deleted before its detail read."));
+    }
+    if (state.recentTaskRevocationStage === 1) state.recentTaskRevocationStage = 2;
+    else if (state.recentTaskRevocationStage === 2) {
+      state.recentTaskRevocationStage = 0;
+      state.recentTaskDeleted = true;
+      return Promise.reject(new Error("Rendered harness Task was revoked after Recents validated it."));
+    }
+    return {
+      taskId: "task-a",
+      workspaceId: "workspace-a",
+      conversationId: null,
+      sourceMessageRefs: [],
+      originCoworkerId: null,
+      originCoworkerRevision: null,
+      currentSpecRevision: 1,
+      currentPlanRevision: null,
+      status: "READY",
+      taskVersion: 1,
+      objective: "Task A",
+      inputRefs: [],
+      delegationPolicySnapshot: null,
+      planSpecRevision: null,
+      planIsStale: false,
+      plannedSteps: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+  if (command === "goal_request") {
+    if (args.operation === "list") {
+      if (state.recentPaginationEnabled && args.limit === 10 && args.workspaceId === "workspace-a") {
+        const cursor = typeof args.cursor === "string" ? args.cursor : "";
+        const items = cursor === "goals-next"
+          ? [goalSummary("workspace-a", "goal-page-8", "Goal page 8", "2026-10-12T12:00:00.000Z")]
+          : Array.from({ length: 7 }, (_, index) => goalSummary("workspace-a", `goal-page-${index + 1}`, `Goal page ${index + 1}`));
+        return operatorJson({ items, next_cursor: cursor ? null : "goals-next" });
+      }
+      return operatorJson({ items: state.appScenario === "first-use-conversation" && args.workspaceId === "workspace-a" && !state.recentGoalDeleted ? [goalSummary(String(args.workspaceId), "goal-a", "Goal A", now, state.recentGoalVersion)] : [], next_cursor: null });
+    }
+    if (args.operation === "get" && args.goalId === "goal-a") {
+      if (args.workspaceId === "workspace-a" && state.recentGoalDetailFailures > 0) {
+        state.recentGoalDetailFailures -= 1;
+        state.recentGoalDeleted = true;
+        return Promise.reject(new Error("Rendered harness Goal was revoked before its detail read."));
+      }
+      if (args.workspaceId === "workspace-a" && state.recentGoalVersionChanges > 0) {
+        state.recentGoalVersionChanges -= 1;
+        state.recentGoalVersion = 2;
+      }
+      return operatorJson(goalSummary(String(args.workspaceId), "goal-a", "Goal A", now, state.recentGoalVersion));
+    }
+  }
+  if (command === "artifact_read") {
+    if (args.operation === "list" || args.operation === "library") {
+      if (state.recentPaginationEnabled && args.operation === "list" && args.limit === 10 && args.workspaceId === "workspace-a") {
+        const cursor = typeof args.cursor === "string" ? args.cursor : "";
+        const items = cursor === "artifacts-next"
+          ? [artifactSummary("workspace-a", "artifact-page-8", "Artifact page 8", "2026-10-12T12:00:00.000Z")]
+          : Array.from({ length: 7 }, (_, index) => artifactSummary("workspace-a", `artifact-page-${index + 1}`, `Artifact page ${index + 1}`));
+        return operatorJson({ items, next_cursor: cursor ? null : "artifacts-next" });
+      }
+      return operatorJson({ items: state.appScenario === "first-use-conversation" && args.workspaceId === "workspace-a" && !state.recentArtifactDeleted ? [artifactSummary(String(args.workspaceId), "artifact-a", "Artifact A", now, state.recentArtifactVersion)] : [], next_cursor: null });
+    }
+    if (args.operation === "get" && args.artifactId === "artifact-a") {
+      if (args.workspaceId === "workspace-a" && state.recentArtifactDetailFailures > 0) {
+        state.recentArtifactDetailFailures -= 1;
+        state.recentArtifactDeleted = true;
+        return Promise.reject(new Error("Rendered harness Artifact was revoked before its detail read."));
+      }
+      if (args.workspaceId === "workspace-a" && state.recentArtifactVersionChanges > 0) {
+        state.recentArtifactVersionChanges -= 1;
+        state.recentArtifactVersion = 2;
+      }
+      return operatorJson(artifactSummary(String(args.workspaceId), "artifact-a", "Artifact A", now, state.recentArtifactVersion));
+    }
+  }
   if (command === "list_workspace_runtime_bindings" || command === "list_workspace_instructions") return [];
   if (command === "list_resources") return {
     items: !state.f90OmitCommittedResourceFromList && state.f90CommittedResource?.workspaceId === args.workspaceId
@@ -886,7 +1054,10 @@ function handleWorkspaceAppInvoke(command: string, args: InvokeArgs): unknown {
 mockIPC((rawCommand, rawArgs) => {
   const args = record(rawCommand, rawArgs);
   const command = rawCommand;
-  if (state.appScenario !== null && !conversationCommands.has(command) && !resourceRevisionReadCommands.has(command)) return handleWorkspaceAppInvoke(command, args);
+  if (state.appScenario !== null && !conversationCommands.has(command) && !resourceRevisionReadCommands.has(command)
+    && !["list_needs_you", "list_workspace_live_conversation_permissions", "notification_request"].includes(command)) {
+    return handleWorkspaceAppInvoke(command, args);
+  }
   if (command === "get_resource_detail") {
     const workspaceId = String(args.workspaceId);
     const resourceId = String(args.resourceId);
@@ -1031,6 +1202,22 @@ mockIPC((rawCommand, rawArgs) => {
   }
   if (command === "list_conversations") {
     const workspaceId = String(args.workspaceId);
+    if (args.limit === 10 && state.recentChatDeferrals > 0) {
+      state.recentChatDeferrals -= 1;
+      const request = deferred<unknown>();
+      state.recentChatPending.push({ workspaceId, request });
+      return request.promise;
+    }
+    if (args.limit === 10 && state.recentPaginationEnabled && workspaceId === "workspace-a") {
+      const cursor = typeof args.cursor === "string" ? args.cursor : "";
+      const items = cursor === "chats-next"
+        ? [{ ...conversationSummary(workspaceId, "chat-page-8", "Chat page 8"), created_at: "2026-10-12T12:00:00.000Z" }]
+        : Array.from({ length: 7 }, (_, index) => conversationSummary(workspaceId, `chat-page-${index + 1}`, `Chat page ${index + 1}`));
+      return { items, next_cursor: cursor ? null : "chats-next" };
+    }
+    if (args.limit === 10 && workspaceId === "workspace-a" && state.recentConversationDeleted) {
+      return { items: [], next_cursor: null };
+    }
     if (state.conversationListMode === "empty") return { items: [], next_cursor: null };
     if (state.conversationListMode === "reject") return Promise.reject(new Error("Rendered harness could not load Conversations."));
     if (state.conversationListMode === "defer") {
@@ -1048,15 +1235,39 @@ mockIPC((rawCommand, rawArgs) => {
       };
     }
     const item = workspaceId === "workspace-a"
-      ? conversationSummary(workspaceId, "conversation-a", "Conversation A")
+      ? conversationSummary(workspaceId, "conversation-a", "Conversation A", state.recentConversationVersion)
       : conversationSummary(workspaceId, "conversation-b", "Workspace B conversation");
     return { items: [item], next_cursor: null };
+  }
+  if (command === "get_conversation") {
+    const workspaceId = String(args.workspaceId);
+    const conversationId = String(args.conversationId);
+    if (workspaceId === "workspace-a" && conversationId === "conversation-a" && state.recentConversationDetailFailures > 0) {
+      state.recentConversationDetailFailures -= 1;
+      state.recentConversationDeleted = true;
+      return Promise.reject(new Error("Rendered harness Conversation was revoked before its detail read."));
+    }
+    if (workspaceId === "workspace-a" && conversationId === "conversation-a" && state.recentConversationVersionChanges > 0) {
+      state.recentConversationVersionChanges -= 1;
+      state.recentConversationVersion = 2;
+    }
+    const title = workspaceId === "workspace-a" ? "Conversation A" : "Workspace B conversation";
+    return conversationSummary(workspaceId, conversationId, title, state.recentConversationVersion);
   }
   if (command === "get_conversation_presentation") {
     return richDocument(conversationMessage.message_id).then(value => {
       const snapshot = conversationSnapshot(String(args.workspaceId), state.richAvailability, value.reference, String(args.conversationId));
-      return state.emptyConversationSnapshot ? { ...snapshot, items: [] } : snapshot;
+      const withTurn = { ...snapshot, active_turn: state.activeConversationTurn ? structuredClone(state.activeConversationTurn) : null };
+      return state.emptyConversationSnapshot ? { ...withTurn, items: [] } : withTurn;
     });
+  }
+  if (command === "list_conversation_turn_activity") {
+    const turnId = String(args.turnId);
+    const retryOrdinal = Number(args.retryOrdinal);
+    if (!state.conversationActivity || state.conversationActivity.turn_id !== turnId || state.conversationActivity.retry_ordinal !== retryOrdinal) {
+      return { turn_id: turnId, retry_ordinal: retryOrdinal, attribution: "REPORTED", items: [] };
+    }
+    return structuredClone(state.conversationActivity);
   }
   if (command === "get_rich_presentation") {
     if (state.richMode === "reject") return Promise.reject(new Error("test provider unavailable"));
@@ -1106,6 +1317,14 @@ mockIPC((rawCommand, rawArgs) => {
     return null;
   }
   if (command === "acknowledge_conversation_stream_frame" || command === "unsubscribe_conversation_stream") return null;
+  if (command === "list_needs_you") return { items: [], nextCursor: null };
+  if (command === "list_workspace_live_conversation_permissions") {
+    return { workspace_id: String(args.workspaceId), items: [] };
+  }
+  if (command === "notification_request") {
+    const body = args.operation === "preferences" ? [] : { items: [], next_cursor: null };
+    return { status: 200, contentType: "application/json", bodyBase64: btoa(JSON.stringify(body)) };
+  }
   throw new Error(`Rendered harness received an unexpected Tauri command: ${command}`);
 }, { shouldMockEvents: true });
 
@@ -1125,10 +1344,12 @@ type HarnessApi = {
   resetResource: (deferredRead?: ResourceReadCommand | false) => true;
   selectResourceB: () => true;
   switchWorkspaceB: () => true;
+  setAppSecondWorkspaceIncluded: (included: boolean) => true;
   activeWorkspace: () => string;
   clearCalls: () => true;
   calls: () => Call[];
   configureConversation: (workspaceId: string, richMode: "success" | "defer" | "reject", availability: string, operatorReady?: boolean, messageId?: string, emptySnapshot?: boolean) => true;
+  configureConversationRun: (turnId: string, status: string, retryOrdinal?: number) => true;
   setConversationOperatorReady: (operatorReady: boolean) => true;
   setRichMode: (mode: "success" | "defer" | "reject") => true;
   resolveRich: () => true;
@@ -1157,6 +1378,20 @@ type HarnessApi = {
   setContextDocumentDeletionFirstStatus: (status: "ACTIVE" | "DELETION_PENDING") => true;
   setResourceContextDocumentOwner: (contextKind: "WORKSPACE_NOTES" | "COWORKER_NOTES", ownerWorkspaceId: string) => true;
   failNextContextDocumentDeletionDetailRefresh: (count?: number) => true;
+  failNextRecentTaskList: () => true;
+  deleteTaskBeforeNextRecentDetail: () => true;
+  revokeTaskAfterRecentValidation: () => true;
+  resetRecentTaskFixture: () => true;
+  deleteConversationBeforeNextRecentDetail: () => true;
+  changeConversationVersionBeforeNextRecentDetail: () => true;
+  deleteGoalBeforeNextRecentDetail: () => true;
+  changeGoalVersionBeforeNextRecentDetail: () => true;
+  deleteArtifactBeforeNextRecentDetail: () => true;
+  changeArtifactVersionBeforeNextRecentDetail: () => true;
+  configureRecentPagination: () => true;
+  configureRecentWorkspaceRace: () => true;
+  recentChatPendingCount: (workspaceId: string) => number;
+  resolveRecentChatPage: (workspaceId: string) => true;
   returnStaleContextDocumentDeletionDetailStatus: (count?: number) => true;
   resolveResourceCommit: () => true;
   emitReady: () => Promise<true>;
@@ -1240,6 +1475,11 @@ function Harness() {
       state.resourcePreviewPending.clear();
       state.resourceCommitMode = "success";
       state.resourceUploadSession = null;
+      setShowLibraryNavigationGuard(false);
+      setPresentationFixture(null);
+      setShowMarkdownPreview(false);
+      setAgentCatalogFixture(null);
+      setShowProductionApp(false);
       state.contextDocumentDeletionBeginCalls = 0;
       state.contextDocumentDeletionStatusReads = 0;
       state.contextDocumentDeletionFirstStatus = "ACTIVE";
@@ -1327,6 +1567,85 @@ function Harness() {
       state.contextDocumentDeletionDetailReadFailures = Math.max(0, Math.min(10, Math.floor(count)));
       return true;
     },
+    failNextRecentTaskList() {
+      state.recentTaskListFailures = 1;
+      return true;
+    },
+    deleteTaskBeforeNextRecentDetail() {
+      state.recentTaskDetailFailures = 1;
+      state.recentTaskDeleted = false;
+      state.recentTaskRevocationStage = 0;
+      return true;
+    },
+    revokeTaskAfterRecentValidation() {
+      state.recentTaskDetailFailures = 0;
+      state.recentTaskDeleted = false;
+      state.recentTaskRevocationStage = 1;
+      return true;
+    },
+    resetRecentTaskFixture() {
+      state.recentTaskDetailFailures = 0;
+      state.recentTaskDeleted = false;
+      state.recentTaskRevocationStage = 0;
+      return true;
+    },
+    deleteConversationBeforeNextRecentDetail() {
+      state.recentConversationDetailFailures = 1;
+      state.recentConversationDeleted = false;
+      return true;
+    },
+    changeConversationVersionBeforeNextRecentDetail() {
+      state.recentConversationVersion = 1;
+      state.recentConversationVersionChanges = 1;
+      state.recentConversationDeleted = false;
+      return true;
+    },
+    deleteGoalBeforeNextRecentDetail() {
+      state.recentGoalDetailFailures = 1;
+      state.recentGoalDeleted = false;
+      return true;
+    },
+    changeGoalVersionBeforeNextRecentDetail() {
+      state.recentGoalVersion = 1;
+      state.recentGoalVersionChanges = 1;
+      state.recentGoalDeleted = false;
+      return true;
+    },
+    deleteArtifactBeforeNextRecentDetail() {
+      state.recentArtifactDetailFailures = 1;
+      state.recentArtifactDeleted = false;
+      return true;
+    },
+    changeArtifactVersionBeforeNextRecentDetail() {
+      state.recentArtifactVersion = 1;
+      state.recentArtifactVersionChanges = 1;
+      state.recentArtifactDeleted = false;
+      return true;
+    },
+    configureRecentPagination() {
+      state.recentPaginationEnabled = true;
+      state.recentWorkspaceRace = false;
+      state.recentTaskDeleted = false;
+      state.recentConversationDeleted = false;
+      state.recentGoalDeleted = false;
+      state.recentArtifactDeleted = false;
+      return true;
+    },
+    configureRecentWorkspaceRace() {
+      state.recentPaginationEnabled = false;
+      state.recentWorkspaceRace = true;
+      state.recentChatDeferrals = 1;
+      state.recentChatPending = [];
+      return true;
+    },
+    recentChatPendingCount(workspaceId) { return state.recentChatPending.filter(item => item.workspaceId === workspaceId).length; },
+    resolveRecentChatPage(workspaceId) {
+      const index = state.recentChatPending.findIndex(item => item.workspaceId === workspaceId);
+      if (index < 0) throw new Error(`No deferred Recents Conversation page exists for ${workspaceId}.`);
+      const [{ request }] = state.recentChatPending.splice(index, 1);
+      request.resolve({ items: [conversationSummary(workspaceId, `conversation-${workspaceId}`, workspaceId === "workspace-a" ? "Conversation A" : "Workspace B conversation")], next_cursor: null });
+      return true;
+    },
     returnStaleContextDocumentDeletionDetailStatus(count = 1) {
       state.contextDocumentDeletionStaleDetailStatusReads = Math.max(0, Math.min(10, Math.floor(count)));
       return true;
@@ -1338,6 +1657,7 @@ function Harness() {
       return true;
     },
     switchWorkspaceB() { setActiveWorkspace("workspace-b"); return true; },
+    setAppSecondWorkspaceIncluded(included) { state.appSecondWorkspaceIncluded = included; return true; },
     activeWorkspace: () => activeWorkspace,
     clearCalls() { state.calls.length = 0; return true; },
     calls: () => structuredClone(state.calls),
@@ -1351,12 +1671,24 @@ function Harness() {
       state.acknowledgeMode = "success";
       state.activeStream = null;
       state.emptyConversationSnapshot = emptySnapshot;
+      state.activeConversationTurn = null;
+      state.conversationActivity = null;
       state.appScenario = null;
       setShowProductionApp(false);
       setPresentationFixture(null);
       setConversationWorkspace(workspaceId);
       setConversationOperatorReady(operatorReady);
       setConversationMount(value => value + 1);
+      return true;
+    },
+    configureConversationRun(turnId, status, retryOrdinal = 0) {
+      state.activeConversationTurn = { turn_id: turnId, version: 3, status, retry_ordinal: retryOrdinal };
+      state.conversationActivity = {
+        turn_id: turnId,
+        retry_ordinal: retryOrdinal,
+        attribution: "REPORTED",
+        items: [{ sequence: 1, kind: "TOOL", status: "STARTED", call_ref: "tool-a", label: "read" }],
+      };
       return true;
     },
     configureConversationList(mode) { state.conversationListMode = mode; state.conversationListPending = []; return true; },

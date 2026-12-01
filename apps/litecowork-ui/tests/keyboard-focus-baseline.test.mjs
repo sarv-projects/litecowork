@@ -4,6 +4,7 @@ import test from "node:test";
 import { SHORTCUTS, matchShortcut, shortcutKeys } from "../src/shell/shortcut-registry.ts";
 
 const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
+const conversationsPage = await readFile(new URL("../src/conversations/ConversationsPage.tsx", import.meta.url), "utf8");
 const event = (key, overrides = {}) => ({ key, ctrlKey: true, metaKey: false, altKey: false, shiftKey: false, ...overrides });
 
 test("every registered shortcut has a handler in App (AC-018)", () => {
@@ -12,6 +13,20 @@ test("every registered shortcut has a handler in App (AC-018)", () => {
   for (const { id } of SHORTCUTS) {
     assert.match(block[1], new RegExp(`"${id}":`), `no handler for ${id}`);
   }
+});
+
+test("New Chat shortcut uses guarded Conversation navigation and the focus request", () => {
+  const handler = app.match(/"new-chat": \(\) => \{([\s\S]*?)\n    \},/);
+  assert.ok(handler, "New Chat handler exists");
+  assert.match(handler[1], /requestConversationNavigation\(\{ kind: "NEW_CHAT" \}\)/);
+  assert.match(app, /const \[composerFocusRequestId, setComposerFocusRequestId\] = useState\(0\)/);
+  assert.match(app, /document\.querySelector<HTMLTextAreaElement>\("\.composer-textarea"\)/);
+});
+
+test("the narrow Conversation Workbench trigger is named and restores focus", () => {
+  assert.match(conversationsPage, /ref=\{workbenchTriggerRef\}/);
+  assert.match(conversationsPage, /aria-label=\{workbenchOpen \? "Close side panel" : "Open side panel"\}/);
+  assert.match(app, /workbenchTriggerRef=\{workbenchTriggerRef\}/);
 });
 
 test("shortcut labels shown in the UI come from the registry, never literals", () => {
@@ -30,6 +45,15 @@ test("matcher accepts Ctrl or Meta and ignores modified, plain or unknown keys",
   assert.equal(matchShortcut(event("n", { altKey: true })), null);
   assert.equal(matchShortcut(event("w")), null, "Ctrl W is reserved by the WebView and stays unregistered");
   assert.equal(matchShortcut(event("n", { defaultPrevented: true })), null);
+});
+
+test("matcher does not consume IME, dead-key, AltGr, legacy composition, or repeated input", () => {
+  assert.equal(matchShortcut(event("n", { isComposing: true })), null);
+  assert.equal(matchShortcut(event("Dead")), null);
+  assert.equal(matchShortcut(event("n", { ctrlKey: true, altKey: true })), null, "AltGr carries Ctrl+Alt and must remain text input");
+  assert.equal(matchShortcut(event("n", { getModifierState: key => key === "AltGraph" })), null, "the explicit AltGraph modifier must remain text input even when Ctrl/Alt flags are normalized away");
+  assert.equal(matchShortcut(event("n", { keyCode: 229 })), null, "legacy IME composition key code is ignored");
+  assert.equal(matchShortcut(event("n", { repeat: true })), null, "holding a shortcut cannot repeat navigation");
 });
 
 const styles = await readFile(new URL("../src/styles.css", import.meta.url), "utf8");
@@ -52,6 +76,13 @@ test("every interactive element kind has a visible focus style", () => {
 test("Settings lists shortcuts from the registry, with no literal key labels", () => {
   assert.match(settingsSource, /<ShortcutList \/>/);
   assert.doesNotMatch(settingsSource, /Ctrl [A-Z]\b/);
+});
+
+test("Settings categories are a labelled navigation landmark with the current category announced", () => {
+  assert.match(settingsSource, /<nav className="settings-sidebar" aria-label="Settings categories">/);
+  for (const category of ["general", "notifications", "workspaces", "agents", "runtime"]) {
+    assert.match(settingsSource, new RegExp(`aria-current=\\{activeCategory === "${category}" \\? "page" : undefined\\}`));
+  }
 });
 
 test("drawers and dialogs return focus to their trigger", () => {

@@ -17,7 +17,7 @@ const vite = await createServer({
   // Static SSR needs Vite's TSX conversion, not React Refresh/Babel work.
   plugins: [],
   optimizeDeps: { noDiscovery: true },
-  server: { middlewareMode: true, hmr: false, ws: false },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   appType: "custom",
 });
 const transport = createServerModuleRunnerTransport({ channel: vite.environments.ssr.hot });
@@ -55,10 +55,7 @@ function panelProps(overrides = {}) {
   return {
     panelRef: null,
     modal: false,
-    workspaceId: "ws-alpha",
-    workspaceName: "Workspace Alpha",
-    runtimeState: "ONLINE",
-    operatorReady: true,
+    workspaceId: "ws_alpha",
     resources: [],
     resourceNextCursor: null,
     resourcePageBusy: false,
@@ -66,7 +63,6 @@ function panelProps(overrides = {}) {
     resourceListFailed: false,
     previewResourceId: null,
     previewResourceRevisionId: null,
-    previewResourceName: null,
     preview: null,
     previewError: null,
     onClose() {},
@@ -115,11 +111,16 @@ test("the activity tab renders its own empty state instead of the review pane", 
   assert.match(html, /role="status" aria-labelledby="[^"]+" tabindex="0"/);
 });
 
-test("computer use is status-only", () => {
-  const html = render(createElement(WorkbenchPanel, panelProps()));
-  assert.match(html, /Computer use is unavailable in this build/);
-  assert.match(html, /role="status" aria-label="Computer use availability"/);
-  assert.doesNotMatch(html, /Computer use[^<]*(button|action)/i);
+test("Computer opens its idle setup surface without starting capture", () => {
+  const html = render(createElement(WorkbenchPanel, panelProps({ initialTab: "computer" })));
+  assert.match(html, /View your computer screen/);
+  assert.match(html, /A live computer view will appear here when screen sharing is supported/);
+  assert.match(html, /Choose screen/);
+  assert.match(html, /Screen sharing is unavailable in this build/);
+  assert.match(html, /No screen is being captured/);
+  assert.match(html, /class="workbench-computer-choose-screen" type="button" disabled/);
+  assert.doesNotMatch(html, /aria-label="Take over computer"/);
+  assert.doesNotMatch(html, /class="workbench-computer-view"[^>]*>[\s\S]*<img|class="workbench-computer-view"[^>]*>[\s\S]*<canvas/);
 });
 
 test("narrow Workbench supports Escape close and ordered keyboard navigation", async () => {
@@ -127,7 +128,7 @@ test("narrow Workbench supports Escape close and ordered keyboard navigation", a
   assert.match(source, /event\.key === "Escape"\)[\s\S]{0,100}closeWorkbench\(\)/);
   assert.match(source, /querySelectorAll<HTMLElement>\([\s\S]{0,180}\[tabindex\]:not\(\[tabindex="-1"\]\)/);
   const html = render(createElement(WorkbenchPanel, panelProps({ initialTab: "activity" })));
-  assert.ok(html.indexOf("workbench-tools-nav") < html.indexOf("workbench-activity-view"));
+  assert.ok(html.indexOf("workbench-object-tabs") < html.indexOf("workbench-activity-view"));
 });
 
 test("the review pane renders no diff and no change statistics", () => {
@@ -143,32 +144,24 @@ test("the review pane renders no diff and no change statistics", () => {
   );
 });
 
-test("the panel shows the real Workspace and operator state", () => {
+test("the empty Start surface shows New apps without fabricating runtime status", () => {
   const html = render(createElement(WorkbenchPanel, panelProps()));
-  assert.match(html, /Workspace Alpha/);
-  assert.match(html, /Operator connected/);
-  assert.ok(html.includes("ONLINE"), "the reported runtime state is shown as reported");
+  assert.match(html, /aria-label="New apps"/);
+  assert.match(html, /Search files or enter a URL/);
+  assert.doesNotMatch(html, /Operator connected/);
+  assert.doesNotMatch(html, /Runtime ONLINE/);
   for (const claim of FABRICATED_PROCESS_CLAIMS) {
     assert.ok(!html.includes(claim), `Workbench must not claim ${JSON.stringify(claim)}`);
   }
 });
 
-test("the panel reports a missing operator connection as missing", () => {
+test("Files failure shows retry without fabricating an empty success state", () => {
   const html = render(
-    createElement(WorkbenchPanel, panelProps({ operatorReady: false, runtimeState: null })),
+    createElement(WorkbenchPanel, panelProps({ initialTab: "files", resourceListFailed: true })),
   );
-  assert.match(html, /Operator not connected/);
-  assert.ok(
-    !html.includes("Operator connected<!"),
-    "a disconnected operator must not read as connected",
-  );
-});
-
-test("the panel shows no Workspace rather than inventing one", () => {
-  const html = render(
-    createElement(WorkbenchPanel, panelProps({ workspaceId: "", workspaceName: "" })),
-  );
-  assert.match(html, /No Workspace selected/);
+  assert.match(html, /Could not load Workspace files/);
+  assert.match(html, /Retry loading files/);
+  assert.doesNotMatch(html, /No files are available in this Workspace/);
 });
 
 test("the Workbench module keeps no fabricated process, diff or containment claim", async () => {

@@ -1,5 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WorkbenchPanel } from "./workbench/WorkbenchPanel";
+import {
+  clampWorkbenchWidth,
+  getWorkbenchDesktopVisibility,
+  getWorkbenchDefaultWidth,
+  getWorkbenchResizeTarget,
+  getWorkbenchWidthBounds,
+  hasCompanionWorkbenchContext,
+  readStoredWorkbenchWidth,
+  resolveWorkbenchWidth,
+  WORKBENCH_CONVERSATION_MIN_WIDTH,
+  WORKBENCH_MIN_WIDTH,
+  WORKBENCH_RESIZER_WIDTH,
+  WORKBENCH_WIDTH_STORAGE_KEY,
+} from "./workbench/workbench-layout.ts";
 import { invoke } from "@tauri-apps/api/core";
 import type { components } from "./api/operator-api";
 import { TaskArtifactOutputs } from "./artifacts/TaskArtifactOutputs";
@@ -14,7 +28,6 @@ import type { DelegationProfileCatalogItem } from "./coworkers/delegation-profil
 import type { Coworker, WorkspacePrimaryReceipt } from "./coworkers/coworker-api";
 import { GoalsPage } from "./goals/GoalsPage";
 import { desktopGoalApi } from "./goals/desktop-goal-api";
-import { NotificationsPage } from "./notifications/NotificationsPage";
 import { maybeDesktopNotificationApi } from "./notifications/desktop-notification-api";
 import { SuggestionsPage } from "./suggestions/SuggestionsPage";
 import { TaskPresentationPanel } from "./presentation/TaskPresentationPanel";
@@ -56,7 +69,9 @@ import {
 import { LibraryPage } from "./library/LibraryPage";
 import { formatBytes } from "./library/library-format";
 import { OperatorUnavailablePanel } from "./shell/OperatorUnavailablePanel";
-import { RecentChatsSidebar, type ConversationListDisplayStatus } from "./shell/RecentChatsSidebar";
+import { RecentPreviewSidebar, RecentsPage } from "./recents/RecentsPage";
+import { useRecents, type RecentSourceKey } from "./recents/use-recents";
+import type { RecentItem } from "./recents/recents-model";
 import { WorkspaceProjectsPage } from "./projects/WorkspaceProjectsPage";
 import { WorkspaceDashboard, type WidgetSource } from "./dashboard/WorkspaceDashboard";
 import { summarizeByStatus, summarizeTotal } from "./dashboard/dashboard-state.ts";
@@ -64,6 +79,8 @@ import { LibraryNavigationDialog, libraryNavigationMainIsInert, useLibraryNaviga
 import { TaskResourceTextPreview } from "./resources/TaskResourceTextPreview";
 import { validateResourceSourceHighlights, type ResourceSourceMatch, type SourceHighlightResult } from "./resources/source-span-highlights";
 import { TaskAttentionPage } from "./needs-you/TaskAttentionPage";
+import { NeedsYouWorkspace, type NeedsYouWorkspaceTab } from "./needs-you/NeedsYouWorkspace";
+import { NeedsYouDeliveryPanel } from "./needs-you/NeedsYouDeliveryPanel";
 import { maybeDesktopSuggestionApi } from "./suggestions/desktop-suggestion-api";
 import {
   isTaskPlanningReadinessFor,
@@ -71,6 +88,8 @@ import {
   planningReadinessNoBlockersMessage,
   type TaskPlanningReadinessView,
 } from "./tasks/planning-readiness";
+import { TaskExecutionPanel } from "./tasks/TaskExecutionPanel";
+import { desktopTaskExecutionApi } from "./tasks/desktop-task-execution-api";
 import { canOfferLocalRuntimeStart } from "./runtime/runtime-start-readiness";
 import { isRuntimeExecutionReady } from "./runtime/runtime-health";
 import type { RuntimeStopPreviewView, StopPreviewState } from "./runtime/runtime-stop-state.ts";
@@ -78,8 +97,9 @@ import { RuntimeInventoryStreamController, type RuntimeInventoryStreamStatus } f
 import { desktopRuntimeInventoryStreamDriver } from "./runtime/desktop-runtime-inventory-stream.ts";
 import { ConversationsPage } from "./conversations/ConversationsPage";
 import { SettingsView } from "./settings/SettingsView";
-import type { ConversationSummary } from "./conversations/conversation-view";
+import { parseConversationListPage } from "./conversations/conversation-view";
 import { DiscoverPage } from "./discover/DiscoverPage";
+import { desktopConnectionsApi } from "./discover/desktop-connections-api";
 import { desktopDiscoverApi } from "./discover/desktop-discover-api";
 import {
   WorkspaceInstructionDraftCache,
@@ -117,6 +137,8 @@ import {
   type LocalPreferences,
 } from "./settings/local-preferences.ts";
 import { matchShortcut, shortcutKeys, type ShortcutId } from "./shell/shortcut-registry.ts";
+import { MoreNavigation, NewActionMenu } from "./shell/NavigationDirectory";
+import { isMorePage, togglePinnedHub, type NavigationHubId, type Page } from "./shell/navigation-registry";
 import {
   classifyRenameFailure,
   nextRenameRequest,
@@ -125,11 +147,11 @@ import {
   type PendingRename,
 } from "./settings/workspace-rename.ts";
 
-type Page = "Home" | "Conversations" | "Projects" | "Work" | "Library" | "Discover" | "Needs You" | "Ideas" | "Coworkers" | "Goals" | "Notifications" | "Routines" | "Automations" | "Dashboard" | "Settings";
 type ConversationNavigationIntent =
   | { kind: "NEW_CHAT" }
   | { kind: "OPEN_CONVERSATION"; conversationId: string }
   | { kind: "OPEN_WORKSPACE"; workspaceId: string };
+
 export type RuntimeStatus = {
   state: string;
   runtimeId: string | null;
@@ -442,27 +464,6 @@ export function SidebarNavIcon({ page }: { page: Page }) {
   }
 }
 
-export const navigation: { label: Page; displayLabel?: string; group?: string }[] = [
-  { label: "Conversations", displayLabel: "Recent chats", group: "WORKSPACE" },
-  { label: "Projects", displayLabel: "Projects", group: "WORKSPACE" },
-  { label: "Needs You", displayLabel: "Needs You" },
-  { label: "Home", displayLabel: "New task" },
-  { label: "Work", displayLabel: "Tasks & Work" },
-  { label: "Library", displayLabel: "Library & Files", group: "RESOURCES" },
-  { label: "Coworkers", displayLabel: "Coworkers" },
-  { label: "Discover", displayLabel: "Discover Skills" },
-  { label: "Automations", displayLabel: "Automations", group: "AUTOMATION" },
-  { label: "Routines", displayLabel: "Routines" },
-  { label: "Goals", displayLabel: "Goals", group: "MONITORING" },
-  { label: "Notifications", displayLabel: "Notifications" },
-  { label: "Ideas", displayLabel: "Ideas" },
-  { label: "Dashboard", displayLabel: "Dashboard" },
-  { label: "Settings", displayLabel: "Settings", group: "SYSTEM" },
-];
-
-/** Less-frequent destinations remain reachable without taking permanent sidebar space. */
-const SIDEBAR_MORE_PAGES: Page[] = ["Home", "Work", "Library", "Coworkers", "Discover", "Automations", "Routines", "Dashboard", "Goals", "Notifications", "Ideas"];
-
 const UPLOAD_RESUME_KEY = "litecowork.resourceUploadResume.v1";
 const TASK_STATUSES: TaskStatus[] = [
   "READY", "RUNNING", "WAITING_USER", "BLOCKED", "VERIFYING", "NEEDS_USER", "INCOMPLETE",
@@ -541,6 +542,16 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+function getWorkbenchContainerWidth(): number {
+  const measured = typeof document !== "undefined"
+    ? document.querySelector<HTMLElement>(".workspace-shell")?.clientWidth
+      ?? document.getElementById("main-content")?.clientWidth
+      ?? 0
+    : 0;
+  if (measured > 0) return measured;
+  return typeof window !== "undefined" ? Math.max(420, window.innerWidth - 250) : 1280;
+}
+
 function App() {
   const libraryNavigation = useLibraryNavigation<Page>("Conversations");
   const {
@@ -560,7 +571,9 @@ function App() {
   const workbenchTriggerRef = useRef<HTMLButtonElement>(null);
   const workbenchPanelRef = useRef<HTMLElement>(null);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
-  const [workbenchNarrow, setWorkbenchNarrow] = useState(() => typeof window !== "undefined" && window.matchMedia("(max-width: 1200px)").matches);
+  const [workbenchHasActiveTab, setWorkbenchHasActiveTab] = useState(false);
+  const [workbenchContainerWidth, setWorkbenchContainerWidth] = useState(getWorkbenchContainerWidth);
+  const workbenchNarrow = workbenchContainerWidth < WORKBENCH_MIN_WIDTH + WORKBENCH_CONVERSATION_MIN_WIDTH + WORKBENCH_RESIZER_WIDTH;
   const [workbenchLayoutByWorkspace, setWorkbenchLayoutByWorkspace] = useState<Record<string, boolean>>(() => {
     try {
       const saved: unknown = JSON.parse(window.localStorage.getItem("litecowork.workbench.layout.v1") ?? "{}");
@@ -574,14 +587,30 @@ function App() {
   });
   const [workbenchWidth, setWorkbenchWidth] = useState<number>(() => {
     try {
-      const saved = window.localStorage.getItem("litecowork.workbenchWidth");
-      return saved ? Math.max(340, Math.min(parseInt(saved, 10), 1200)) : 480;
+      return readStoredWorkbenchWidth(window.localStorage) ?? getWorkbenchDefaultWidth(getWorkbenchContainerWidth());
     } catch {
-      return 480;
+      return getWorkbenchDefaultWidth(getWorkbenchContainerWidth());
     }
   });
+  const [hasPreferredWorkbenchWidth, setHasPreferredWorkbenchWidth] = useState(() => {
+    try {
+      const stored = window.localStorage.getItem(WORKBENCH_WIDTH_STORAGE_KEY);
+      return stored !== null && stored.trim() !== "" && Number.isFinite(Number(stored));
+    } catch {
+      return false;
+    }
+  });
+  const latestWorkbenchWidthRef = useRef(workbenchWidth);
+  const workbenchWidthBounds = getWorkbenchWidthBounds(workbenchContainerWidth);
+  const effectiveWorkbenchWidth = resolveWorkbenchWidth(
+    hasPreferredWorkbenchWidth ? workbenchWidth : null,
+    workbenchContainerWidth,
+  );
   const [workbenchFullView, setWorkbenchFullView] = useState(false);
   const [localPreferences, setLocalPreferences] = useState<LocalPreferences>(() => loadLocalPreferences(browserPreferenceStorage()));
+  const [navigationNotice, setNavigationNotice] = useState<string | null>(null);
+  const [settingsCategoryRequest, setSettingsCategoryRequest] = useState<{ category: "agents"; nonce: number } | null>(null);
+  const settingsCategoryRequestNonce = useRef(0);
   useEffect(() => {
     applyLocalPreferences(document.documentElement, localPreferences);
   }, [localPreferences]);
@@ -589,18 +618,36 @@ function App() {
     setLocalPreferences(next);
     return saveLocalPreferences(browserPreferenceStorage(), next);
   }, []);
+  const toggleNavigationHubPin = useCallback((hub: NavigationHubId) => {
+    const result = togglePinnedHub(localPreferences.pinnedMoreGroups, hub);
+    if (!result.changed) {
+      setNavigationNotice("You can pin up to two groups. Unpin one to add another.");
+      return;
+    }
+    const persisted = changeLocalPreferences({ ...localPreferences, pinnedMoreGroups: result.pinned });
+    setNavigationNotice(persisted ? null : "This group is pinned for this session only because local preferences could not be saved.");
+  }, [changeLocalPreferences, localPreferences]);
+  const consumeSettingsCategoryRequest = useCallback((nonce: number) => {
+    setSettingsCategoryRequest(current => current?.nonce === nonce ? null : current);
+  }, []);
   const [isDraggingWorkbench, setIsDraggingWorkbench] = useState(false);
 
   useEffect(() => {
     if (!isDraggingWorkbench) return;
     const handleMouseMove = (e: MouseEvent) => {
-      const newWidth = Math.max(320, Math.min(window.innerWidth - e.clientX, Math.floor(window.innerWidth * 0.75)));
+      const contentRight = document.querySelector<HTMLElement>(".workspace-shell")?.getBoundingClientRect().right
+        ?? document.getElementById("main-content")?.getBoundingClientRect().right
+        ?? window.innerWidth;
+      const newWidth = clampWorkbenchWidth(contentRight - e.clientX, workbenchContainerWidth);
+      latestWorkbenchWidthRef.current = newWidth;
+      setHasPreferredWorkbenchWidth(true);
       setWorkbenchWidth(newWidth);
     };
     const handleMouseUp = () => {
       setIsDraggingWorkbench(false);
+      setHasPreferredWorkbenchWidth(true);
       try {
-        window.localStorage.setItem("litecowork.workbenchWidth", String(workbenchWidth));
+        window.localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(latestWorkbenchWidthRef.current));
       } catch {}
     };
     window.addEventListener("mousemove", handleMouseMove);
@@ -609,7 +656,7 @@ function App() {
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
     };
-  }, [isDraggingWorkbench, workbenchWidth]);
+  }, [isDraggingWorkbench, workbenchContainerWidth, workbenchWidth]);
   useEffect(() => {
     try {
       window.localStorage.setItem("litecowork.workbench.layout.v1", JSON.stringify(workbenchLayoutByWorkspace));
@@ -618,11 +665,21 @@ function App() {
     }
   }, [workbenchLayoutByWorkspace]);
   useEffect(() => {
-    const media = window.matchMedia("(max-width: 1200px)");
-    const updateLayout = () => setWorkbenchNarrow(media.matches);
-    updateLayout();
-    media.addEventListener("change", updateLayout);
-    return () => media.removeEventListener("change", updateLayout);
+    const mainContent = document.getElementById("main-content");
+    const workspaceShell = document.querySelector<HTMLElement>(".workspace-shell");
+    const updateWidth = () => setWorkbenchContainerWidth(getWorkbenchContainerWidth());
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(updateWidth);
+      if (workspaceShell) observer.observe(workspaceShell);
+      else if (mainContent) observer.observe(mainContent);
+    }
+    window.addEventListener("resize", updateWidth);
+    updateWidth();
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateWidth);
+    };
   }, []);
   const closeNavigation = useCallback((restoreFocus = true) => {
     setNavigationOpen(false);
@@ -636,6 +693,15 @@ function App() {
   }, []);
   const navigationGuardFocusTarget = () =>
     navigationOpen && window.innerWidth <= 900 ? navigationTriggerRef.current : null;
+  const openAgentSettings = useCallback(() => {
+    const focusTarget = navigationOpen && window.innerWidth <= 900 ? navigationTriggerRef.current : null;
+    const navigated = requestPageNavigation("Settings", focusTarget);
+    if (navigated) {
+      settingsCategoryRequestNonce.current += 1;
+      setSettingsCategoryRequest({ category: "agents", nonce: settingsCategoryRequestNonce.current });
+      if (navigationOpen) closeNavigation(true);
+    }
+  }, [closeNavigation, navigationOpen, requestPageNavigation]);
   useEffect(() => {
     if (!navigationOpen) return;
     const focusableElements = () => Array.from(
@@ -692,16 +758,16 @@ function App() {
     };
   }, [navigationOpen, closeNavigation]);
   useEffect(() => {
-    if (SIDEBAR_MORE_PAGES.includes(page)) setSidebarMoreOpen(true);
+    if (isMorePage(page)) setSidebarMoreOpen(true);
   }, [page]);
   useEffect(() => {
     if (!workbenchNarrow || !workbenchOpen) return;
     const focusableElements = () => Array.from(
       workbenchPanelRef.current?.querySelectorAll<HTMLElement>(
-        'button:not(:disabled), a[href], select:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"]), [contenteditable="true"]',
       ) ?? [],
-    );
-    workbenchPanelRef.current?.querySelector<HTMLElement>(".workbench-close")?.focus();
+    ).filter(element => element.getClientRects().length > 0 && !element.closest("[hidden], [inert]"));
+    workbenchPanelRef.current?.querySelector<HTMLElement>('[aria-label="Close side panel"]')?.focus();
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -742,31 +808,11 @@ function App() {
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceView[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
+  const selectConversation = useCallback((conversationId: string | null) => {
+    setSelectedConversationId(conversationId);
+  }, []);
   const [newChatRequestId, setNewChatRequestId] = useState(0);
-  const [conversationsByWorkspace, setConversationsByWorkspace] = useState<Record<string, ConversationSummary[]>>({});
-  const [conversationListStatusByWorkspace, setConversationListStatusByWorkspace] = useState<Record<string, ConversationListDisplayStatus>>({});
-  const [conversationPaginationByWorkspace, setConversationPaginationByWorkspace] = useState<Record<string, { hasMore: boolean; loading: boolean }>>({});
-  const loadMoreConversationChatsRef = useRef<(() => void) | null>(null);
-  const refreshConversationListRef = useRef<(() => void) | null>(null);
-  const registerLoadMoreConversationChats = useCallback((handler: (() => void) | null) => {
-    loadMoreConversationChatsRef.current = handler;
-  }, []);
-  const registerRefreshConversationList = useCallback((handler: (() => void) | null) => {
-    refreshConversationListRef.current = handler;
-  }, []);
-  const updateConversationListStatus = useCallback((workspaceId: string, status: ConversationListDisplayStatus) => {
-    if (!workspaceId) return;
-    setConversationListStatusByWorkspace(current => current[workspaceId] === status
-      ? current
-      : { ...current, [workspaceId]: status });
-  }, []);
-  const updateConversationListPagination = useCallback((workspaceId: string, hasMore: boolean, loading: boolean) => {
-    setConversationPaginationByWorkspace(current => {
-      const previous = current[workspaceId];
-      if (previous?.hasMore === hasMore && previous.loading === loading) return current;
-      return { ...current, [workspaceId]: { hasMore, loading } };
-    });
-  }, []);
+  const [composerFocusRequestId, setComposerFocusRequestId] = useState(0);
   const workspacesRef = useRef<WorkspaceView[]>([]);
   const updateWorkspaceProjection = (update: WorkspaceView[] | ((current: WorkspaceView[]) => WorkspaceView[])) => {
     const next = typeof update === "function" ? update(workspacesRef.current) : update;
@@ -846,15 +892,28 @@ function App() {
   const resourceIndexRequestKeys = useRef(new Map<string, string>());
   const delegationProfileGeneration = useRef(0);
   const [openedTask, setOpenedTask] = useState<{ workspaceId: string; taskId: string } | null>(null);
+  const [openedGoalId, setOpenedGoalId] = useState<string | null>(null);
+  const [openedArtifact, setOpenedArtifact] = useState<{ workspaceId: string; artifactId: string; libraryStatus: "TRANSIENT" | "SAVED" | "ARCHIVED"; token: number } | null>(null);
+  const openedArtifactToken = useRef(0);
+  const [pendingRecentNavigation, setPendingRecentNavigation] = useState<{ item: RecentItem; destination: Page } | null>(null);
+  const [recentOpenMessage, setRecentOpenMessage] = useState<string | null>(null);
+  const [openingRecentKey, setOpeningRecentKey] = useState<string | null>(null);
+  const openingRecentRef = useRef<string | null>(null);
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState(() => {
     try { return localStorage.getItem("litecowork.selectedWorkspaceId") ?? ""; }
     catch { return ""; }
   });
+  const [needsYouTab, setNeedsYouTab] = useState<NeedsYouWorkspaceTab>("DECISIONS");
+  const [needsYouTaskFilter, setNeedsYouTaskFilter] = useState<string | null>(null);
   const [conversationDrafts, setConversationDrafts] = useState<Record<string, string>>({});
   const [pendingConversationNavigationIntent, setPendingConversationNavigationIntent] = useState<ConversationNavigationIntent | null>(null);
   const [automationTemplateFlow, setAutomationTemplateFlow] = useState<AutomationTemplateFlow | null>(null);
   const artifactApi = useMemo(() => desktopArtifactApi(selectedWorkspaceId), [selectedWorkspaceId]);
   const discoverApi = useMemo(() => selectedWorkspaceId ? desktopDiscoverApi(selectedWorkspaceId) : null, [selectedWorkspaceId]);
+  const connectionsApi = useMemo(
+    () => selectedWorkspaceId ? desktopConnectionsApi(selectedWorkspaceId) : null,
+    [selectedWorkspaceId],
+  );
   const automationApi = useMemo(() => desktopAutomationApi(selectedWorkspaceId), [selectedWorkspaceId]);
   const routineApi = useMemo(() => desktopRoutineApi(selectedWorkspaceId), [selectedWorkspaceId]);
   const coworkerApi = useMemo(() => desktopCoworkerApi(selectedWorkspaceId), [selectedWorkspaceId]);
@@ -881,6 +940,7 @@ function App() {
   }), [selectedWorkspaceId, automationApi, coworkerApi]);
   const delegationProfileApi = useMemo(() => desktopDelegationProfileCatalogApi(selectedWorkspaceId), [selectedWorkspaceId]);
   const goalApi = useMemo(() => desktopGoalApi(selectedWorkspaceId), [selectedWorkspaceId]);
+  const recents = useRecents(selectedWorkspaceId, runtime?.operatorReady === true, goalApi, artifactApi);
   const notificationApi = useMemo(() => maybeDesktopNotificationApi(selectedWorkspaceId), [selectedWorkspaceId]);
   const suggestionApi = useMemo(() => maybeDesktopSuggestionApi(selectedWorkspaceId), [selectedWorkspaceId]);
   const rootStatusRequestKeys = useRef(new Map<string, string>());
@@ -893,6 +953,8 @@ function App() {
       workspaceSelectionEpoch.current += 1;
       setResourceMessage(null);
       setAutomationTemplateFlow(null);
+      setSelectedConversationId(null);
+      setWorkbenchHasActiveTab(false);
     }
     if (!previousWorkspaceId && workspaceId) {
       setConversationDrafts(current => {
@@ -906,7 +968,10 @@ function App() {
   }, []);
   const applyConversationNavigationIntent = useCallback((intent: ConversationNavigationIntent) => {
     if (intent.kind === "OPEN_WORKSPACE") selectWorkspace(intent.workspaceId);
-    if (intent.kind !== "OPEN_CONVERSATION") setNewChatRequestId(current => current + 1);
+    if (intent.kind !== "OPEN_CONVERSATION") {
+      setNewChatRequestId(current => current + 1);
+      setComposerFocusRequestId(current => current + 1);
+    }
     setSelectedConversationId(intent.kind === "OPEN_CONVERSATION" ? intent.conversationId : null);
   }, [selectWorkspace]);
   const requestConversationNavigation = useCallback((intent: ConversationNavigationIntent, blockedFocusTarget?: HTMLElement | null) => {
@@ -925,6 +990,116 @@ function App() {
       setPendingConversationNavigationIntent(null);
     }
   }, [applyConversationNavigationIntent, page, pendingConversationNavigationIntent, pendingLibraryNavigation]);
+  useEffect(() => {
+    if (page !== "Conversations" || composerFocusRequestId === 0) return;
+    const frame = window.requestAnimationFrame(() => {
+      const composer = document.querySelector<HTMLTextAreaElement>(".composer-textarea");
+      if (composer && !composer.disabled) composer.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [composerFocusRequestId, page]);
+  const applyRecentDestination = useCallback((item: RecentItem) => {
+    if (item.kind === "TASK") {
+      setOpenedTask({ workspaceId: item.workspaceId, taskId: item.id });
+    } else if (item.kind === "GOAL") {
+      setOpenedGoalId(item.id);
+    } else if (item.kind === "ARTIFACT") {
+      openedArtifactToken.current += 1;
+      setOpenedArtifact({
+        workspaceId: item.workspaceId,
+        artifactId: item.id,
+        libraryStatus: item.libraryStatus ?? "SAVED",
+        token: openedArtifactToken.current,
+      });
+    }
+    setRecentOpenMessage(null);
+  }, []);
+  useEffect(() => {
+    if (!pendingRecentNavigation) return;
+    if (page === pendingRecentNavigation.destination) {
+      applyRecentDestination(pendingRecentNavigation.item);
+      setPendingRecentNavigation(null);
+    } else if (page === "Library" && pendingLibraryNavigation === null) {
+      // The user chose to stay with the current Resource draft; discard this deferred deep link.
+      setPendingRecentNavigation(null);
+    }
+  }, [applyRecentDestination, page, pendingLibraryNavigation, pendingRecentNavigation]);
+  useEffect(() => {
+    if (page !== "Goals" && openedGoalId !== null) setOpenedGoalId(null);
+    if (page !== "Library" && openedArtifact !== null) setOpenedArtifact(null);
+  }, [page, openedArtifact, openedGoalId]);
+  const openRecentItem = useCallback(async (item: RecentItem) => {
+    const key = `${item.kind}:${item.id}`;
+    if (openingRecentRef.current || openingRecentRef.current === key) return;
+    openingRecentRef.current = key;
+    setOpeningRecentKey(key);
+    setRecentOpenMessage(null);
+    const requestWorkspace = item.workspaceId;
+    const sourceForItem: RecentSourceKey = item.kind === "CHAT" ? "chats"
+      : item.kind === "TASK" ? "tasks"
+        : item.kind === "GOAL" ? "goals"
+          : item.artifactSource ?? "artifacts";
+    try {
+      if (!requestWorkspace || requestWorkspace !== selectedWorkspaceIdRef.current) {
+        throw new Error("This item belongs to a Workspace that is no longer selected. Refresh Recents before opening it.");
+      }
+      if (runtime?.operatorReady !== true) throw new Error("Start the local Runtime before opening this item.");
+      try {
+        if (item.kind === "CHAT") {
+          const raw = await invoke<unknown>("get_conversation", { workspaceId: requestWorkspace, conversationId: item.id });
+          const detail = parseConversationListPage({ items: [raw], next_cursor: null }, requestWorkspace).items[0];
+          if (detail.conversation_id !== item.id) throw new Error("The current Conversation did not match this Recents row.");
+          if (item.ownerVersion !== undefined && item.ownerVersion !== detail.version) {
+            throw new Error("This Conversation changed since Recents loaded it; the list was refreshed, so select it again.");
+          }
+        } else if (item.kind === "TASK") {
+          const detail = await invoke<TaskDetailView>("get_task", { workspaceId: requestWorkspace, taskId: item.id });
+          if (detail.workspaceId !== requestWorkspace || detail.taskId !== item.id
+            || !Number.isSafeInteger(detail.taskVersion) || detail.taskVersion < 1) {
+            throw new Error("The current Task did not match this Recents row.");
+          }
+        } else if (item.kind === "GOAL") {
+          const detail = await goalApi.get(item.id);
+          if (detail.workspace_id !== requestWorkspace || detail.goal_id !== item.id) throw new Error("The current Goal did not match this Recents row.");
+          if (item.ownerVersion !== undefined && item.ownerVersion !== detail.version) {
+            throw new Error("This Goal changed since Recents loaded it; the list was refreshed, so select it again.");
+          }
+        } else {
+          const detail = await artifactApi.get(item.id);
+          if (detail.workspace_id !== requestWorkspace || detail.artifact_id !== item.id) throw new Error("The current Artifact did not match this Recents row.");
+          if ((item.ownerVersion !== undefined && item.ownerVersion !== detail.current_version)
+            || (item.libraryStatus !== undefined && item.libraryStatus !== detail.library_status)) {
+            throw new Error("This Artifact changed since Recents loaded it; the list was refreshed, so select it again.");
+          }
+        }
+      } catch (error) {
+        // A row is only a hint. If its owner detail is gone, stale, or temporarily
+        // unreadable, re-read that same owner source so the UI can repair the row.
+        recents.refresh(sourceForItem);
+        throw error;
+      }
+      if (selectedWorkspaceIdRef.current !== requestWorkspace) throw new Error("The selected Workspace changed while this item was being checked. Nothing was opened.");
+      if (item.kind === "CHAT") {
+        const navigated = requestConversationNavigation({ kind: "OPEN_CONVERSATION", conversationId: item.id }, navigationGuardFocusTarget());
+        if (navigationOpen) closeNavigation(navigated);
+      } else {
+        const destination: Page = item.kind === "TASK" ? "Work" : item.kind === "GOAL" ? "Goals" : "Library";
+        const navigated = requestPageNavigation(destination, navigationGuardFocusTarget());
+        if (navigated) {
+          applyRecentDestination(item);
+          if (destination === "Work" || destination === "Goals" || destination === "Library") setSidebarMoreOpen(true);
+        } else {
+          setPendingRecentNavigation({ item, destination });
+        }
+        if (navigationOpen) closeNavigation(navigated);
+      }
+    } catch (error) {
+      setRecentOpenMessage(error instanceof Error ? error.message : "This item could not be opened. Refresh Recents and try again.");
+    } finally {
+      openingRecentRef.current = null;
+      setOpeningRecentKey(null);
+    }
+  }, [applyRecentDestination, artifactApi, closeNavigation, goalApi, navigationOpen, recents, requestConversationNavigation, requestPageNavigation, runtime?.operatorReady]);
   useEffect(() => {
     rootStatusRequestKeys.current.clear();
   }, [selectedWorkspaceId]);
@@ -1749,8 +1924,7 @@ function App() {
   const shortcutHandlers: Record<ShortcutId, () => void> = {
     "new-chat": () => {
       if (taskSaving) return;
-      setSelectedConversationId(null);
-      requestPageNavigation("Conversations");
+      requestConversationNavigation({ kind: "NEW_CHAT" });
     },
     "open-library": () => {
       requestPageNavigation("Library");
@@ -2392,8 +2566,35 @@ function App() {
   const mainAreaInert = libraryNavigationMainIsInert(navigationOpen, pendingLibraryNavigation !== null);
   const routeContentInert = mainAreaInert || (workbenchNarrow && workbenchOpen);
   const workbenchLayoutKey = selectedWorkspaceId || "__no_workspace__";
-  const workbenchDesktopVisible = workbenchLayoutByWorkspace[workbenchLayoutKey] !== false;
+  const hasCompanionContext = hasCompanionWorkbenchContext({
+    page,
+    selectedConversationId,
+    selectedWorkspaceId,
+    openedTask,
+    hasActiveWorkbenchObject: workbenchHasActiveTab,
+  });
+  const workbenchDesktopVisible = getWorkbenchDesktopVisibility(
+    workbenchLayoutByWorkspace[workbenchLayoutKey],
+    hasCompanionContext,
+  );
   const workbenchShown = workbenchNarrow ? workbenchOpen : workbenchDesktopVisible;
+  const needsYouSurface = (
+    <NeedsYouWorkspace
+      key={selectedWorkspaceId}
+      activeTab={page === "Notifications" ? "DELIVERY" : needsYouTab}
+      onTabChange={tab => {
+        setNeedsYouTab(tab);
+        if (page === "Notifications" && tab === "DECISIONS") requestPageNavigation("Needs You");
+      }}
+      decisions={<TaskAttentionPage workspaceId={selectedWorkspaceId} operatorReady={runtime?.operatorReady === true} taskIdFilter={needsYouTaskFilter} onClearTaskFilter={() => setNeedsYouTaskFilter(null)} onOpenTask={(taskId) => { setOpenedTask({ workspaceId: selectedWorkspaceId, taskId }); requestPageNavigation("Work"); }} />}
+      delivery={<NeedsYouDeliveryPanel
+        api={notificationApi}
+        workspaceId={selectedWorkspaceId}
+        operatorReady={runtime?.operatorReady === true}
+        onOpenSettings={() => requestPageNavigation("Settings")}
+      />}
+    />
+  );
 
   return (
     <div className={`app-shell ${navigationOpen ? "navigation-open" : ""}`}>
@@ -2446,7 +2647,7 @@ function App() {
             disabled={taskSaving}
             onChange={(event) => {
               selectWorkspace(event.target.value);
-              setSelectedConversationId(null);
+              selectConversation(null);
             }}
           >
             {workspaces.map((ws) => (
@@ -2458,50 +2659,40 @@ function App() {
           <span className="sidebar-workspace-chevron" aria-hidden="true">⌄</span>
         </div>
 
-        {/* 2. New Chat pill button */}
+        {/* New Chat stays the default; Task creation remains an explicit separate action. */}
         <div className="sidebar-primary-action">
-          <button
-            className="sidebar-new-chat-pill"
-            type="button"
-            aria-current={page === "Conversations" ? "page" : undefined}
+          <NewActionMenu
+            selected={page}
             disabled={taskSaving}
-            onClick={() => {
+            shortcut={shortcutKeys("new-chat")}
+            onNewChat={() => {
               const focusTarget = navigationOpen && window.innerWidth <= 900 ? navigationTriggerRef.current : null;
               const navigated = requestConversationNavigation({ kind: "NEW_CHAT" }, focusTarget);
               if (navigationOpen) closeNavigation(navigated);
             }}
-          >
-            <span className="sidebar-plus-glyph" aria-hidden="true">+</span>
-            <span>New Chat</span>
-            <span className="sidebar-chat-shortcut">{shortcutKeys("new-chat")}</span>
-          </button>
+            onNewTask={() => {
+              const navigated = requestPageNavigation("Home", navigationGuardFocusTarget());
+              if (navigated) setOpenedTask(null);
+              if (navigationOpen) closeNavigation(navigated);
+            }}
+          />
         </div>
 
-        {/* 3. Recent Chats: source-backed loading, unavailable and failure states; no invented count. */}
-        <RecentChatsSidebar
-          items={conversationsByWorkspace[selectedWorkspaceId] ?? []}
-          status={!selectedWorkspaceId || runtime?.operatorReady !== true
-            ? "UNAVAILABLE"
-            : conversationListStatusByWorkspace[selectedWorkspaceId] ?? (page === "Conversations" ? "LOADING" : "IDLE")}
-          runtimeReady={runtime?.operatorReady === true}
-          selectedConversationId={page === "Conversations" ? selectedConversationId : null}
-          showPagination={page === "Conversations"}
-          hasMore={conversationPaginationByWorkspace[selectedWorkspaceId]?.hasMore ?? false}
-          loadingMore={conversationPaginationByWorkspace[selectedWorkspaceId]?.loading ?? false}
+        {/* One owner-backed mixed preview replaces the duplicate chat-only sidebar list. */}
+        <RecentPreviewSidebar
+          workspaceId={selectedWorkspaceId}
+          selected={page === "Recents"}
           workspaceSelected={Boolean(selectedWorkspaceId)}
-          onOpenConversation={(conversationId) => {
-            const navigated = requestConversationNavigation({ kind: "OPEN_CONVERSATION", conversationId }, navigationGuardFocusTarget());
+          runtimeReady={runtime?.operatorReady === true}
+          sources={recents.sources}
+          openingKey={openingRecentKey}
+          openMessage={recentOpenMessage}
+          onOpen={item => void openRecentItem(item)}
+          onViewAll={() => {
+            const navigated = requestPageNavigation("Recents", navigationGuardFocusTarget());
             if (navigationOpen) closeNavigation(navigated);
           }}
-          onRetry={() => {
-            if (page === "Conversations" && refreshConversationListRef.current) {
-              refreshConversationListRef.current();
-              return;
-            }
-            const navigated = requestPageNavigation("Conversations", navigationGuardFocusTarget());
-            if (navigationOpen) closeNavigation(navigated);
-          }}
-          onLoadMore={() => loadMoreConversationChatsRef.current?.()}
+          onRetry={recents.retry}
         />
 
         {/* 4. Core Objects Nav (Clean & Uncluttered) */}
@@ -2521,9 +2712,9 @@ function App() {
 
           {/* Needs You: Decision inbox for pending user approvals, credential prompts, blockers */}
           <button
-            className={`sidebar-nav-btn ${page === "Needs You" ? "selected" : ""}`}
+            className={`sidebar-nav-btn ${page === "Needs You" || page === "Notifications" ? "selected" : ""}`}
             type="button"
-            aria-current={page === "Needs You" ? "page" : undefined}
+            aria-current={page === "Needs You" || page === "Notifications" ? "page" : undefined}
             onClick={() => {
               const navigated = requestPageNavigation("Needs You", navigationGuardFocusTarget());
               if (navigationOpen) closeNavigation(navigated);
@@ -2533,35 +2724,22 @@ function App() {
             <span className="sidebar-nav-text">Needs You</span>
           </button>
 
-          <details
-            className="sidebar-more"
+          <MoreNavigation
+            page={page}
             open={sidebarMoreOpen}
-            onToggle={event => setSidebarMoreOpen(event.currentTarget.open)}
-          >
-            <summary className="sidebar-more-summary">
-              More{SIDEBAR_MORE_PAGES.includes(page) ? ` · ${navigation.find(item => item.label === page)?.displayLabel ?? page}` : ""}
-            </summary>
-          {navigation.filter((item) => SIDEBAR_MORE_PAGES.includes(item.label)).map((item) => (
-            <button
-              key={item.label}
-              className={`sidebar-nav-btn ${page === item.label ? "selected" : ""}`}
-              type="button"
-              aria-current={page === item.label ? "page" : undefined}
-              onClick={() => {
-                const navigated = requestPageNavigation(item.label, navigationGuardFocusTarget());
-                if (navigated) {
-                  if (item.label === "Home" || item.label === "Work") setOpenedTask(null);
-                  setSidebarMoreOpen(true);
-                }
-                if (navigationOpen) closeNavigation(navigated);
-              }}
-            >
-              <span className="sidebar-nav-icon" aria-hidden="true">•</span>
-              <span className="sidebar-nav-text">{item.displayLabel ?? item.label}</span>
-            </button>
-          ))}
-          </details>
+            pinned={localPreferences.pinnedMoreGroups}
+            onOpenChange={setSidebarMoreOpen}
+            onNavigate={destination => {
+              const navigated = requestPageNavigation(destination, navigationGuardFocusTarget());
+              if (navigated && destination === "Work") setOpenedTask(null);
+              if (navigated) setSidebarMoreOpen(true);
+              if (navigationOpen) closeNavigation(navigated);
+            }}
+            onAgentSettings={openAgentSettings}
+            onTogglePin={toggleNavigationHubPin}
+          />
         </nav>
+        {navigationNotice && <p className="sidebar-navigation-notice" role="status">{navigationNotice}</p>}
 
         {/* 5. Settings: Local runtime, agent harnesses, diagnostics */}
         <div className="sidebar-bottom-bar">
@@ -2604,7 +2782,7 @@ function App() {
               ref={workbenchTriggerRef}
               className="workbench-toggle"
               type="button"
-              aria-label={workbenchShown ? "Hide Workbench" : "Show Workbench"}
+              aria-label={workbenchShown ? "Hide side panel" : "Show side panel"}
               aria-controls="desktop-workbench"
               aria-expanded={workbenchShown}
               onClick={() => {
@@ -2620,15 +2798,15 @@ function App() {
               }}
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" /><path d="M15 3v18" /></svg>
-              <span>Workbench</span>
+              <span>Side panel</span>
             </button>
           </div>
         </header>
         )}
 
         <div
-          className={`workspace-shell ${workbenchShown ? "has-workbench" : ""}`}
-          style={{ "--workbench-width": `${workbenchWidth}px` } as React.CSSProperties}
+          className={`workspace-shell ${page === "Conversations" ? "is-conversation-page" : ""} ${workbenchShown ? "has-workbench" : ""}`}
+          style={{ "--workbench-width": `${effectiveWorkbenchWidth}px` } as React.CSSProperties}
         >
           <div className="workspace-route-content" inert={routeContentInert} aria-hidden={routeContentInert || undefined}>
         {page === "Home" ? (
@@ -2673,20 +2851,14 @@ function App() {
             onOpenAgentSettings={() => requestPageNavigation("Settings")}
             selectedConversationId={selectedConversationId}
             newChatRequestId={newChatRequestId}
-            onSelectConversation={setSelectedConversationId}
+            onSelectConversation={selectConversation}
             onTaskCreated={(taskId) => {
               setOpenedTask({ workspaceId: selectedWorkspaceId, taskId });
               requestPageNavigation("Work");
             }}
-            onConversationsLoaded={(loaded) => {
-              setConversationsByWorkspace(current => ({ ...current, [selectedWorkspaceId]: loaded }));
-            }}
-            onConversationListStatusChange={updateConversationListStatus}
-            onRegisterRefreshConversationList={registerRefreshConversationList}
-            onRegisterLoadMoreConversations={registerLoadMoreConversationChats}
-            onConversationListPaginationChange={updateConversationListPagination}
             onOpenNavigation={() => { setWorkbenchOpen(false); setNavigationOpen(true); }}
             navigationTriggerRef={navigationTriggerRef}
+            workbenchTriggerRef={workbenchTriggerRef}
             navigationOpen={navigationOpen}
             workbenchOpen={workbenchShown}
             onToggleWorkbench={() => {
@@ -2701,15 +2873,27 @@ function App() {
               }
             }}
           />
+        ) : page === "Recents" ? (
+          <RecentsPage
+            workspaceId={selectedWorkspaceId}
+            runtimeReady={runtime?.operatorReady === true}
+            sources={recents.sources}
+            openingKey={openingRecentKey}
+            openMessage={recentOpenMessage}
+            onOpen={item => void openRecentItem(item)}
+            onRetry={recents.retry}
+            onLoadMore={recents.loadMore}
+            onEnsureSaved={recents.ensureSavedArtifacts}
+          />
         ) : page === "Work" ? (
-          <WorkPage key={selectedWorkspaceId} selectedWorkspaceId={selectedWorkspaceId} workspaceName={workspaces.find((workspace) => workspace.workspaceId === selectedWorkspaceId)?.name ?? "Workspace"} resourceNameCache={resourceNameCache} artifactApi={artifactApi} coworkerApi={coworkerApi} operatorReady={runtime?.operatorReady === true} initialTaskId={openedTask?.workspaceId === selectedWorkspaceId ? openedTask.taskId : null} onOpenSourceConversation={(conversationId) => { setSelectedConversationId(conversationId); requestPageNavigation("Conversations"); }} />
+          <WorkPage key={selectedWorkspaceId} selectedWorkspaceId={selectedWorkspaceId} workspaceName={workspaces.find((workspace) => workspace.workspaceId === selectedWorkspaceId)?.name ?? "Workspace"} resourceNameCache={resourceNameCache} artifactApi={artifactApi} coworkerApi={coworkerApi} operatorReady={runtime?.operatorReady === true} initialTaskId={openedTask?.workspaceId === selectedWorkspaceId ? openedTask.taskId : null} onOpenSourceConversation={(conversationId) => { selectConversation(conversationId); requestPageNavigation("Conversations"); }} onOpenNeedsYou={(taskId) => { setNeedsYouTaskFilter(taskId); setNeedsYouTab("DECISIONS"); requestPageNavigation("Needs You"); }} />
         ) : page === "Library" ? (
-          <LibraryPage selectedWorkspaceId={selectedWorkspaceId} onSelectWorkspace={selectWorkspace} selectedWorkspaceIdRef={selectedWorkspaceIdRef} artifactApi={artifactApi} onOpenArtifactSource={openArtifactSource} rootStatusRequestKeys={rootStatusRequestKeys} resourceIndexRequestKeys={resourceIndexRequestKeys} workspaceVersion={workspaces.find((workspace) => workspace.workspaceId === selectedWorkspaceId)?.version ?? null} operatorReady={runtime?.operatorReady === true} resources={resources} onRevisionCommitted={(updated) => {
+          <LibraryPage selectedWorkspaceId={selectedWorkspaceId} onSelectWorkspace={selectWorkspace} selectedWorkspaceIdRef={selectedWorkspaceIdRef} artifactApi={artifactApi} initialArtifactId={openedArtifact?.workspaceId === selectedWorkspaceId ? openedArtifact.artifactId : null} initialArtifactStatus={openedArtifact?.workspaceId === selectedWorkspaceId ? openedArtifact.libraryStatus : null} onDismissInitialArtifact={() => setOpenedArtifact(null)} onOpenArtifactSource={openArtifactSource} rootStatusRequestKeys={rootStatusRequestKeys} resourceIndexRequestKeys={resourceIndexRequestKeys} workspaceVersion={workspaces.find((workspace) => workspace.workspaceId === selectedWorkspaceId)?.version ?? null} operatorReady={runtime?.operatorReady === true} resources={resources} onRevisionCommitted={(updated) => {
             setResources((current) => current.map((item) => item.resourceId === updated.resourceId ? updated : item));
             onLibraryDraftCommitted();
           }} onDraftSaveFailure={onLibraryDraftSaveFailed} onRefreshResources={() => setResourceCatalogRefreshNonce((current) => current + 1)} selectedTaskInputs={taskInputSelections[selectedWorkspaceId] ?? []} onToggleTaskInput={toggleTaskInput} onClearTaskInputs={clearTaskInputs} onUseSelectedInTask={() => requestPageNavigation("Home")} nextCursor={resourceNextCursor} pageBusy={resourcePageBusy} onLoadMore={loadMoreResources} busy={resourceBusy} pausePending={resourcePausePending} onPauseImport={pauseResourceImport} message={resourceMessage} listFailed={resourceListFailed} uploadResumeForget={resourceUploadResumeForget} onForgetUploadResume={forgetResourceUploadResume} onFiles={importFiles} onPreview={previewText} onClosePreview={() => { previewGeneration.current += 1; setPreviewResourceId(null); setPreviewResourceRevisionId(null); setPreviewResourceName(null); setResourcePreview(null); setResourcePreviewHighlights(null); setPreviewError(null); }} previewResourceId={previewResourceId} previewResourceName={previewResourceName} preview={resourcePreview} previewHighlights={resourcePreviewHighlights} previewError={previewError} />
-        ) : page === "Needs You" ? (
-          <TaskAttentionPage key={selectedWorkspaceId} workspaceId={selectedWorkspaceId} operatorReady={runtime?.operatorReady === true} onOpenTask={(taskId) => { setOpenedTask({ workspaceId: selectedWorkspaceId, taskId }); requestPageNavigation("Work"); }} />
+        ) : page === "Needs You" || page === "Notifications" ? (
+          needsYouSurface
         ) : page === "Coworkers" && runtime?.operatorReady !== true && selectedWorkspaceId ? (
           <OperatorUnavailablePanel eyebrow="WORKSPACE" title="Coworkers" icon="◉" message="Start the local Runtime before loading or changing Coworker settings. No Coworker state is cached in this view." onOpenSettings={() => requestPageNavigation("Settings")} />
         ) : page === "Coworkers" ? (
@@ -2743,16 +2927,10 @@ function App() {
         ) : page === "Dashboard" ? (
           <WorkspaceDashboard key={selectedWorkspaceId} workspaceId={selectedWorkspaceId} storage={window.localStorage} sources={dashboardSources} />
         ) : page === "Goals" ? (
-          <GoalsPage key={selectedWorkspaceId} api={goalApi} workspaceId={selectedWorkspaceId} onOpenTask={(taskId) => {
+          <GoalsPage key={selectedWorkspaceId} api={goalApi} workspaceId={selectedWorkspaceId} initialGoalId={openedGoalId} onOpenTask={(taskId) => {
             setOpenedTask({ workspaceId: selectedWorkspaceId, taskId });
             requestPageNavigation("Work");
           }} />
-        ) : page === "Notifications" && !selectedWorkspaceId ? (
-          <div className="page-content subpage-content"><div className="eyebrow">WORKSPACE SIGNALS</div><h1>Notifications</h1><section className="subpage-panel empty-panel"><div className="empty-icon" aria-hidden="true">◔</div><h2>Select a Workspace</h2><p>Choose a Workspace to read its notification delivery history and policies.</p><button className="text-button" type="button" onClick={() => requestPageNavigation("Settings")}>Open Workspace settings <span aria-hidden="true">→</span></button></section></div>
-        ) : page === "Notifications" && runtime?.operatorReady !== true ? (
-          <OperatorUnavailablePanel eyebrow="WORKSPACE SIGNALS" title="Notifications" icon="◔" message="Start the local Runtime to read notification deliveries and policies. This view never sends a notification." onOpenSettings={() => requestPageNavigation("Settings")} />
-        ) : page === "Notifications" && notificationApi ? (
-          <NotificationsPage key={selectedWorkspaceId} api={notificationApi} workspaceId={selectedWorkspaceId} />
         ) : page === "Ideas" && !selectedWorkspaceId ? (
           <div className="page-content subpage-content"><div className="eyebrow">IDEAS</div><h1>Ideas</h1><section className="subpage-panel empty-panel"><div className="empty-icon" aria-hidden="true">✦</div><h2>Select a Workspace</h2><p>Create or select a Workspace in Settings to view saved Suggestions.</p><button className="text-button" type="button" onClick={() => requestPageNavigation("Settings")}>Open Workspace settings <span aria-hidden="true">→</span></button></section></div>
         ) : page === "Ideas" && runtime?.operatorReady !== true && selectedWorkspaceId ? (
@@ -2780,7 +2958,7 @@ function App() {
         ) : page === "Discover" && runtime?.operatorReady !== true ? (
           <OperatorUnavailablePanel eyebrow="CAPABILITIES" title="Discover" icon="⌕" message="Start the local Runtime to read workspace-scoped capabilities. Discover never installs or authorizes a catalog entry." onOpenSettings={() => requestPageNavigation("Settings")} />
         ) : page === "Discover" && discoverApi ? (
-          <DiscoverPage key={selectedWorkspaceId} api={discoverApi} />
+          <DiscoverPage key={selectedWorkspaceId} api={discoverApi} connectionsApi={connectionsApi} onOpenNeedsYou={() => { requestPageNavigation("Needs You"); }} />
         ) : page === "Automations" && runtime?.operatorReady !== true && selectedWorkspaceId ? (
           <OperatorUnavailablePanel eyebrow="WORKSPACE RESPONSIBILITIES" title="Automations" icon="◷" message="Start the local Runtime before loading Automation definitions. No Automation state is cached in this view." onOpenSettings={() => requestPageNavigation("Settings")} />
         ) : page === "Automations" ? (
@@ -2797,7 +2975,7 @@ function App() {
             requestPageNavigation("Work");
           }} />
         ) : page === "Settings" ? (
-          <SettingsView stopPreview={stopPreview} onPreviewStop={previewRuntimeStop} localPreferences={localPreferences} onChangeLocalPreferences={changeLocalPreferences} runtime={runtime} runtimeLifecycle={runtimeLifecycle?.identity === `${runtime?.runtimeId}:${runtime?.localIncarnationId}` ? runtimeLifecycle.view : null} runtimeLifecycleLoading={runtimeLifecycleLoading} runtimeLifecycleError={runtimeLifecycleError} runtimeError={runtimeError} runtimeBusy={runtimeBusy} startRuntime={startRuntime} refreshRuntime={refreshRuntime} agents={agentInstallations} agentError={agentInstallationError} refreshAgents={refreshAgentInstallations} agentProfiles={agentProfiles} agentProfileError={agentProfileError} runtimeInventoryStreamStatus={runtimeInventoryStreamStatus} agentBindings={agentBindings} agentBindingError={agentBindingError} agentActionMessage={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).message} agentActionError={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).error} agentActionBusy={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).busy} onProbeCodex={probeCodexProfile} onProbeOpenCode={probeOpenCodeProfile} onRefreshAgentProfiles={() => refreshAgentProfiles(selectedWorkspaceId)} onRefreshAgentBindings={async () => { await refreshAgentBindings(selectedWorkspaceId); }} onCreateAgentBinding={createAgentBinding} onEnableAgentBinding={enableAgentBinding} onDisableAgentBinding={disableAgentBinding} runtimeBindings={runtimeBindings} runtimeBindingError={runtimeBindingError} runtimeBindingsLoading={runtimeBindingsLoading} runtimeEnrollmentBusy={runtimeEnrollmentBusy} runtimeEnrollmentMessage={runtimeEnrollmentMessage} runtimeEnrollmentError={runtimeEnrollmentError} onEnrollLocalRuntime={enrollLocalRuntime} onRefreshRuntimeBindings={() => refreshRuntimeBindings(selectedWorkspaceId)} workspaces={workspaces} workspaceListState={workspaceListState} workspaceError={workspaceError} refreshWorkspaces={refreshWorkspaces} workspaceName={workspaceName} setWorkspaceName={setWorkspaceName} createWorkspace={createWorkspace} workspaceCreateBusy={workspaceCreateBusy} workspaceCreatePending={pendingWorkspaceRequest !== null} selectedWorkspaceId={selectedWorkspaceId} onSelectWorkspace={selectWorkspace} onUpdatePolicy={updateWorkspacePolicy} policyBusy={workspacePolicyBusy} policyRetryPending={workspacePolicyRequests.some(request => request.workspaceId === selectedWorkspaceId && request.expectedVersion === workspaces.find(item => item.workspaceId === selectedWorkspaceId)?.version && request.replicationPolicy === "LOCAL_ONLY")} onArchiveWorkspace={archiveWorkspace} archiveBusy={workspaceArchiveBusy} onRenameWorkspace={renameWorkspace} renameBusy={workspaceRenameBusy} renameError={workspaceRenameError} onClearRenameError={() => setWorkspaceRenameError(null)} onOpenNotifications={() => requestPageNavigation("Notifications")} onSetDefaultAgentBinding={setWorkspaceDefaultAgent} defaultAgentBusy={workspaceDefaultAgentBusy} instructions={instructionText} onInstructionsChange={changeWorkspaceInstructions} instructionHistory={workspaceInstructions} instructionMessage={instructionMessage} instructionBusy={instructionBusy} onSaveInstructions={saveWorkspaceInstructions} latestInstructionsAfterConflict={latestInstructionsAfterConflict} onUseLatestInstructions={useLatestWorkspaceInstructions} />
+          <SettingsView stopPreview={stopPreview} onPreviewStop={previewRuntimeStop} localPreferences={localPreferences} onChangeLocalPreferences={changeLocalPreferences} categoryRequest={settingsCategoryRequest} onCategoryRequestConsumed={consumeSettingsCategoryRequest} runtime={runtime} runtimeLifecycle={runtimeLifecycle?.identity === `${runtime?.runtimeId}:${runtime?.localIncarnationId}` ? runtimeLifecycle.view : null} runtimeLifecycleLoading={runtimeLifecycleLoading} runtimeLifecycleError={runtimeLifecycleError} runtimeError={runtimeError} runtimeBusy={runtimeBusy} startRuntime={startRuntime} refreshRuntime={refreshRuntime} agents={agentInstallations} agentError={agentInstallationError} refreshAgents={refreshAgentInstallations} agentProfiles={agentProfiles} agentProfileError={agentProfileError} runtimeInventoryStreamStatus={runtimeInventoryStreamStatus} agentBindings={agentBindings} agentBindingError={agentBindingError} agentActionMessage={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).message} agentActionError={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).error} agentActionBusy={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).busy} onProbeCodex={probeCodexProfile} onProbeOpenCode={probeOpenCodeProfile} onRefreshAgentProfiles={() => refreshAgentProfiles(selectedWorkspaceId)} onRefreshAgentBindings={async () => { await refreshAgentBindings(selectedWorkspaceId); }} onCreateAgentBinding={createAgentBinding} onEnableAgentBinding={enableAgentBinding} onDisableAgentBinding={disableAgentBinding} runtimeBindings={runtimeBindings} runtimeBindingError={runtimeBindingError} runtimeBindingsLoading={runtimeBindingsLoading} runtimeEnrollmentBusy={runtimeEnrollmentBusy} runtimeEnrollmentMessage={runtimeEnrollmentMessage} runtimeEnrollmentError={runtimeEnrollmentError} onEnrollLocalRuntime={enrollLocalRuntime} onRefreshRuntimeBindings={() => refreshRuntimeBindings(selectedWorkspaceId)} workspaces={workspaces} workspaceListState={workspaceListState} workspaceError={workspaceError} refreshWorkspaces={refreshWorkspaces} workspaceName={workspaceName} setWorkspaceName={setWorkspaceName} createWorkspace={createWorkspace} workspaceCreateBusy={workspaceCreateBusy} workspaceCreatePending={pendingWorkspaceRequest !== null} selectedWorkspaceId={selectedWorkspaceId} onSelectWorkspace={selectWorkspace} onUpdatePolicy={updateWorkspacePolicy} policyBusy={workspacePolicyBusy} policyRetryPending={workspacePolicyRequests.some(request => request.workspaceId === selectedWorkspaceId && request.expectedVersion === workspaces.find(item => item.workspaceId === selectedWorkspaceId)?.version && request.replicationPolicy === "LOCAL_ONLY")} onArchiveWorkspace={archiveWorkspace} archiveBusy={workspaceArchiveBusy} onRenameWorkspace={renameWorkspace} renameBusy={workspaceRenameBusy} renameError={workspaceRenameError} onClearRenameError={() => setWorkspaceRenameError(null)} onOpenNotifications={() => requestPageNavigation("Notifications")} onSetDefaultAgentBinding={setWorkspaceDefaultAgent} defaultAgentBusy={workspaceDefaultAgentBusy} instructions={instructionText} onInstructionsChange={changeWorkspaceInstructions} instructionHistory={workspaceInstructions} instructionMessage={instructionMessage} instructionBusy={instructionBusy} onSaveInstructions={saveWorkspaceInstructions} latestInstructionsAfterConflict={latestInstructionsAfterConflict} onUseLatestInstructions={useLatestWorkspaceInstructions} />
         ) : (
           <PlaceholderPage page={page} onSettings={() => requestPageNavigation("Settings")} />
         )}
@@ -2810,26 +2988,43 @@ function App() {
                 setIsDraggingWorkbench(true);
               }}
               onDoubleClick={() => {
-                setWorkbenchWidth(480);
-                try { window.localStorage.setItem("litecowork.workbenchWidth", "480"); } catch {}
+                const defaultWidth = getWorkbenchDefaultWidth(workbenchContainerWidth);
+                latestWorkbenchWidthRef.current = defaultWidth;
+                setWorkbenchWidth(defaultWidth);
+                setHasPreferredWorkbenchWidth(true);
+                try { window.localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(defaultWidth)); } catch {}
               }}
-              title="Drag to resize Workbench panel (Double-click to reset)"
+              onKeyDown={event => {
+                const nextWidth = getWorkbenchResizeTarget(event.key, effectiveWorkbenchWidth, workbenchContainerWidth, event.shiftKey);
+                if (nextWidth === null) return;
+                event.preventDefault();
+                latestWorkbenchWidthRef.current = nextWidth;
+                setWorkbenchWidth(nextWidth);
+                setHasPreferredWorkbenchWidth(true);
+                try { window.localStorage.setItem(WORKBENCH_WIDTH_STORAGE_KEY, String(nextWidth)); } catch {}
+              }}
+              title="Drag to resize side panel (Double-click to reset)"
               role="separator"
               aria-orientation="vertical"
+              aria-label="Resize Conversation and side workspace"
+              aria-valuemin={workbenchWidthBounds.min}
+              aria-valuemax={workbenchWidthBounds.max}
+              aria-valuenow={effectiveWorkbenchWidth}
+              aria-valuetext={`${effectiveWorkbenchWidth} CSS pixels`}
+              tabIndex={0}
             />
           )}
           {workbenchNarrow && workbenchOpen && (
-            <button className="workbench-backdrop" type="button" tabIndex={-1} aria-label="Close Workbench" onClick={() => closeWorkbench()} />
+            <button className="workbench-backdrop" type="button" tabIndex={-1} aria-label="Close side panel" onClick={() => closeWorkbench()} />
           )}
-          {workbenchShown && (
+          {(workbenchShown || !workbenchNarrow) && (
             <WorkbenchPanel
               key={selectedWorkspaceId}
               panelRef={workbenchPanelRef}
+              onActiveTabChange={setWorkbenchHasActiveTab}
               modal={workbenchNarrow}
-              workspaceId={selectedWorkspaceId}
-              workspaceName={workspaces.find(workspace => workspace.workspaceId === selectedWorkspaceId)?.name ?? ""}
-              runtimeState={runtime?.state ?? null}
-              operatorReady={runtime?.operatorReady === true}
+              hidden={!workbenchShown}
+              workspaceId={selectedWorkspaceId ?? ""}
               resources={resources}
               resourceNextCursor={resourceNextCursor}
               resourcePageBusy={resourcePageBusy}
@@ -2837,7 +3032,6 @@ function App() {
               resourceListFailed={resourceListFailed}
               previewResourceId={previewResourceId}
               previewResourceRevisionId={previewResourceRevisionId}
-              previewResourceName={previewResourceName}
               preview={resourcePreview}
               previewError={previewError}
               isFullView={workbenchFullView}
@@ -3186,7 +3380,7 @@ function HomePage({ draft, onDraftChange, runtime, runtimeError, runtimeBusy, st
   );
 }
 
-function WorkPage({ selectedWorkspaceId, workspaceName, resourceNameCache, artifactApi, coworkerApi, operatorReady, initialTaskId, onOpenSourceConversation }: { selectedWorkspaceId: string; workspaceName: string; resourceNameCache: Record<string, string>; artifactApi: ReturnType<typeof desktopArtifactApi>; coworkerApi: ReturnType<typeof desktopCoworkerApi>; operatorReady: boolean; initialTaskId: string | null; onOpenSourceConversation: (conversationId: string) => void }) {
+function WorkPage({ selectedWorkspaceId, workspaceName, resourceNameCache, artifactApi, coworkerApi, operatorReady, initialTaskId, onOpenSourceConversation, onOpenNeedsYou }: { selectedWorkspaceId: string; workspaceName: string; resourceNameCache: Record<string, string>; artifactApi: ReturnType<typeof desktopArtifactApi>; coworkerApi: ReturnType<typeof desktopCoworkerApi>; operatorReady: boolean; initialTaskId: string | null; onOpenSourceConversation: (conversationId: string) => void; onOpenNeedsYou: (taskId: string) => void }) {
   const [status, setStatus] = useState<TaskStatus | "">("");
   const [openTaskId, setOpenTaskId] = useState<string | null>(initialTaskId);
   const [refreshToken, setRefreshToken] = useState(0);
@@ -3206,7 +3400,7 @@ function WorkPage({ selectedWorkspaceId, workspaceName, resourceNameCache, artif
         </div>}
       </div>
       {openTaskId ? (
-          <TaskDetailPanel key={`${selectedWorkspaceId}:${openTaskId}`} workspaceId={selectedWorkspaceId} taskId={openTaskId} resourceNameCache={resourceNameCache} artifactApi={artifactApi} coworkerApi={coworkerApi} operatorReady={operatorReady} onBack={() => setOpenTaskId(null)} onOpenSourceConversation={onOpenSourceConversation} />
+          <TaskDetailPanel key={`${selectedWorkspaceId}:${openTaskId}`} workspaceId={selectedWorkspaceId} taskId={openTaskId} resourceNameCache={resourceNameCache} artifactApi={artifactApi} coworkerApi={coworkerApi} operatorReady={operatorReady} onBack={() => setOpenTaskId(null)} onOpenSourceConversation={onOpenSourceConversation} onOpenNeedsYou={onOpenNeedsYou} />
       ) : (
         <TaskListPanel workspaceId={selectedWorkspaceId} operatorReady={operatorReady} status={status || null} limit={50} refreshToken={refreshToken} onOpenTask={setOpenTaskId} />
       )}
@@ -3322,7 +3516,7 @@ function TaskListPanel({ workspaceId, operatorReady, status, limit, compact = fa
   );
 }
 
-function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, coworkerApi, operatorReady, onBack, onOpenSourceConversation }: { workspaceId: string; taskId: string; resourceNameCache: Record<string, string>; artifactApi: ReturnType<typeof desktopArtifactApi>; coworkerApi: ReturnType<typeof desktopCoworkerApi>; operatorReady: boolean; onBack: () => void; onOpenSourceConversation: (conversationId: string) => void }) {
+function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, coworkerApi, operatorReady, onBack, onOpenSourceConversation, onOpenNeedsYou }: { workspaceId: string; taskId: string; resourceNameCache: Record<string, string>; artifactApi: ReturnType<typeof desktopArtifactApi>; coworkerApi: ReturnType<typeof desktopCoworkerApi>; operatorReady: boolean; onBack: () => void; onOpenSourceConversation: (conversationId: string) => void; onOpenNeedsYou: (taskId: string) => void }) {
   const [task, setTask] = useState<TaskDetailView | null>(null);
   const [originCoworkerName, setOriginCoworkerName] = useState<string | null>(null);
   const [originCoworkerLoading, setOriginCoworkerLoading] = useState(false);
@@ -3347,6 +3541,11 @@ function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, 
   const visibleTask = task?.taskId === taskId && task.workspaceId === workspaceId ? task : null;
   const originCoworkerId = visibleTask?.originCoworkerId ?? null;
   const originCoworkerRevision = visibleTask?.originCoworkerRevision ?? null;
+  const taskExecutionApi = useMemo(
+    () => (workspaceId && taskId ? desktopTaskExecutionApi(workspaceId, taskId) : null),
+    [workspaceId, taskId],
+  );
+  const windowsProviderUnavailable = planningReadiness?.blockers.includes("WINDOWS_ENVIRONMENT_PROVIDER_UNAVAILABLE") === true;
   useEffect(() => {
     const currentGeneration = ++generation.current;
     readinessGeneration.current += 1;
@@ -3602,9 +3801,25 @@ function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, 
                 <span className={`task-step-mark step-${step.status.toLowerCase()}`} aria-hidden="true" />
                 <div><strong>{step.title}</strong><small>{stepStatusLabel(step.status)}</small><p>{step.objective}</p></div>
               </li>)}</ol>
-              <p className="task-detail-note">These are persisted plan Steps. Attempt details, Evidence, and verification are not shown in this Task view yet.</p>
+              <p className="task-detail-note">These are persisted plan Steps. Attempt and Effect controls appear in Execution below.</p>
             </section>}
           </details>
+          {taskExecutionApi && (
+            <TaskExecutionPanel
+              key={`${workspaceId}:${taskId}:execution`}
+              api={taskExecutionApi}
+              operatorReady={operatorReady}
+              taskStatus={visibleTask.status}
+              taskVersion={visibleTask.taskVersion}
+              taskSpecRevision={visibleTask.currentSpecRevision}
+              currentPlanRevision={visibleTask.currentPlanRevision}
+              plannedStepIds={visibleTask.plannedSteps.map(step => step.stepId)}
+              proposedPlanSteps={[]}
+              windowsProviderUnavailable={windowsProviderUnavailable}
+              onTaskMutated={() => void reloadTask()}
+              onOpenNeedsYou={() => onOpenNeedsYou(taskId)}
+            />
+          )}
           <TaskSpecRevisionHistory workspaceId={workspaceId} taskId={taskId} currentRevision={visibleTask.currentSpecRevision} operatorReady={operatorReady} taskBusy={busy} taskEditing={editingObjective || objectiveSaving || pendingEdit.current !== null} onRefreshTask={() => void reloadTask()} />
           <TaskArtifactOutputs key={`${workspaceId}:${taskId}`} api={artifactApi} workspaceId={workspaceId} taskId={taskId} operatorReady={operatorReady} />
           <TaskPresentationPanel key={`${workspaceId}:${taskId}`} workspaceId={workspaceId} taskId={taskId} taskVersion={visibleTask.taskVersion} operatorReady={operatorReady} />
@@ -3627,6 +3842,7 @@ function PlaceholderPage({ page, onSettings }: { page: Page; onSettings: () => v
   const content: Record<Page, { title: string; description: string }> = {
     Home: { title: "Home", description: "Your workspace overview." },
     Conversations: { title: "Conversations", description: "Saved local conversation history." },
+    Recents: { title: "Recents", description: "Chats, Tasks, Goals and Artifacts from this Workspace." },
     Projects: { title: "Projects", description: "Browse the existing Workspaces on this device." },
     Work: { title: "Work", description: "Durable Tasks and their real progress will appear here after Task execution and the Operator API are integrated." },
     Library: { title: "Library", description: "Saved files and committed Artifacts for this Workspace." },

@@ -13,7 +13,7 @@ struct ApprovalWire {
     requested_by_attempt: Option<String>,
     kind: String,
     action_summary: String,
-    target_ref: ResourceRefWire,
+    target_ref: ApprovalTargetRefWire,
     scope_digest: String,
     action_digest: String,
     risk: String,
@@ -31,10 +31,11 @@ struct ApprovalWire {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct ResourceRefWire {
-    workspace_id: String,
-    resource_id: String,
-    revision_id: Option<String>,
+struct ApprovalTargetRefWire {
+    capability_ref: Option<serde_json::Value>,
+    target_digest: Option<String>,
+    execution_method: Option<String>,
+    effect_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -44,12 +45,13 @@ struct PrincipalRefWire {
     kind: String,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct ResourceRefView {
-    workspace_id: String,
-    resource_id: String,
-    revision_id: Option<String>,
+struct ApprovalTargetRefView {
+    capability_ref: Option<serde_json::Value>,
+    target_digest: Option<String>,
+    execution_method: Option<String>,
+    effect_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -59,7 +61,7 @@ struct PrincipalRefView {
     kind: String,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ApprovalView {
     approval_id: String,
@@ -67,7 +69,7 @@ pub(crate) struct ApprovalView {
     requested_by_attempt: Option<String>,
     kind: String,
     action_summary: String,
-    target_ref: ResourceRefView,
+    target_ref: ApprovalTargetRefView,
     scope_digest: String,
     action_digest: String,
     risk: String,
@@ -102,6 +104,43 @@ fn valid_digest(value: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+fn valid_approval_target(target: &ApprovalTargetRefWire) -> bool {
+    const METHODS: &[&str] = &[
+        "STRUCTURED_API",
+        "STRUCTURED_BROWSER",
+        "ACCESSIBILITY_BROWSER",
+        "SCREEN_COMPUTER_USE",
+        "DETERMINISTIC_LOCAL",
+        "NATIVE_AGENT_TOOL",
+        "UNKNOWN",
+    ];
+    if target
+        .target_digest
+        .as_deref()
+        .is_some_and(|digest| !valid_digest(digest))
+    {
+        return false;
+    }
+    if target
+        .execution_method
+        .as_deref()
+        .is_some_and(|method| !METHODS.contains(&method))
+    {
+        return false;
+    }
+    if target
+        .effect_id
+        .as_deref()
+        .is_some_and(|effect_id| !valid_id(effect_id))
+    {
+        return false;
+    }
+    match &target.capability_ref {
+        None => true,
+        Some(value) => value.is_object(),
+    }
+}
+
 fn valid_timestamp(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)
 }
@@ -123,13 +162,7 @@ fn map_approval(
         || !valid_id(&value.kind)
         || value.action_summary.trim().is_empty()
         || value.action_summary.len() > 16_384
-        || value.target_ref.workspace_id != requested_workspace_id
-        || !valid_id(&value.target_ref.resource_id)
-        || value
-            .target_ref
-            .revision_id
-            .as_deref()
-            .is_some_and(|value| !valid_id(value))
+        || !valid_approval_target(&value.target_ref)
         || !valid_digest(&value.scope_digest)
         || !valid_digest(&value.action_digest)
         || !matches!(value.risk.as_str(), "SAFE" | "SENSITIVE" | "HIGH_IMPACT")
@@ -171,10 +204,11 @@ fn map_approval(
         requested_by_attempt: value.requested_by_attempt,
         kind: value.kind,
         action_summary: value.action_summary,
-        target_ref: ResourceRefView {
-            workspace_id: value.target_ref.workspace_id,
-            resource_id: value.target_ref.resource_id,
-            revision_id: value.target_ref.revision_id,
+        target_ref: ApprovalTargetRefView {
+            capability_ref: value.target_ref.capability_ref,
+            target_digest: value.target_ref.target_digest,
+            execution_method: value.target_ref.execution_method,
+            effect_id: value.target_ref.effect_id,
         },
         scope_digest: value.scope_digest,
         action_digest: value.action_digest,
@@ -334,7 +368,7 @@ mod tests {
             "requested_by_attempt":null,
             "kind":"EXTERNAL_MUTATION",
             "action_summary":"Publish the approved document",
-            "target_ref":{"workspace_id":"workspace-1","resource_id":"resource-1","revision_id":null},
+            "target_ref":{"capability_ref":{"capability_id":"mail.send","identity_kind":"PACKAGE_COMPONENT","source":"test:litespm","package_version":"1.0.0","digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"target_digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","execution_method":"STRUCTURED_API","effect_id":"effect-1"},
             "scope_digest":format!("sha256:{}", "a".repeat(64)),
             "action_digest":format!("sha256:{}", "b".repeat(64)),
             "risk":"SENSITIVE",
@@ -354,14 +388,14 @@ mod tests {
         let view = map_approval("workspace-1", "approval-1", wire()).expect("valid approval");
         let value = serde_json::to_value(view).expect("view serializes");
         assert_eq!(value["approvalId"], "approval-1");
-        assert_eq!(value["targetRef"]["workspaceId"], "workspace-1");
-        assert_eq!(value["targetRef"]["revisionId"], serde_json::Value::Null);
+        assert_eq!(value["targetRef"]["effectId"], "effect-1");
+        assert_eq!(value["targetRef"]["executionMethod"], "STRUCTURED_API");
         assert_eq!(value["status"], "PENDING");
     }
 
     #[test]
     fn bridge_rejects_foreign_identity_malformed_digest_and_unsupported_states() {
-        assert!(map_approval("workspace-other", "approval-1", wire()).is_err());
+        // ApprovalTargetRef no longer embeds workspace_id; Workspace binding is the request path.
         assert!(map_approval("workspace-1", "approval-other", wire()).is_err());
         let mut bad_digest = wire();
         bad_digest.action_digest = "sha256:bad".to_owned();

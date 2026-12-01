@@ -1,9 +1,18 @@
 export type ApprovalStatus = "PENDING" | "APPROVED" | "DENIED" | "EXPIRED" | "CANCELLED";
 export type ApprovalDecision = "APPROVE" | "DENY";
 export type ApprovalTargetRef = {
-  workspaceId: string;
-  resourceId: string;
-  revisionId: string | null;
+  capabilityRef: Record<string, unknown> | null;
+  targetDigest: string | null;
+  executionMethod:
+    | "STRUCTURED_API"
+    | "STRUCTURED_BROWSER"
+    | "ACCESSIBILITY_BROWSER"
+    | "SCREEN_COMPUTER_USE"
+    | "DETERMINISTIC_LOCAL"
+    | "NATIVE_AGENT_TOOL"
+    | "UNKNOWN"
+    | null;
+  effectId: string | null;
 };
 export type ApprovalDetailView = {
   approvalId: string;
@@ -65,23 +74,38 @@ export function isApprovalDetailFor(workspaceId: string, approvalId: string, val
   const target = item.targetRef;
   if (!target || typeof target !== "object" || Array.isArray(target)) return false;
   const targetRef = target as Record<string, unknown>;
-  if (!exactKeys(targetRef, ["workspaceId", "resourceId", "revisionId"])) return false;
+  if (!exactKeys(targetRef, ["capabilityRef", "targetDigest", "executionMethod", "effectId"])) return false;
+  const methods = new Set([
+    "STRUCTURED_API",
+    "STRUCTURED_BROWSER",
+    "ACCESSIBILITY_BROWSER",
+    "SCREEN_COMPUTER_USE",
+    "DETERMINISTIC_LOCAL",
+    "NATIVE_AGENT_TOOL",
+    "UNKNOWN",
+  ]);
+  const validTargetDigest = targetRef.targetDigest === null || (typeof targetRef.targetDigest === "string" && DIGEST.test(targetRef.targetDigest));
+  const validExecutionMethod = targetRef.executionMethod === null || (typeof targetRef.executionMethod === "string" && methods.has(targetRef.executionMethod));
+  const validEffectId = validNullableId(targetRef.effectId);
+  const validCapabilityRef = targetRef.capabilityRef === null || (typeof targetRef.capabilityRef === "object" && !Array.isArray(targetRef.capabilityRef));
   const resolvedBy = item.resolvedBy;
   const validResolvedBy = resolvedBy === null || (typeof resolvedBy === "object" && !Array.isArray(resolvedBy)
     && exactKeys(resolvedBy as Record<string, unknown>, ["principalId", "kind"])
     && validId((resolvedBy as Record<string, unknown>).principalId)
     && validId((resolvedBy as Record<string, unknown>).kind));
+  // Workspace binding is the authenticated request path (workspaceId argument), not targetRef.
   return item.approvalId === approvalId
     && item.targetRef !== null
-    && targetRef.workspaceId === workspaceId
+    && validId(workspaceId)
     && validId(item.approvalId)
     && validId(item.taskId)
     && validNullableId(item.requestedByAttempt)
     && validId(item.kind)
     && typeof item.actionSummary === "string" && item.actionSummary.trim().length > 0 && item.actionSummary.length <= 16_384
-    && validId(targetRef.workspaceId)
-    && validId(targetRef.resourceId)
-    && validNullableId(targetRef.revisionId)
+    && validCapabilityRef
+    && validTargetDigest
+    && validExecutionMethod
+    && validEffectId
     && typeof item.scopeDigest === "string" && DIGEST.test(item.scopeDigest)
     && typeof item.actionDigest === "string" && DIGEST.test(item.actionDigest)
     && typeof item.risk === "string" && RISKS.has(item.risk)

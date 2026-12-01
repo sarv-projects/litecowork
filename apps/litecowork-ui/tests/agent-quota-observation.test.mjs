@@ -11,7 +11,7 @@ const vite = await createServer({
   root: fileURLToPath(new URL("..", import.meta.url)),
   // Static SSR assertions need TSX conversion, not React Refresh/Babel work.
   plugins: [],
-  server: { middlewareMode: true, hmr: false },
+  server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] },
   appType: "custom",
 });

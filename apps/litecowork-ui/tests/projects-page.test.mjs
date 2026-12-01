@@ -25,7 +25,7 @@ const vite = await createServer({
     },
     react(),
   ],
-  server: { middlewareMode: true, hmr: false },
+  server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] },
   appType: "custom",
 });

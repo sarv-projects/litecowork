@@ -10,7 +10,7 @@ import {
 import { isNotificationRequestCurrent } from "./notification-request-scope";
 import "./notifications-page.css";
 
-type Props = { api: NotificationApi; workspaceId: string };
+type Props = { api: NotificationApi; workspaceId: string; heading?: string };
 
 type EventClass =
   | "AUTOMATION_OCCURRENCE_SETTLED"
@@ -132,7 +132,7 @@ function freshRequestId(): string {
   return randomUUID.call(globalThis.crypto);
 }
 
-export function NotificationsPage({ api, workspaceId }: Props) {
+export function NotificationsPage({ api, workspaceId, heading = "Notifications" }: Props) {
   const activeWorkspace = useRef(workspaceId);
   const [reloadToken, setReloadToken] = useState(0);
   const [statusFilter, setStatusFilter] = useState<NotificationStatus | "ALL">("ALL");
@@ -263,7 +263,7 @@ export function NotificationsPage({ api, workspaceId }: Props) {
       <div className="notifications-heading">
         <div>
           <div className="eyebrow">WORKSPACE SIGNALS</div>
-          <h1>Notifications</h1>
+          <h1>{heading}</h1>
           <p>Delivery history and the local policies that decide whether a settled Automation outcome is announced. Notifications never start work, and this view never sends one.</p>
         </div>
         <button

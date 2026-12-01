@@ -157,7 +157,7 @@ test("Settings exposes current Runtime diagnostics and a retry after refresh fai
       configFile: false,
       root: packageRoot,
       cacheDir: viteCache,
-      server: { middlewareMode: true, hmr: false, ws: false },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: "custom",
       optimizeDeps: { noDiscovery: true, include: ["react", "react-dom/client"] },
       plugins: [react(), {

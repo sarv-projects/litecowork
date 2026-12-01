@@ -100,8 +100,22 @@ export function deriveConversationAgentSurface(
   if (!descriptor || !freshDescriptor(state, nowMs)) {
     return { status: "NEEDS_REFRESH", controls: null, blockers: ["Refresh this agent’s current controls before sending."] };
   }
-  if (descriptor.auth.state !== "AUTHENTICATED") {
+  // LiteCowork-owned sign-in is required only when the descriptor declares auth
+  // methods or credential slots. BYOA modules such as OpenCode report UNKNOWN
+  // with empty methods; that is not a LiteCowork sign-in blocker.
+  const declaresLiteCoworkAuth = descriptor.auth.methods.length > 0
+    || descriptor.auth.credential_slots.length > 0;
+  if (declaresLiteCoworkAuth && descriptor.auth.state !== "AUTHENTICATED") {
     return { status: "NEEDS_AUTH", controls: null, blockers: ["Complete this agent’s sign-in before sending."] };
+  }
+  if (!declaresLiteCoworkAuth && (
+    descriptor.auth.state === "NEEDS_AUTH"
+    || descriptor.auth.state === "AUTHENTICATING"
+    || descriptor.auth.state === "EXPIRED"
+    || descriptor.auth.state === "DEGRADED"
+    || descriptor.auth.state === "ERROR"
+  )) {
+    return { status: "NEEDS_AUTH", controls: null, blockers: ["This agent’s authentication is not ready for sending."] };
   }
 
   const blockers: string[] = [];

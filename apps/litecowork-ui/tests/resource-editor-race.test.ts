@@ -242,7 +242,7 @@ test("a retained Resource A draft is saved only to A before the editor switches 
       configFile: false,
       root: packageRoot,
       cacheDir: tempViteCache,
-      server: { middlewareMode: true, hmr: false, ws: false },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: "custom",
       optimizeDeps: { noDiscovery: true, include: ["react", "react-dom/client"] },
       plugins: [react(), { name: "resource-race-test-document", configureServer(server) {

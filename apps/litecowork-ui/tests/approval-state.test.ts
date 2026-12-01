@@ -17,7 +17,18 @@ function detail(overrides: Partial<ApprovalDetailView> = {}): ApprovalDetailView
     requestedByAttempt: null,
     kind: "EXTERNAL_MUTATION",
     actionSummary: "Publish the reviewed document",
-    targetRef: { workspaceId: "workspace-1", resourceId: "resource-1", revisionId: null },
+    targetRef: {
+      capabilityRef: {
+        capability_id: "mail.send",
+        identity_kind: "PACKAGE_COMPONENT",
+        source: "test:litespm",
+        package_version: "1.0.0",
+        digest: digestA,
+      },
+      targetDigest: digestA,
+      executionMethod: "STRUCTURED_API",
+      effectId: "effect-1",
+    },
     scopeDigest: digestA,
     actionDigest: digestB,
     risk: "SENSITIVE",
@@ -39,13 +50,14 @@ class MemoryStorage {
   removeItem(key: string): void { this.values.delete(key); }
 }
 
-test("Approval detail validation binds exact Workspace, ID, target, status, and bounded digests", () => {
+test("Approval detail validation binds exact ID, ApprovalTargetRef, status, and bounded digests", () => {
   assert.equal(isApprovalDetailFor("workspace-1", "approval-1", detail()), true);
-  assert.equal(isApprovalDetailFor("workspace-other", "approval-1", detail()), false);
+  // Workspace binding is the authenticated fetch path; ApprovalTargetRef no longer embeds workspaceId.
+  assert.equal(isApprovalDetailFor("workspace-other", "approval-1", detail()), true);
   assert.equal(isApprovalDetailFor("workspace-1", "approval-other", detail()), false);
   assert.equal(isApprovalDetailFor("workspace-1", "approval-1", { ...detail(), actionDigest: "sha256:bad" }), false);
   assert.equal(isApprovalDetailFor("workspace-1", "approval-1", { ...detail(), status: "WAITING" }), false);
-  assert.equal(isApprovalDetailFor("workspace-1", "approval-1", { ...detail(), targetRef: { ...detail().targetRef, revisionId: "" } }), false);
+  assert.equal(isApprovalDetailFor("workspace-1", "approval-1", { ...detail(), targetRef: { ...detail().targetRef, effectId: "" } }), false);
   assert.equal(isApprovalDetailFor("workspace-1", "approval-1", { ...detail(), extra: "untrusted" }), false);
 });
 

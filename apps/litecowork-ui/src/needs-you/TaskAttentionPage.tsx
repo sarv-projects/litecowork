@@ -199,10 +199,14 @@ function NeedsYouLoadMoreButton({ loading, disabled, onLoadMore }: {
 export function TaskAttentionPage({
   workspaceId,
   operatorReady,
+  taskIdFilter = null,
+  onClearTaskFilter,
   onOpenTask,
 }: {
   workspaceId: string;
   operatorReady: boolean;
+  taskIdFilter?: string | null;
+  onClearTaskFilter?: () => void;
   onOpenTask: (taskId: string) => void;
 }) {
   const [selectedUserRequest, setSelectedUserRequest] = useState<{ workspaceId: string; requestId: string } | null>(null);
@@ -400,6 +404,8 @@ export function TaskAttentionPage({
       status,
       cursor: null,
       limit: PAGE_SIZE,
+      kind: null,
+      taskId: taskIdFilter,
     }).then(page => {
       if (!active || generation.current !== current) return;
       if (!isValidNeedsYouPage(status, page, null)) throw new Error("Needs You response did not match the requested status or page contract.");
@@ -409,6 +415,15 @@ export function TaskAttentionPage({
       setLoadedStatus(status);
       setFailure(null);
       recordMotion(`${workspaceId}|${status}`, page.items);
+      if (taskIdFilter) {
+        // Task-scoped deep-link: open ApprovalDetail only with a returned approval id.
+        const firstApproval = page.items.find(item => item.kind === "APPROVAL" && item.approvalId);
+        setSelectedApproval(
+          firstApproval?.approvalId
+            ? { workspaceId, approvalId: firstApproval.approvalId }
+            : null,
+        );
+      }
     }).catch(() => {
       if (!active || generation.current !== current) return;
       setFailure("refresh");
@@ -416,7 +431,7 @@ export function TaskAttentionPage({
       if (active && generation.current === current) setBusy(false);
     });
     return () => { active = false; };
-  }, [workspaceId, status, operatorReady, refreshToken]);
+  }, [workspaceId, status, operatorReady, refreshToken, taskIdFilter]);
 
   const loadMore = async () => {
     if (!operatorReady || nextCursor === null || !workspaceId) return;
@@ -431,6 +446,8 @@ export function TaskAttentionPage({
         status,
         cursor: previousCursor,
         limit: PAGE_SIZE,
+        kind: null,
+        taskId: taskIdFilter,
       });
       if (generation.current !== current) return;
       if (!isValidNeedsYouPage(status, page, previousCursor)) throw new Error("Needs You cursor page did not advance or did not match its contract.");
@@ -463,6 +480,16 @@ export function TaskAttentionPage({
       <button type="button" className="quiet-button" onClick={() => setRefreshToken(value => value + 1)} disabled={!operatorReady || busy}>Refresh</button>
     </div>
     <p className="task-attention-scope-note">User request responses and dismissals are saved against the current request version. Task blockers open the current Task. Approval decisions are checked against the current Workspace, target, and version before they are saved.</p>
+    {taskIdFilter && (
+      <p className="task-attention-scope-note" role="status">
+        Showing Needs You items for Task <code>{taskIdFilter}</code>.{" "}
+        {onClearTaskFilter && (
+          <button type="button" className="text-button" onClick={onClearTaskFilter}>
+            Clear Task filter
+          </button>
+        )}
+      </p>
+    )}
     {selectedUserRequest?.workspaceId === workspaceId && <UserRequestDetail
       workspaceId={selectedUserRequest.workspaceId}
       requestId={selectedUserRequest.requestId}

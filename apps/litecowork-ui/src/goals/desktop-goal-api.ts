@@ -18,6 +18,9 @@ function desktopTransport(workspaceId: string): GoalTransport {
     const method = init.method ?? "GET";
     const headers = new Headers(init.headers);
     if (headers.get("X-Workspace-ID") !== workspaceId) throw new Error("Goal Workspace context changed.");
+    const rawLimit = url.searchParams.get("limit");
+    const limit = rawLimit === null ? null : Number(rawLimit);
+    if (limit !== null && (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)) throw new Error("Goal list limit is invalid.");
     const requestId = headers.get("Idempotency-Key");
     let operation: string;
     let goalId: string | null = null;
@@ -68,7 +71,7 @@ function desktopTransport(workspaceId: string): GoalTransport {
     }
 
     const response = await invoke<BridgeResponse>("goal_request", {
-      workspaceId, operation, goalId, cursor, coworkerId, revision, status, expectedVersion, requestId,
+      workspaceId, operation, goalId, cursor, limit, coworkerId, revision, status, expectedVersion, requestId,
     });
     if (init.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     return operatorBridgeResponse(response, { signal: init.signal });

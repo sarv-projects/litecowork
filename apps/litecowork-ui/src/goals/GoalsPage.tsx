@@ -6,6 +6,7 @@ import "./goals-page.css";
 type Props = {
   api: GoalApi;
   workspaceId: string;
+  initialGoalId?: string | null;
   coworkerIds?: { id: string; name: string }[];
   onOpenTask: (taskId: string) => void;
 };
@@ -127,7 +128,7 @@ function errorText(error: unknown): string {
 function statusClass(status: GoalStatus): string { return `goal-status goal-status-${status.toLowerCase()}`; }
 
 /** Goals describe durable intent and organize linked work; they never execute Tasks. */
-export function GoalsPage({ api, workspaceId, coworkerIds = [], onOpenTask }: Props) {
+export function GoalsPage({ api, workspaceId, initialGoalId = null, coworkerIds = [], onOpenTask }: Props) {
   const [items, setItems] = useState<Goal[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [pageBusy, setPageBusy] = useState(false);
@@ -179,7 +180,7 @@ export function GoalsPage({ api, workspaceId, coworkerIds = [], onOpenTask }: Pr
       }
       setItems(page.items);
       setNextCursor(page.next_cursor);
-      setSelectedId(page.items[0]?.goal_id ?? null);
+      setSelectedId(initialGoalId ?? page.items[0]?.goal_id ?? null);
       setActivityAnnouncement(`${page.items.length} ${page.items.length === 1 ? "Goal" : "Goals"} loaded.`);
     }).catch(error => {
       if (!controller.signal.aborted && activeGeneration === generation.current
@@ -189,7 +190,16 @@ export function GoalsPage({ api, workspaceId, coworkerIds = [], onOpenTask }: Pr
         && isGoalRequestCurrent(workspaceId, activeWorkspace.current)) setLoading(false);
     });
     return () => controller.abort();
-  }, [api, workspaceId, reload]);
+  }, [api, initialGoalId, workspaceId, reload]);
+
+  useEffect(() => {
+    if (!initialGoalId) return;
+    setMode("view");
+    setDraft(null);
+    setSelectedId(initialGoalId);
+    setMessage(null);
+    setFailure(null);
+  }, [initialGoalId, workspaceId]);
 
   useEffect(() => {
     const controller = new AbortController();

@@ -21,7 +21,7 @@ const vite = await createServer({
     react(),
   ],
   optimizeDeps: { noDiscovery: true },
-  server: { middlewareMode: true, hmr: false, ws: false },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   appType: "custom",
 });
 const { __TaskProgressSummaryForTest, __TaskSnapshotViewForTest } = await vite.ssrLoadModule(

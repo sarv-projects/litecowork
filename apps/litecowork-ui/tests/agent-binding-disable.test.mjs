@@ -12,7 +12,7 @@ const vite = await createServer({
   root: packageRoot,
   // Static SSR assertions need TSX conversion, not React Refresh/Babel work.
   plugins: [],
-  server: { middlewareMode: true, hmr: false, ws: false },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] },
   appType: "custom",
 });

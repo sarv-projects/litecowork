@@ -208,7 +208,7 @@ test("shared Rust and TypeScript validators agree on every golden corpus case", 
   }
 });
 
-test("renderer-v2 METRIC and CHART parse while unsupported calculators stay semantic-only", async () => {
+test("renderer-v2 METRIC, CHART and bounded SAFE_CALCULATOR parse through the shared profile", async () => {
   assert.equal(typeof validateCandidate, "function");
   if (!validateCandidate) return;
   const fixture = await buildCase("V2_METRIC_CHART_VALID");
@@ -220,12 +220,10 @@ test("renderer-v2 METRIC and CHART parse while unsupported calculators stay sema
 
   const calculator = await buildCase("V2_CALCULATOR_VALID");
   assert.equal(await validateCandidate(calculator.document, calculator.semanticText, messageId, semanticDigest), 2);
-  assert.equal(await parseCandidate(calculator.document, calculator.semanticText, messageId, semanticDigest), null);
-  assert.deepEqual(resolveContent(fixture.semanticText, null), {
-    semanticText: fixture.semanticText,
-    presentation: null,
-    primary: "SEMANTIC",
-  });
+  const parsedCalculator = await parseCandidate(calculator.document, calculator.semanticText, messageId, semanticDigest);
+  assert.ok(parsedCalculator);
+  assert.deepEqual(parsedCalculator.rootBlocks.map((block) => block.kind), ["SAFE_CALCULATOR"]);
+  assert.equal(resolveContent(calculator.semanticText, parsedCalculator).primary, "RICH");
 });
 
 test("bounded descriptor snapshot does not invoke getters or later Proxy reads", async () => {

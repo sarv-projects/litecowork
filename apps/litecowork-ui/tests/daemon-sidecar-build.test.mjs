@@ -163,7 +163,7 @@ test('Tauri production builds prepare and bundle the daemon sidecar', async () =
   assert.equal(packageJson.scripts['build:daemon-sidecar'], 'node scripts/build-daemon-sidecar.mjs');
   assert.deepEqual(bundleConfig.bundle.externalBin, ['binaries/litecoworkd']);
   assert.deepEqual(
-    tauriBuildArgs(['build', '--bundles', 'deb']),
+    tauriBuildArgs(['build', '--bundles', 'deb'], 'linux'),
     ['build', '--bundles', 'deb', '--config', 'src-tauri/tauri.bundle.conf.json'],
   );
   assert.deepEqual(
@@ -184,20 +184,28 @@ test('Tauri production builds prepare and bundle the daemon sidecar', async () =
       'build',
       '--target',
       'x86_64-pc-windows-msvc',
+      '--bundles',
+      'nsis',
+      'msi',
       '--config',
       'src-tauri/tauri.bundle.conf.json',
     ],
   );
   assert.deepEqual(
     tauriBuildArgs(['build'], 'win32'),
-    ['build', '--config', 'src-tauri/tauri.bundle.conf.json'],
+    ['build', '--bundles', 'nsis', 'msi', '--config', 'src-tauri/tauri.bundle.conf.json'],
   );
   assert.deepEqual(tauriBuildArgs(['dev']), ['dev']);
-  const invocation = tauriInvocation(['build', '--bundles', 'deb'], '/package/tauri.js');
+  const invocation = tauriInvocation(
+    ['build', '--target', 'x86_64-unknown-linux-gnu', '--bundles', 'deb'],
+    '/package/tauri.js',
+  );
   assert.equal(invocation.command, process.execPath);
   assert.deepEqual(invocation.args, [
     '/package/tauri.js',
     'build',
+    '--target',
+    'x86_64-unknown-linux-gnu',
     '--bundles',
     'deb',
     '--config',

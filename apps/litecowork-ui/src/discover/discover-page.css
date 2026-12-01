@@ -375,6 +375,64 @@
   opacity: 0.65;
 }
 
+.discover-connections {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.discover-connections__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.discover-connections__device {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border: 1px solid var(--lc-border, #e5e7eb);
+  border-radius: 10px;
+  padding: 14px;
+  background: var(--lc-surface-muted, #f8fafc);
+}
+
+.discover-connections__device h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.discover-connections__device p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--lc-text, #101828);
+}
+
+.discover-connections__user-code {
+  font-size: 13px;
+}
+
+.discover-connections__device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.discover-connections__device-actions button {
+  min-height: 34px;
+  border: 1px solid var(--lc-border, #d0d5dd);
+  border-radius: 8px;
+  padding: 6px 11px;
+  background: var(--lc-surface, #fff);
+  color: var(--lc-text, #101828);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 @media (max-width: 38rem) {
   .discover-page__tabs {
     grid-template-columns: repeat(2, minmax(0, 1fr));

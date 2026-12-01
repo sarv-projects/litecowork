@@ -3,20 +3,22 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
+const registry = await readFile(new URL("../src/shell/navigation-registry.ts", import.meta.url), "utf8");
+const directory = await readFile(new URL("../src/shell/NavigationDirectory.tsx", import.meta.url), "utf8");
 const conversationPage = await readFile(new URL("../src/conversations/ConversationsPage.tsx", import.meta.url), "utf8");
 const conversationStyles = await readFile(new URL("../src/conversations/conversations-page.css", import.meta.url), "utf8");
 const globalStyles = await readFile(new URL("../src/styles.css", import.meta.url), "utf8");
 
 function pageUnion() {
-  const match = app.match(/type Page = ([^;]+);/);
+  const match = registry.match(/export type Page =([\s\S]*?);/);
   assert.ok(match, "Page union present");
   return [...match[1].matchAll(/"([^"]+)"/g)].map(item => item[1]);
 }
 
 function navigationLabels() {
-  const block = app.match(/export const navigation[\s\S]*?\n\];/);
-  assert.ok(block, "navigation array present");
-  return [...block[0].matchAll(/label: "([^"]+)"/g)].map(item => item[1]);
+  const block = registry.match(/export const NAVIGATION_ROUTES[\s\S]*?\n\];/);
+  assert.ok(block, "navigation route catalog present");
+  return [...block[0].matchAll(/page: "([^"]+)"/g)].map(item => item[1]);
 }
 
 test("every mounted Page has a navigation path (AC-021)", () => {
@@ -45,15 +47,11 @@ function sidebarSource() {
 }
 
 test("every Page is reachable from the rendered sidebar or a documented in-page link (AC-021)", () => {
-  const sidebar = sidebarSource();
-  const direct = new Set([...sidebar.matchAll(/requestPageNavigation\("([^"]+)"(?:,\s*navigationGuardFocusTarget\(\))?\)/g)].map(item => item[1]));
-  // Conversations is the landing page and the New Chat target.
-  direct.add("Conversations");
-  const more = app.match(/const SIDEBAR_MORE_PAGES: Page\[\] = \[([^\]]*)\]/);
-  assert.ok(more, "SIDEBAR_MORE_PAGES present");
-  for (const match of more[1].matchAll(/"([^"]+)"/g)) direct.add(match[1]);
-  assert.match(sidebar, /navigation\.filter\(\(item\) => SIDEBAR_MORE_PAGES\.includes\(item\.label\)\)\.map/);
-  // Routines is reached from the Automations page (requestPageNavigation("Routines") outside the sidebar).
+  const placements = [...registry.matchAll(/page: "([^"]+)", label: "[^"]+", placement: "([^"]+)"/g)];
+  const direct = new Set(placements.map(([, page]) => page));
+  assert.match(directory, /MORE_HUBS\.map\(hub => renderHub\(hub\.id\)\)/);
+  assert.match(directory, /TRANSITIONAL_MORE_PAGES\.map/);
+  assert.match(directory, /onAgentSettings/);
   const inPage = new Set(["Routines"]);
   assert.match(app, /requestPageNavigation\("Routines"\)/);
   for (const page of pageUnion()) {
@@ -64,15 +62,19 @@ test("every Page is reachable from the rendered sidebar or a documented in-page 
 test("primary shell keeps workspace entry points compact and secondary domains in More (A-123)", () => {
   const sidebar = sidebarSource();
   assert.match(sidebar, /New Chat/);
-  assert.match(sidebar, /Recent Chats/);
+  assert.match(sidebar, /Recents/);
   assert.match(sidebar, /requestPageNavigation\("Projects", navigationGuardFocusTarget\(\)\)/);
   assert.match(sidebar, /requestPageNavigation\("Needs You", navigationGuardFocusTarget\(\)\)/);
   assert.match(sidebar, /requestPageNavigation\("Settings", navigationGuardFocusTarget\(\)\)/);
-  const more = app.match(/const SIDEBAR_MORE_PAGES: Page\[\] = \[([^\]]*)\]/);
-  assert.ok(more, "More page set present");
-  for (const page of ["Work", "Coworkers", "Library", "Automations", "Discover", "Dashboard", "Goals", "Notifications", "Ideas", "Home"]) {
-    assert.match(more[1], new RegExp(`"${page}"`), `${page} remains reachable under More`);
+  for (const page of ["Work", "Coworkers", "Library", "Automations", "Discover", "Dashboard", "Goals", "Ideas"]) {
+    assert.match(registry, new RegExp(`page: "${page}"`), `${page} remains reachable from the catalog`);
   }
+  assert.match(registry, /page: "Notifications", label: "Delivery & updates", placement: "INTERNAL_ALIAS"/);
+  assert.match(registry, /TRANSITIONAL_MORE_PAGES: readonly Page\[\] = \["Work"\]/);
+  assert.match(app, /page === "Needs You" \|\| page === "Notifications"/);
+  assert.match(app, /onOpenNotifications=\{\(\) => requestPageNavigation\("Notifications"\)\}/);
+  assert.match(directory, /aria-label="New Task"/);
+  assert.match(app, /requestPageNavigation\("Home", navigationGuardFocusTarget\(\)\)/);
   assert.doesNotMatch(sidebar, /sidebar-section-count/);
 });
 
@@ -107,11 +109,10 @@ test("narrow Conversation has a menu trigger wired to the shared drawer and focu
 });
 
 test("More is a keyboard disclosure that keeps the active secondary destination labeled", () => {
-  const sidebar = sidebarSource();
-  assert.match(sidebar, /<details\s+className="sidebar-more"/);
-  assert.match(sidebar, /onToggle=\{event => setSidebarMoreOpen\(event\.currentTarget\.open\)\}/);
-  assert.match(sidebar, /More\{SIDEBAR_MORE_PAGES\.includes\(page\) \? ` · \$\{navigation\.find/);
-  assert.match(sidebar, /aria-current=\{page === item\.label \? "page" : undefined\}/);
+  assert.match(directory, /<details className="sidebar-more" open=\{props\.open\} onToggle=\{event => props\.onOpenChange\(event\.currentTarget\.open\)\}>/);
+  assert.match(directory, /More\{props\.page === "Work"/);
+  assert.match(directory, /aria-current=\{props\.page === page \? "page" : undefined\}/);
+  assert.match(registry, /export function togglePinnedHub/);
 });
 
 test("App.tsx has no duplicated Operator-unavailable page bodies; one shared panel is used (011-T20)", () => {

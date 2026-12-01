@@ -13,7 +13,7 @@ const vite = await createServer({
   configFile: false,
   root: fileURLToPath(new URL("..", import.meta.url)),
   plugins: [],
-  server: { middlewareMode: true, hmr: false },
+  server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] },
   appType: "custom",
 });

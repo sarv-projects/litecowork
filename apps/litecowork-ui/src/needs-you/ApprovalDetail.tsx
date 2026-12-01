@@ -155,7 +155,7 @@ export function ApprovalDetail({
       </section>
       <dl className="approval-detail-facts">
         <div><dt>Requested for</dt><dd>{detail.kind.replaceAll("_", " ").toLowerCase()}</dd></div>
-        <div><dt>Target Resource</dt><dd>{detail.targetRef.resourceId}{detail.targetRef.revisionId ? ` · revision ${detail.targetRef.revisionId}` : " · current target"}</dd></div>
+        <div><dt>Target</dt><dd>{detail.targetRef.effectId ? `effect ${detail.targetRef.effectId}` : "no effect id"}{detail.targetRef.executionMethod ? ` · ${detail.targetRef.executionMethod.replaceAll("_", " ").toLowerCase()}` : ""}{detail.targetRef.targetDigest ? ` · ${detail.targetRef.targetDigest.slice(0, 19)}…` : ""}</dd></div>
         <div><dt>Required assurance</dt><dd>{detail.requiredAssurance.replaceAll("_", " ").toLowerCase()}</dd></div>
         <div><dt>Expires</dt><dd>{displayTime(detail.expiresAt)}</dd></div>
       </dl>

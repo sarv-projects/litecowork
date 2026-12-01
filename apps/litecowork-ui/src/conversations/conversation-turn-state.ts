@@ -47,6 +47,11 @@ export type SendEligibilityInput = TurnFenceInput & {
   operatorReady: boolean;
   executionReady: boolean;
   bindingEligible: boolean;
+  /**
+   * Fresh AgentControlDescriptor surface is READY for this binding
+   * (`deriveConversationAgentSurface`). Missing/stale descriptors keep Send closed.
+   */
+  agentSurfaceReady: boolean;
 };
 
 export function isSendEligible(input: SendEligibilityInput): boolean {
@@ -55,6 +60,7 @@ export function isSendEligible(input: SendEligibilityInput): boolean {
     && input.operatorReady
     && input.executionReady
     && input.bindingEligible
+    && input.agentSurfaceReady
     && !isTurnOccupyingComposer(input);
 }
 

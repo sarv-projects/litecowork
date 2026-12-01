@@ -21,6 +21,10 @@ export type ShortcutEventLike = {
   altKey: boolean;
   shiftKey: boolean;
   defaultPrevented?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  repeat?: boolean;
+  getModifierState?: (keyArg: string) => boolean;
 };
 
 export function shortcutKeys(id: ShortcutId): string {
@@ -29,7 +33,10 @@ export function shortcutKeys(id: ShortcutId): string {
 }
 
 export function matchShortcut(event: ShortcutEventLike): ShortcutId | null {
-  if (event.defaultPrevented || event.altKey || event.shiftKey) return null;
+  if (
+    event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat ||
+    event.key === "Dead" || event.altKey || event.getModifierState?.("AltGraph") || event.shiftKey
+  ) return null;
   if (!(event.ctrlKey || event.metaKey)) return null;
   const key = event.key.toLowerCase();
   return SHORTCUTS.find(item => item.key === key)?.id ?? null;

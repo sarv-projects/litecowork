@@ -12,7 +12,7 @@ const vite = await createServer({
   // refresh plugin adds Babel work that can push this large import graph past
   // Vite's module-runner transport timeout in the Node test worker.
   plugins: [],
-  server: { middlewareMode: true, hmr: false },
+  server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true, include: [] },
   appType: "custom",
 });

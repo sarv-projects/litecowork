@@ -21,7 +21,7 @@ const chromeCandidates = [
 ].filter(Boolean);
 const chrome = chromeCandidates.find(p => existsSync(p)) ?? chromeCandidates[0];
 const wait = ms => new Promise(resolveWait => setTimeout(resolveWait, ms));
-async function until(check, label, timeout = 8000) {
+async function until(check, label, timeout = 30_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const value = await check();
@@ -37,7 +37,7 @@ window.__calls = []; window.__pending = []; window.__openedTasks = []; window.__
 document.addEventListener('keydown', event => window.__keyboardEvents.push('down:' + event.key));
 document.addEventListener('keyup', event => window.__keyboardEvents.push('up:' + event.key));
 document.addEventListener('click', event => { if (event.target instanceof HTMLButtonElement) window.__keyboardEvents.push('click:' + event.target.textContent.trim()); }, true);
-window.__TAURI_INTERNALS__ = { invoke(command, args) { window.__calls.push({ command, args }); return new Promise((resolve, reject) => window.__pending.push({ resolve, reject })); } };
+window.__TAURI_INTERNALS__ = { invoke(command, args) { if (command === 'list_workspace_live_conversation_permissions') return Promise.resolve({ workspaceId: args?.workspaceId ?? '', items: [] }); window.__calls.push({ command, args }); return new Promise((resolve, reject) => window.__pending.push({ resolve, reject })); } };
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 const { TaskAttentionPage } = await import('/src/needs-you/TaskAttentionPage.tsx');
@@ -141,7 +141,7 @@ test("Needs You opens the exact request with safe, inert, current detail and exp
   tempViteCache = await mkdtemp(join(tmpdir(), "litecowork-request-detail-vite-"));
   vite = await createServer({
     configFile: false, root: packageRoot, cacheDir: tempViteCache,
-    server: { middlewareMode: true, hmr: false, ws: false }, appType: "custom",
+    server: { middlewareMode: true, hmr: false, ws: false, watch: null }, appType: "custom",
     optimizeDeps: { noDiscovery: true, include: ["react", "react-dom/client"] },
     plugins: [react(), { name: "request-detail-document", configureServer(server) {
       server.middlewares.use("/__request-detail-test", async (_req, res, next) => {

@@ -31,14 +31,27 @@ function fakeRoot() {
 
 test("a saved preference survives a reload from the same available storage", () => {
   const storage = memoryStorage();
-  const chosen = { theme: "dark", density: "compact", textScale: "125", reducedMotion: true, richPresentationEnabled: false };
+  const chosen = { theme: "dark", density: "compact", textScale: "125", reducedMotion: true, richPresentationEnabled: false, pinnedMoreGroups: ["automations", "library"] };
   assert.equal(saveLocalPreferences(storage, chosen), true);
   assert.deepEqual(loadLocalPreferences(storage), chosen);
 });
 
 test("older preference snapshots keep rich presentation enabled by default", () => {
   const older = JSON.stringify({ theme: "dark", density: "compact", textScale: "110", reducedMotion: true });
-  assert.equal(parseLocalPreferences(older).richPresentationEnabled, true);
+  assert.deepEqual(parseLocalPreferences(older), { ...DEFAULT_LOCAL_PREFERENCES, theme: "dark", density: "compact", textScale: "110", reducedMotion: true, richPresentationEnabled: true, pinnedMoreGroups: [] });
+});
+
+test("pinned More groups are validated display-only preferences with a two-group ceiling", () => {
+  const valid = parseLocalPreferences(JSON.stringify({ ...DEFAULT_LOCAL_PREFERENCES, theme: "dark", pinnedMoreGroups: ["customize", "overview"] }));
+  assert.deepEqual(valid.pinnedMoreGroups, ["customize", "overview"]);
+  for (const pinnedMoreGroups of ["automations", ["unknown"], ["library", "library"], ["automations", "library", "overview"], null]) {
+    const parsed = parseLocalPreferences(JSON.stringify({ ...DEFAULT_LOCAL_PREFERENCES, theme: "dark", pinnedMoreGroups }));
+    assert.equal(parsed.theme, "dark", "valid unrelated preferences survive a bad pin field");
+    assert.deepEqual(parsed.pinnedMoreGroups, [], JSON.stringify(pinnedMoreGroups));
+  }
+  const storage = memoryStorage();
+  assert.equal(saveLocalPreferences(storage, valid), true);
+  assert.deepEqual(loadLocalPreferences(storage).pinnedMoreGroups, ["customize", "overview"]);
 });
 
 test("changing a value applies it to the document root immediately", () => {

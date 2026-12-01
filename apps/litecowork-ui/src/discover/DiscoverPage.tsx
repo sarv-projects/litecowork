@@ -5,10 +5,14 @@ import type {
   DiscoverItemDetail,
 } from "./discover-api.ts";
 import { connectActionOutcome, discoverCatalogView, discoverRowView } from "./discover-state.ts";
+import { ConnectionsPanel } from "./ConnectionsPanel.tsx";
+import type { ConnectionsApi } from "./desktop-connections-api.ts";
 import "./discover-page.css";
 
 type Props = {
   api: DiscoverApi;
+  connectionsApi: ConnectionsApi | null;
+  onOpenNeedsYou?: () => void;
 };
 
 type LoadState =
@@ -121,7 +125,7 @@ export function DiscoverCatalogItemRow({ api, item, providerStatusId }: Discover
   );
 }
 
-export function DiscoverPage({ api }: Props) {
+export function DiscoverPage({ api, connectionsApi, onOpenNeedsYou }: Props) {
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [query, setQuery] = useState("");
   const [settledQuery, setSettledQuery] = useState("");
@@ -256,15 +260,31 @@ export function DiscoverPage({ api }: Props) {
         )}
       </header>
 
-      {state.kind === "loading" && <p className="discover-page__status" role="status">Loading Workspace and Runtime inventory…</p>}
-      {state.kind === "error" && (
+      {section === "connections" && (
+        <section className="discover-page__panel" aria-label="Connections">
+          {connectionsApi ? (
+            <ConnectionsPanel api={connectionsApi} onOpenNeedsYou={onOpenNeedsYou} />
+          ) : (
+            <div className="discover-page__unavailable">
+              <span className="discover-page__state-pill">Not available</span>
+              <h3>Connections cannot be read here</h3>
+              <p>Select a Workspace with a ready Runtime before listing account connections.</p>
+            </div>
+          )}
+        </section>
+      )}
+
+      {section !== "connections" && state.kind === "loading" && (
+        <p className="discover-page__status" role="status">Loading Workspace and Runtime inventory…</p>
+      )}
+      {section !== "connections" && state.kind === "error" && (
         <div className="discover-page__status-card" role="alert">
           <p>{state.message}</p>
           <button type="button" onClick={() => setRetryNonce(current => current + 1)}>Retry</button>
         </div>
       )}
 
-      {state.kind === "ready" && (
+      {section !== "connections" && state.kind === "ready" && (
         <section className="discover-page__panel" aria-label={tabs.find(tab => tab.id === section)?.label}>
           {section === "explore" && (
             <>
@@ -343,14 +363,6 @@ export function DiscoverPage({ api }: Props) {
               <h3>Package management is not connected</h3>
               <p>The LiteSPM ownership ledger and install, adopt, repair, update, and unmanage flows are not qualified. Workspace-local skills and Runtime observations are not treated as LiteSPM-managed packages.</p>
               {state.providerMessage && <p className="discover-page__provider">{state.providerMessage}</p>}
-            </div>
-          )}
-
-          {section === "connections" && (
-            <div className="discover-page__unavailable">
-              <span className="discover-page__state-pill">Not available</span>
-              <h3>Connections cannot be read here</h3>
-              <p>This read-only catalog route does not expose account connections or sign-in state. No connected account is inferred from a package listing or Runtime observation.</p>
             </div>
           )}
         </section>

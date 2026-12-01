@@ -80,6 +80,16 @@ test("the Send control is gated on a dispatch-eligible binding, not merely a non
     /bindingEligibleForSend/,
     "send eligibility must incorporate a dispatch-eligibility predicate",
   );
+  assert.match(
+    source,
+    /agentSurfaceReady/,
+    "send eligibility must require a fresh READY AgentControlDescriptor surface",
+  );
+  assert.match(
+    source,
+    /deriveConversationAgentSurface/,
+    "Send must derive eligibility from the AgentControlDescriptor surface",
+  );
 });
 
 test("no fabricated model, title or composer hint copy remains in the Conversation page", () => {
@@ -100,7 +110,7 @@ test("the attachment control supports a guarded blank-chat first turn (001-T14)"
   const at = source.indexOf('aria-label="Add context or file"');
   assert.notEqual(at, -1, "the attach control exists");
   const control = source.slice(at, at + 300);
-  assert.match(control, /disabled=\{!operatorReady \|\| !workspaceId \|\| isTurnRunning \|\| pendingSendForSelection !== null \|\| sendJournalStatus !== "READY"\}/);
+  assert.match(control, /disabled=\{!operatorReady \|\| !workspaceId \|\| !attachmentPickerEnabled \|\| isTurnRunning \|\| pendingSendForSelection !== null \|\| sendJournalStatus !== "READY"\}/);
   assert.equal(control.includes("!selectedId"), false, "a new chat may attach same-Workspace text Resources before its first send");
   assert.match(source, /invoke<\{ items: AttachmentCandidate\[\]; nextCursor: string \| null \}>\("list_resources"/);
   assert.match(source, /resourceRefs: toResourceRefs\(chips, workspaceId\)\.map\(reference =>/);

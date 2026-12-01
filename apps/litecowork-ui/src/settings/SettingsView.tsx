@@ -1,6 +1,6 @@
 
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AgentCatalogSettings } from "../agents/AgentCatalogSettings";
 import { desktopAgentCatalogApi } from "../agents/desktop-agent-catalog-api";
 import type {
@@ -33,6 +33,8 @@ export type SettingsCategory =
 export type SettingsViewProps = {
   localPreferences: LocalPreferences;
   onChangeLocalPreferences: (next: LocalPreferences) => boolean | void;
+  categoryRequest?: { category: "agents"; nonce: number } | null;
+  onCategoryRequestConsumed?: (nonce: number) => void;
   runtime: RuntimeStatus | null;
   runtimeLifecycle: RuntimeLifecycleView | null;
   runtimeLifecycleLoading: boolean;
@@ -108,6 +110,11 @@ export function SettingsView(props: SettingsViewProps) {
   const [archiveConfirmationFor, setArchiveConfirmationFor] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<{ workspaceId: string; text: string } | null>(null);
   const [localPreferenceSaveFailed, setLocalPreferenceSaveFailed] = useState(false);
+  useEffect(() => {
+    if (!props.categoryRequest) return;
+    setActiveCategory(props.categoryRequest.category);
+    props.onCategoryRequestConsumed?.(props.categoryRequest.nonce);
+  }, [props.categoryRequest, props.onCategoryRequestConsumed]);
   const runtimeHealth = deriveRuntimeHealthRows(
     {
       operatorReady: props.runtime?.operatorReady ?? false,
@@ -137,51 +144,59 @@ export function SettingsView(props: SettingsViewProps) {
   return (
     <div className="settings-shell">
       {/* Settings Category Navigation Sidebar */}
-      <aside className="settings-sidebar" aria-label="Settings Categories">
-        <div className="settings-sidebar-heading">Workspace &amp; App</div>
+      <nav className="settings-sidebar" aria-label="Settings categories">
+        <div className="settings-sidebar-heading">General &amp; Appearance</div>
         <button data-control-id="nav-general"
           className={`settings-nav-item ${activeCategory === "general" ? "active" : ""}`}
+          aria-current={activeCategory === "general" ? "page" : undefined}
           type="button"
           onClick={() => setActiveCategory("general")}
         >
           <span className="settings-nav-icon">⚙</span>
           <span>General</span>
         </button>
-        <button data-control-id="nav-workspaces"
-          className={`settings-nav-item ${activeCategory === "workspaces" ? "active" : ""}`}
-          type="button"
-          onClick={() => setActiveCategory("workspaces")}
-        >
-          <span className="settings-nav-icon">📁</span>
-          <span>Workspaces</span>
-        </button>
-        <div className="settings-sidebar-heading">Capabilities &amp; Tools</div>
-        <button data-control-id="nav-agents"
-          className={`settings-nav-item ${activeCategory === "agents" ? "active" : ""}`}
-          type="button"
-          onClick={() => setActiveCategory("agents")}
-        >
-          <span className="settings-nav-icon">🤖</span>
-          <span>Agents</span>
-        </button>
         <button data-control-id="nav-notifications"
           className={`settings-nav-item ${activeCategory === "notifications" ? "active" : ""}`}
+          aria-current={activeCategory === "notifications" ? "page" : undefined}
           type="button"
           onClick={() => setActiveCategory("notifications")}
         >
           <span className="settings-nav-icon">🔔</span>
           <span>Notifications</span>
         </button>
-        <div className="settings-sidebar-heading">System &amp; Trust</div>
+        <div className="settings-sidebar-heading">Workspace &amp; Memory</div>
+        <button data-control-id="nav-workspaces"
+          className={`settings-nav-item ${activeCategory === "workspaces" ? "active" : ""}`}
+          aria-current={activeCategory === "workspaces" ? "page" : undefined}
+          type="button"
+          onClick={() => setActiveCategory("workspaces")}
+        >
+          <span className="settings-nav-icon">📁</span>
+          <span>Workspaces</span>
+        </button>
+        <div className="settings-sidebar-heading">Agents &amp; Coworkers</div>
+        <button data-control-id="nav-agents"
+          className={`settings-nav-item ${activeCategory === "agents" ? "active" : ""}`}
+          aria-current={activeCategory === "agents" ? "page" : undefined}
+          type="button"
+          onClick={() => setActiveCategory("agents")}
+        >
+          <span className="settings-nav-icon">🤖</span>
+          <span>Agents</span>
+        </button>
+        <div className="settings-sidebar-heading">Workbench &amp; Security</div>
+        <p className="settings-group-unavailable">Workbench and security controls are not available in Settings yet.</p>
+        <div className="settings-sidebar-heading">Runtime</div>
         <button data-control-id="nav-runtime"
           className={`settings-nav-item ${activeCategory === "runtime" ? "active" : ""}`}
+          aria-current={activeCategory === "runtime" ? "page" : undefined}
           type="button"
           onClick={() => setActiveCategory("runtime")}
         >
           <span className="settings-nav-icon">⚡</span>
           <span>Runtime</span>
         </button>
-        <div className="settings-sidebar-heading">Not available yet</div>
+        <div className="settings-sidebar-heading">Data, Backup &amp; Usage</div>
         <ul className="settings-unavailable-list" aria-label="Unavailable Settings categories">
           <li>
             <strong>Usage &amp; Monitoring</strong>
@@ -196,7 +211,7 @@ export function SettingsView(props: SettingsViewProps) {
             <span>Unavailable until Feature 018 diagnostics ships.</span>
           </li>
         </ul>
-      </aside>
+      </nav>
 
       {/* Main Settings Detail Content */}
       <main className="settings-content" tabIndex={-1}>

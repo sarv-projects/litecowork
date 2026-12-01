@@ -12,7 +12,7 @@ const vite = await createServer({
   // Static SSR assertions need TSX conversion, not React Refresh/Babel work.
   plugins: [],
   optimizeDeps: { noDiscovery: true, include: [] },
-  server: { middlewareMode: true, hmr: false },
+  server: { middlewareMode: true, hmr: false, watch: null },
   appType: "custom",
 });
 const transport = createServerModuleRunnerTransport({ channel: vite.environments.ssr.hot });

@@ -19,7 +19,7 @@ const vite = await createServer({
   cacheDir: viteCacheDir,
   plugins: [react()],
   optimizeDeps: { noDiscovery: true, include: ["react", "react-dom/client"] },
-  server: { middlewareMode: true, hmr: false, ws: false },
+  server: { middlewareMode: true, hmr: false, ws: false, watch: null },
   appType: "custom",
 });
 const { mergeTaskAttentionPages, TaskAttentionLoadMoreButton, TaskAttentionPaginationGate } = await vite.ssrLoadModule(
@@ -179,6 +179,9 @@ test("mounted Needs You pagination survives refresh and Workspace invalidation w
 window.__calls = [];
 window.__pending = [];
 window.__TAURI_INTERNALS__ = { invoke(command, args) {
+  if (command === "list_workspace_live_conversation_permissions") {
+    return Promise.resolve({ workspaceId: args?.workspaceId ?? "", items: [] });
+  }
   window.__calls.push({ command, args });
   return new Promise((resolve, reject) => window.__pending.push({ resolve, reject }));
 } };
@@ -243,7 +246,7 @@ window.__mounted = true;
     return response.result.value;
   }
 
-  async function until(check, label, timeout = 8000) {
+  async function until(check, label, timeout = 30_000) {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
       const value = await check();

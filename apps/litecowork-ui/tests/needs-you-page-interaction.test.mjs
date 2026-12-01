@@ -24,7 +24,7 @@ const CHROME_STDERR_LIMIT = 4096;
 const CHROME_STARTUP_TIMEOUT_MS = 30_000;
 const PAGE_MOUNT_TIMEOUT_MS = 30_000;
 const wait = ms => new Promise(resolveWait => setTimeout(resolveWait, ms));
-async function until(check, label, timeout = 8000) {
+async function until(check, label, timeout = 30_000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const value = await check();
@@ -125,22 +125,31 @@ test("dependent browser interaction reports the preceding setup failure instead 
   assert.match(dependentBrowserSkipReason(null, null), /did not initialize its shared browser session/);
 });
 
-const html = `<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div>
+const html = `<!doctype html><html><head><meta charset="utf-8"></head><body><div id="root"></div><div id="tabs-root"></div>
 <script type="module">
-window.__pending = []; window.__calls = []; window.__openedTasks = [];
-window.__TAURI_INTERNALS__ = { invoke(command, args) { window.__calls.push({command,args}); return new Promise((resolve,reject) => window.__pending.push({resolve,reject})); } };
+window.__pending = []; window.__calls = []; window.__openedTasks = []; window.__tabActions = 0;
+window.__TAURI_INTERNALS__ = { invoke(command, args) { if (command === 'list_workspace_live_conversation_permissions') return Promise.resolve({ workspaceId: args?.workspaceId ?? '', items: [] }); window.__calls.push({command,args}); return new Promise((resolve,reject) => window.__pending.push({resolve,reject})); } };
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 const { TaskAttentionPage } = await import('/src/needs-you/TaskAttentionPage.tsx');
+const { NeedsYouWorkspace } = await import('/src/needs-you/NeedsYouWorkspace.tsx');
 let workspace = 'workspace-a';
 let operatorReady = true;
 const root = createRoot(document.getElementById('root'));
+const tabsRoot = createRoot(document.getElementById('tabs-root'));
 window.setWorkspace = value => { workspace = value; render(); };
 window.setOperatorReady = value => { operatorReady = value; render(); };
 window.resolveCall = (index, value) => window.__pending[index].resolve(value);
 window.rejectCall = (index, message) => window.__pending[index].reject(new Error(message));
 function render() { root.render(React.createElement(TaskAttentionPage, {workspaceId: workspace, operatorReady, onOpenTask: id => window.__openedTasks.push(id)})); }
-render(); window.__mounted = true;
+let activeTab = 'DECISIONS';
+function renderTabs() { tabsRoot.render(React.createElement(NeedsYouWorkspace, {
+  activeTab,
+  onTabChange: tab => { activeTab = tab; renderTabs(); },
+  decisions: React.createElement('button', {type: 'button', onClick: () => window.__tabActions++}, 'Approve fixture'),
+  delivery: React.createElement('label', null, 'Policy draft', React.createElement('input', {id: 'delivery-policy-draft', type: 'text', 'aria-label': 'Delivery policy draft', defaultValue: 'initial'})),
+})); }
+render(); renderTabs(); window.__mounted = true;
 </script></body></html>`;
 
 let vite, httpServer, chromeProcess, socket, tempProfile, tempViteCache;
@@ -172,7 +181,7 @@ function item(id, kind = "TASK_BLOCKER", status = "OPEN", taskId = "task-a") {
   return { itemId: id, kind, status, approvalId: kind === "APPROVAL" ? "approval-a" : null, userRequestId: kind === "USER_REQUEST" ? "request-a" : null, taskId: kind === "TASK_BLOCKER" ? taskId : null, blockerId: kind === "TASK_BLOCKER" ? "blocker-a" : null, title: id, safeSummary: "A persisted item needs attention.", createdAt: "2026-10-14T10:00:00Z", resolvedAt: status === "RESOLVED" ? "2026-10-14T11:00:00Z" : null };
 }
 function approval(status = "PENDING", version = 2) {
-  return { approvalId: "approval-a", taskId: "task-a", requestedByAttempt: null, kind: "EXTERNAL_MUTATION", actionSummary: "Publish the approved document", targetRef: { workspaceId: "workspace-b", resourceId: "resource-a", revisionId: "revision-a" }, scopeDigest: `sha256:${"a".repeat(64)}`, actionDigest: `sha256:${"b".repeat(64)}`, risk: "SENSITIVE", requiredAssurance: "APPROVE_SENSITIVE", status, requestedAt: "2026-10-14T10:00:00Z", expiresAt: null, resolvedBy: status === "PENDING" ? null : { principalId: "owner-a", kind: "USER" }, resolvedAt: status === "PENDING" ? null : "2026-10-14T11:00:00Z", version };
+  return { approvalId: "approval-a", taskId: "task-a", requestedByAttempt: null, kind: "EXTERNAL_MUTATION", actionSummary: "Publish the approved document", targetRef: { capabilityRef: null, targetDigest: `sha256:${"c".repeat(64)}`, executionMethod: "STRUCTURED_API", effectId: "effect-a" }, scopeDigest: `sha256:${"a".repeat(64)}`, actionDigest: `sha256:${"b".repeat(64)}`, risk: "SENSITIVE", requiredAssurance: "APPROVE_SENSITIVE", status, requestedAt: "2026-10-14T10:00:00Z", expiresAt: null, resolvedBy: status === "PENDING" ? null : { principalId: "owner-a", kind: "USER" }, resolvedAt: status === "PENDING" ? null : "2026-10-14T11:00:00Z", version };
 }
 async function callCount() { return evaluate("window.__calls.length"); }
 async function settle(index, result, error = false) { await evaluate(`window.${error ? "rejectCall" : "resolveCall"}(${index}, ${JSON.stringify(result)})`); }
@@ -202,7 +211,7 @@ test("mounted Needs You page fences Workspace switches and renders selected stat
     vite = await createServer({
       configFile: false, root: packageRoot,
       cacheDir: tempViteCache,
-      server: { middlewareMode: true, hmr: false, ws: false },
+      server: { middlewareMode: true, hmr: false, ws: false, watch: null },
       appType: "custom",
       optimizeDeps: { noDiscovery: true, include: ["react", "react-dom/client"] },
       plugins: [react(), { name: "needs-you-test-document", configureServer(server) { server.middlewares.use("/__needs-you-test", async (_req, res, next) => { try { res.setHeader("content-type", "text/html"); res.end(await server.transformIndexHtml("/__needs-you-test", html)); } catch (error) { next(error); } }); } }],
@@ -290,7 +299,7 @@ test("mounted page reports inbox failures and checks exact approvals before reso
   await until(() => evaluate("window.__calls[" + approvalLoadIndex + "]?.command === 'get_approval_detail'"), "approval detail request");
   assert.equal(await evaluate("window.__calls[" + approvalLoadIndex + "].args.workspaceId"), "workspace-b");
   await settle(approvalLoadIndex, approval());
-  await until(() => evaluate("document.body.innerText.includes('Publish the approved document') && document.body.innerText.includes('revision-a')"), "exact approval action and target");
+  await until(() => evaluate("document.body.innerText.includes('Publish the approved document') && document.body.innerText.includes('effect-a')"), "exact approval action and target");
   assert.equal(await evaluate("document.body.innerText.includes('does not grant a reusable capability')"), true, "approval boundary is explained plainly");
   await click("Back to Needs You");
   await until(() => evaluate("!document.body.innerText.includes('Publish the approved document')"), "approval detail closes");

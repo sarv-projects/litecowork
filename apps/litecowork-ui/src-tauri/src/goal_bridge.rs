@@ -18,6 +18,13 @@ fn valid_id(value: &str) -> bool {
 fn valid_request_id(value: &str) -> bool {
     super::valid_idempotency_key(value)
 }
+fn goal_list_limit(value: Option<u16>) -> Result<u16, String> {
+    let limit = value.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err("Goal list limit is invalid".to_owned());
+    }
+    Ok(limit)
+}
 fn read_goal_response(response: LocalOperatorResponse) -> Result<Vec<u8>, String> {
     let mut body = Vec::new();
     response
@@ -41,6 +48,25 @@ mod idempotency_key_tests {
     }
 }
 
+#[cfg(test)]
+mod goal_list_limit_tests {
+    use super::goal_list_limit;
+
+    #[test]
+    fn uses_default_and_accepts_bounded_existing_owner_limits() {
+        assert_eq!(goal_list_limit(None).unwrap(), 50);
+        assert_eq!(goal_list_limit(Some(1)).unwrap(), 1);
+        assert_eq!(goal_list_limit(Some(10)).unwrap(), 10);
+        assert_eq!(goal_list_limit(Some(100)).unwrap(), 100);
+    }
+
+    #[test]
+    fn rejects_zero_and_overlarge_owner_limits() {
+        assert!(goal_list_limit(Some(0)).is_err());
+        assert!(goal_list_limit(Some(101)).is_err());
+    }
+}
+
 /// Narrow Goal bridge. The WebView selects from a finite operation set; it cannot
 /// supply arbitrary URLs, methods, or headers. Native Operator IPC authenticates its
 /// daemon peer, and every request is scoped to the explicitly selected Workspace.
@@ -51,6 +77,7 @@ pub(crate) async fn goal_request(
     operation: String,
     goal_id: Option<String>,
     cursor: Option<String>,
+    limit: Option<u16>,
     coworker_id: Option<String>,
     revision: Option<serde_json::Value>,
     status: Option<String>,
@@ -62,6 +89,7 @@ pub(crate) async fn goal_request(
             || goal_id.as_deref().is_some_and(|value| !valid_id(value))
             || coworker_id.as_deref().is_some_and(|value| !valid_id(value))
             || cursor.as_ref().is_some_and(|value| value.is_empty() || value.len() > 2048)
+            || limit.is_some_and(|value| !(1..=100).contains(&value))
             || revision.as_ref().is_some_and(|value| super::bounded_json_bytes(value, 64 * 1024).is_err())
             || request_id.as_deref().is_some_and(|value| !valid_request_id(value))
         { return Err("Goal request is invalid".to_owned()); }
@@ -81,8 +109,9 @@ pub(crate) async fn goal_request(
                 request
             }
             "list" => {
+                let limit = goal_list_limit(limit)?.to_string();
                 let mut request = client.get("/v1/goals".to_owned())
-                    .header("X-Workspace-ID", &workspace_id).query(&[("limit", "50")]);
+                    .header("X-Workspace-ID", &workspace_id).query(&[("limit", limit.as_str())]);
                 if let Some(cursor) = cursor.as_deref() { request = request.query(&[("cursor", cursor)]); }
                 request
             }
