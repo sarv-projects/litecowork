@@ -369,6 +369,87 @@ impl ConnectionService {
         })
     }
 
+    /// Brokered golden-write POST (GitHub issue comment) with token injection.
+    /// Caller must have already passed the exact APPROVED action-digest fence.
+    /// Returns only status/byte metadata (never token bytes or raw provider body).
+    pub(crate) async fn brokered_golden_issue_comment_post(
+        &self,
+        workspace_id: &str,
+        request: &crate::capability_broker::GoldenWriteRequest,
+        action_digest: &str,
+    ) -> Result<crate::capability_broker::GoldenWriteResult, ConnectError> {
+        let Some(store) = self.connection_store.as_ref() else {
+            return Err(ConnectError::Storage(
+                "Connection store is unavailable for golden write".into(),
+            ));
+        };
+        let secret_ref_id = store
+            .find_connected_access_secret_ref_id(workspace_id, &request.connection_id)
+            .map_err(|error| ConnectError::Storage(error.to_string()))?
+            .ok_or(ConnectError::KeystoreUnavailable)?;
+        let secret_ref = storage_core::SecretRef {
+            secret_ref_id: secret_ref_id.clone(),
+            provider_ref: format!("github.app.access:{secret_ref_id}"),
+            placement: storage_core::SecretPlacement::LocalOnly,
+        };
+        let tagged_body = crate::capability_broker::prepare_golden_write_body(request)
+            .map_err(|error| ConnectError::Broker(error.to_string()))?;
+        let url = crate::capability_broker::golden_write_comment_url(
+            &request.repository_owner,
+            &request.repository_name,
+            request.issue_number,
+        )
+        .map_err(|error| ConnectError::Broker(error.to_string()))?;
+        let payload = serde_json::json!({ "body": tagged_body }).to_string().into_bytes();
+        let headers = self
+            .secret_broker
+            .with_secret(workspace_id, SecretKind::Token, &secret_ref, |bytes| {
+                let token = std::str::from_utf8(bytes).map_err(|_| {
+                    storage_core::StoreError::Invalid("access token encoding is invalid".into())
+                })?;
+                if token.trim().is_empty() || token.chars().any(char::is_control) {
+                    return Err(storage_core::StoreError::Invalid(
+                        "access token is empty or contains control characters".into(),
+                    ));
+                }
+                let mut headers = reqwest::header::HeaderMap::new();
+                let value = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+                    .map_err(|_| {
+                        storage_core::StoreError::Invalid(
+                            "access token is not a valid Authorization header".into(),
+                        )
+                    })?;
+                headers.insert(reqwest::header::AUTHORIZATION, value);
+                headers.insert(
+                    reqwest::header::CONTENT_TYPE,
+                    reqwest::header::HeaderValue::from_static("application/json"),
+                );
+                Ok(headers)
+            })
+            .map_err(|_| ConnectError::KeystoreUnavailable)?;
+        let response = self
+            .brokered_http
+            .exchange(
+                reqwest::Method::POST,
+                &url,
+                BrokeredHttpPurpose::Invocation,
+                headers,
+                Some(zeroize::Zeroizing::new(payload)),
+            )
+            .await
+            .map_err(|error| ConnectError::Broker(error.to_string()))?;
+        Ok(crate::capability_broker::GoldenWriteResult {
+            connection_id: request.connection_id.clone(),
+            repository: format!("{}/{}", request.repository_owner, request.repository_name),
+            issue_number: request.issue_number,
+            operation_id: "github.issues.comment.create".to_owned(),
+            invocation_id: request.invocation_id.clone(),
+            action_digest: action_digest.to_owned(),
+            http_status: response.status,
+            body_bytes: response.body.len(),
+        })
+    }
+
     /// Non-secret readiness probe for Discover Connect GitHub (006-T13).
     /// Never returns client IDs, tokens, or keystore material.
     pub(crate) fn device_authorization_availability(&self) -> DeviceAuthorizationAvailability {

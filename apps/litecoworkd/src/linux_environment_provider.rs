@@ -65,15 +65,29 @@ fn packaged_scope_gate_path() -> Result<PathBuf, String> {
     if beside.is_file() {
         return Ok(beside);
     }
-    // Test/dev builds place the helper under target/*/litecowork-scope-gate.
-    for candidate in [
+    // Prefer packaged system locations that satisfy root-owned trust for held capture.
+    // Then test/dev builds next to the package binary (target/*/litecowork-scope-gate);
+    // `cargo test` runs from target/*/deps/<hash>. Also honor CARGO_TARGET_DIR.
+    let mut candidates = vec![
+        PathBuf::from("/usr/local/bin/litecowork-scope-gate"),
+        PathBuf::from("/usr/bin/litecowork-scope-gate"),
         directory.join("litecowork-scope-gate"),
-        directory
-            .join("deps")
-            .join("litecowork-scope-gate"),
+        directory.join("deps").join("litecowork-scope-gate"),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/litecowork-scope-gate"),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/release/litecowork-scope-gate"),
-    ] {
+    ];
+    if let Some(parent) = directory.parent() {
+        candidates.push(parent.join("litecowork-scope-gate"));
+        candidates.push(parent.join("deps").join("litecowork-scope-gate"));
+    }
+    if let Some(target_dir) = std::env::var_os("CARGO_TARGET_DIR") {
+        let target_dir = PathBuf::from(target_dir);
+        candidates.push(target_dir.join("debug/litecowork-scope-gate"));
+        candidates.push(target_dir.join("release/litecowork-scope-gate"));
+        candidates.push(target_dir.join("debug/deps/litecowork-scope-gate"));
+        candidates.push(target_dir.join("release/deps/litecowork-scope-gate"));
+    }
+    for candidate in candidates {
         if candidate.is_file() {
             return Ok(candidate);
         }
@@ -2057,8 +2071,10 @@ mod tests {
                 assert!(commands.systemctl.is_file());
                 assert!(commands.env.is_file());
                 assert!(bubblewrap.is_file());
+                eprintln!("HELD_SCOPE_STATUS=Ready bubblewrap={}", bubblewrap.display());
             }
             HeldScopePrerequisiteStatus::Unavailable(reason) => {
+                eprintln!("HELD_SCOPE_STATUS=Unavailable reason={reason}");
                 assert!(!reason.is_empty());
             }
         }

@@ -16,6 +16,7 @@ members = [
   "crates/domain-rag",
   "crates/local-environment-staging",
   "crates/linux-process-scope",
+  "tools/windows-operator-smoke",
 ]
 resolver = "3"
 

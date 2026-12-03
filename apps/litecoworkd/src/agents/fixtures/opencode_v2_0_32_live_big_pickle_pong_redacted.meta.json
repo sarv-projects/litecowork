@@ -1,0 +1,9 @@
+{
+  "capture": "2026-12-02",
+  "host": "native-windows-x64",
+  "opencode": "v2.0.32",
+  "model": "opencode/big-pickle",
+  "prompt": "Reply with exactly the word PONG and nothing else.",
+  "result_text": "PONG",
+  "note": "Redacted live CLI JSONL; not packaged desktop E2E-01. Auth via OpenCode account; free model route."
+}

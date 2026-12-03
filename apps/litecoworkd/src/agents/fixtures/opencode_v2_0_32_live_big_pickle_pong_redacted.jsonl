@@ -1,0 +1,2 @@
+{"type":"step_start","timestamp":1796241946618,"sessionID":"ses_REDACTED","part":{"id":"prt_REDACTED","sessionID":"ses_REDACTED","messageID":"msg_REDACTED","type":"step-start","snapshot":"SNAPSHOT_REDACTED"}}
+{"type":"text","timestamp":1796241946670,"sessionID":"ses_REDACTED","part":{"id":"prt_REDACTED","sessionID":"ses_REDACTED","messageID":"msg_REDACTED","type":"text","text":"PONG","time":{"start":1796241946643,"end":1796241946670}}}

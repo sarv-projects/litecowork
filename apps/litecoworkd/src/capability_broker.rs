@@ -80,6 +80,19 @@ pub(crate) struct GoldenReadResult {
     pub truncated: bool,
 }
 
+/// Normalized, untrusted golden-write projection (no credentials).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct GoldenWriteResult {
+    pub connection_id: String,
+    pub repository: String,
+    pub issue_number: u64,
+    pub operation_id: String,
+    pub invocation_id: String,
+    pub action_digest: String,
+    pub http_status: u16,
+    pub body_bytes: usize,
+}
+
 /// Validate grant presence and repository scope before any brokered call.
 pub(crate) fn authorize_golden_read(
     connection_status: &str,

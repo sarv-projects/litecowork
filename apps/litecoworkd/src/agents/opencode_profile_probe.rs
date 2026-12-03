@@ -142,6 +142,18 @@ pub(crate) fn probe_opencode_profile(
     ) {
         Ok(version) => version,
         Err(failure) => {
+            // Temporary host-gated diagnosis for Batch 5 probe HOST_UNAVAILABLE.
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "opencode.profile_probe.version_failed",
+                    "executable": executable.display().to_string(),
+                    "cwd": cwd.display().to_string(),
+                    "failure": format!("{failure:?}"),
+                    "path_present": environment.path.is_some(),
+                    "system_root_present": environment.system_root.is_some(),
+                })
+            );
             result.failure = Some(failure);
             return result;
         }
@@ -154,11 +166,25 @@ pub(crate) fn probe_opencode_profile(
 
     let mut config = OpenCodeServerConfig::bounded(executable, cwd).with_environment(environment);
     config.protocol = protocol;
-    config.startup_timeout = Duration::from_secs(8);
-    config.request_timeout = Duration::from_secs(5);
+    // OpenCode 2.0.32 may activate location plugins before /api/model responds; a
+    // 5s request budget races that activation and falsely marks the catalog
+    // unavailable (CATALOG_UNAVAILABLE → DEGRADED offer). Bound higher, still
+    // under the overall operator handler deadline.
+    config.startup_timeout = Duration::from_secs(15);
+    config.request_timeout = Duration::from_secs(30);
     let mut server = match OpenCodeServer::spawn(config) {
         Ok(server) => server,
-        Err(_) => {
+        Err(error) => {
+            // Temporary host-gated diagnosis for Batch 5 probe HOST_UNAVAILABLE.
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "opencode.profile_probe.spawn_failed",
+                    "executable": executable.display().to_string(),
+                    "cwd": cwd.display().to_string(),
+                    "error": format!("{error:?}"),
+                })
+            );
             result.failure = Some(OpenCodeProbeFailure::HostUnavailable);
             return result;
         }
@@ -227,7 +253,10 @@ fn read_opencode_version(
         let _ = child.wait();
         return Err(OpenCodeProbeFailure::HostUnavailable);
     }
-    let deadline = started_at + Duration::from_secs(2);
+    // Job-contained cold starts of the OpenCode CLI on this host have exceeded
+    // the old 2s budget and collapsed into HOST_UNAVAILABLE. Bound higher while
+    // still under the operator handler deadline.
+    let deadline = started_at + Duration::from_secs(10);
     let mut stdout = match child.take_stdout() {
         Ok(Some(stdout)) => stdout,
         _ => {

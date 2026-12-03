@@ -35,6 +35,11 @@ pub const MAX_CONCURRENT_CONNECTIONS: usize = 8;
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
 #[cfg(windows)]
 pub const HEADER_DEADLINE: Duration = Duration::from_secs(3);
+/// Wait for the peer to begin a response header after a request is written.
+/// Matches the Operator handler ceiling so probes and other ≤60s handlers can
+/// finish before the client abandons the exchange.
+#[cfg(windows)]
+pub const RESPONSE_HEADER_DEADLINE: Duration = Duration::from_secs(60);
 #[cfg(windows)]
 pub const BODY_DEADLINE: Duration = Duration::from_secs(30);
 #[cfg(windows)]
@@ -213,14 +218,19 @@ impl WindowsIpcListener {
             .lock()
             .map_err(|_| TransportError::InvalidExchangeState)?;
         let desired_pending = pending_instance_target(self.admission.available_permits());
+        // Refill is best-effort. A transient CreateNamedPipeW failure must not
+        // take down the whole Operator endpoint when a pending instance can
+        // still admit the next peer (or when capacity is simply exhausted).
         while pending.len() < desired_pending {
-            let server = windows_local_security::create_operator_pipe(&self.pipe_name, false)
-                .map_err(TransportError::Io)?;
-            pending.push_back(server);
+            match windows_local_security::create_operator_pipe(&self.pipe_name, false) {
+                Ok(server) => pending.push_back(server),
+                Err(_) if !pending.is_empty() => break,
+                Err(_) => return Err(TransportError::CapacityExceeded),
+            }
         }
         pending
             .pop_front()
-            .ok_or(TransportError::InvalidExchangeState)
+            .ok_or(TransportError::CapacityExceeded)
     }
 }
 
@@ -392,7 +402,7 @@ impl AuthenticatedWindowsConnection {
             &mut self.stream,
             request_id,
             budget,
-            HEADER_DEADLINE,
+            RESPONSE_HEADER_DEADLINE,
             BODY_DEADLINE,
         )
         .await
@@ -419,7 +429,7 @@ impl AuthenticatedWindowsConnection {
             &mut self.stream,
             request_id,
             budget,
-            HEADER_DEADLINE,
+            RESPONSE_HEADER_DEADLINE,
             BODY_DEADLINE,
         )
         .await

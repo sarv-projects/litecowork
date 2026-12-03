@@ -1,0 +1,17 @@
+[package]
+name = "windows-operator-smoke"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "windows-operator-smoke"
+path = "src/main.rs"
+
+[dependencies]
+operator-ipc = { path = "../../crates/operator-ipc" }
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "time"] }
+
+[lints]
+workspace = true

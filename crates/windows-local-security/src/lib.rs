@@ -493,9 +493,10 @@ mod win32 {
                 QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
-                CREATE_SUSPENDED, GetCurrentProcess, GetProcessTimes, OpenProcess,
-                OpenProcessToken, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-                PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread, THREAD_SUSPEND_RESUME,
+                CREATE_BREAKAWAY_FROM_JOB, CREATE_SUSPENDED, GetCurrentProcess, GetProcessTimes,
+                OpenProcess, OpenProcessToken, OpenThread, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_SET_QUOTA, PROCESS_TERMINATE, QueryFullProcessImageNameW, ResumeThread,
+                THREAD_SUSPEND_RESUME,
             },
         },
     };
@@ -2336,7 +2337,10 @@ mod win32 {
             return Err(containment_error());
         }
 
-        command.creation_flags(CREATE_SUSPENDED);
+        // CREATE_BREAKAWAY_FROM_JOB lets the agent host leave a parent Job
+        // (Cursor/WSL terminals often wrap the daemon) so AssignProcessToJobObject
+        // can place it into this kill-on-close containment job.
+        command.creation_flags(CREATE_SUSPENDED | CREATE_BREAKAWAY_FROM_JOB);
         let mut child = command.spawn()?;
 
         // Retain the primary thread handle while the process is still
@@ -2996,7 +3000,9 @@ mod contained_child_tests {
                 thread::sleep(Duration::from_secs(60));
             }
             "exit-after-spawn" => {
-                let descendant = fixture_command("grandchild", &marker)
+                // Short-lived descendant: wait() uses CHILD_WAIT_QUIESCENCE_TIMEOUT
+                // (60s). A 60s grandchild races that deadline and flakes as TimedOut.
+                let descendant = fixture_command("short-grandchild", &marker)
                     .spawn()
                     .expect("spawn descendant");
                 // Keep the direct child alive until the fixture has started; this
@@ -3007,6 +3013,11 @@ mod contained_child_tests {
                     descendant.id().to_string(),
                 )
                 .expect("write descendant PID");
+            }
+            "short-grandchild" => {
+                fs::write(marker.with_extension("pid"), std::process::id().to_string())
+                    .expect("write descendant PID");
+                thread::sleep(Duration::from_secs(2));
             }
             "breakaway-spawner" => {
                 let mut command = fixture_command("grandchild", &marker);

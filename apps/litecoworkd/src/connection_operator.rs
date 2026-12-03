@@ -1106,7 +1106,7 @@ async fn request_golden_write(
         }
         Ok(_) => {}
     }
-    // Approval fence passed. Prove token custody before Effect admission; never POST.
+    // Approval fence passed. Prove token custody then execute the brokered POST.
     let service = Arc::clone(&state.connection_service);
     let workspace_for_resolve = projection.workspace_id.clone();
     let connection_for_resolve = projection.connection_id.clone();
@@ -1115,11 +1115,54 @@ async fn request_golden_write(
     })
     .await
     {
-        Ok(Ok(())) => no_store(operator_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "DEPENDENCY_UNAVAILABLE",
-            "Golden write Effect admission and brokered POST are not mounted",
-        )),
+        Ok(Ok(())) => {
+            let service = Arc::clone(&state.connection_service);
+            match service
+                .brokered_golden_issue_comment_post(
+                    &projection.workspace_id,
+                    &request,
+                    &required_digest,
+                )
+                .await
+            {
+                Ok(result) => no_store(
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "connection_id": result.connection_id,
+                            "repository": result.repository,
+                            "issue_number": result.issue_number,
+                            "operation_id": result.operation_id,
+                            "invocation_id": result.invocation_id,
+                            "action_digest": result.action_digest,
+                            "http_status": result.http_status,
+                            "body_bytes": result.body_bytes,
+                        })),
+                    )
+                        .into_response(),
+                ),
+                Err(crate::connection_service::ConnectError::KeystoreUnavailable)
+                | Err(crate::connection_service::ConnectError::Storage(_)) => {
+                    no_store(operator_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "DEPENDENCY_UNAVAILABLE",
+                        "Golden write token resolve failed during brokered POST",
+                    ))
+                }
+                Err(crate::connection_service::ConnectError::Broker(_)) => {
+                    no_store(operator_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "DEPENDENCY_UNAVAILABLE",
+                        "Golden write brokered POST is unavailable",
+                    ))
+                }
+                Err(_) => no_store(operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Golden write brokered POST failed",
+                )),
+            }
+        }
         Ok(Err(crate::connection_service::ConnectError::KeystoreUnavailable))
         | Ok(Err(crate::connection_service::ConnectError::Storage(_))) => no_store(operator_error(
             StatusCode::SERVICE_UNAVAILABLE,

@@ -3017,6 +3017,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "windows-operator-smoke"
+version = "0.1.0"
+dependencies = [
+ "operator-ipc",
+ "tokio",
+]
+
+[[package]]
 name = "windows-result"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

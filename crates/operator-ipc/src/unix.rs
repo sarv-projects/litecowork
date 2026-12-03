@@ -30,6 +30,10 @@ use crate::{
 pub const MAX_CONCURRENT_CONNECTIONS: usize = 8;
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
 pub const HEADER_DEADLINE: Duration = Duration::from_secs(3);
+/// Wait for the peer to begin a response header after a request is written.
+/// Matches the Operator handler ceiling so probes and other ≤60s handlers can
+/// finish before the client abandons the exchange.
+pub const RESPONSE_HEADER_DEADLINE: Duration = Duration::from_secs(60);
 pub const BODY_DEADLINE: Duration = Duration::from_secs(30);
 pub const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 
@@ -478,7 +482,7 @@ impl AuthenticatedUnixConnection {
             &mut self.stream,
             request_id,
             budget,
-            Duration::from_secs(60),
+            RESPONSE_HEADER_DEADLINE,
             BODY_DEADLINE,
         )
         .await
@@ -507,7 +511,7 @@ impl AuthenticatedUnixConnection {
             &mut self.stream,
             request_id,
             budget,
-            HEADER_DEADLINE,
+            RESPONSE_HEADER_DEADLINE,
             BODY_DEADLINE,
         )
         .await

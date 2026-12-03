@@ -6,7 +6,7 @@ use crate::agents::{
     AgentInstallation, PlanningDispatchBlocker, discover_local_installations,
     prepare_local_task_planning,
 };
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use crate::local_filesystem::open_selected_directory;
 #[cfg(test)]
 use axum::routing::patch;
@@ -27,7 +27,7 @@ use domain_task::{
     ConversationTaskOrigin, CreateStandaloneTask, PreparePlanningAssignment, ReviseTaskSpec,
     TaskService,
 };
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use domain_workspace::AddWorkspaceRoot;
 use domain_workspace::{
     ArchiveWorkspace, BeginContextDocumentPurge, ChangeReplicationPolicy,
@@ -56,7 +56,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::ffi::OsString;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use std::path::PathBuf;
 use std::{
     path::Path as FsPath,
@@ -542,6 +542,11 @@ impl OperatorIpcListener {
                 .map_err(|error| match error {
                     WindowsTransportError::PeerRejected => OperatorAcceptError::Rejected,
                     WindowsTransportError::CapacityExceeded => OperatorAcceptError::Capacity,
+                    // Pipe create/connect races under load are retryable. Only
+                    // irreversible listener loss should stop the Runtime.
+                    WindowsTransportError::Io(_) | WindowsTransportError::DeadlineExceeded => {
+                        OperatorAcceptError::Capacity
+                    }
                     _ => OperatorAcceptError::Failed,
                 }),
         }
@@ -801,7 +806,7 @@ struct WorkspaceListResponse {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 struct NativeWorkspaceRootSelectionRequest {
     workspace_id: String,
     expected_workspace_version: u64,
@@ -6982,7 +6987,219 @@ async fn create_workspace_root_from_native_selection(
     }))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// Windows local IPC counterpart to the Unix folder-picker commit. The desktop
+/// client base64url-encodes the selected path as UTF-8 (not UTF-16LE); the
+/// private locator persisted by `open_selected_directory` remains the
+/// `windows-path-u16le-b64:` form used for restart revalidation.
+#[cfg(target_os = "windows")]
+async fn create_workspace_root_from_native_selection(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<WorkspaceRootCreatedResponse>, Response> {
+    const MAX_SELECTION_BODY_BYTES: usize = 64 * 1024;
+    if body.len() > MAX_SELECTION_BODY_BYTES {
+        return Err(operator_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "INVALID_ARGUMENT",
+            "Folder selection request exceeds its size limit",
+        ));
+    }
+    let request: NativeWorkspaceRootSelectionRequest =
+        serde_json::from_slice(&body).map_err(|_| {
+            operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "Folder selection request is invalid",
+            )
+        })?;
+    let request_id = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 200
+                && value.bytes().all(|byte| byte.is_ascii_graphic())
+        })
+        .ok_or_else(|| {
+            operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "A valid Idempotency-Key is required",
+            )
+        })?;
+    if request.workspace_id.trim().is_empty()
+        || !matches!(
+            request.watch_policy.as_str(),
+            "METADATA" | "CONTENT_DIGESTS" | "SELECTED_TEXT_EXTRACTION"
+        )
+        || !matches!(
+            request.replication_policy.as_str(),
+            "NONE" | "ACTIVE_TASKS" | "SELECTED_WORKSPACE_POLICY"
+        )
+        || request.selected_path_base64.is_empty()
+        || request.selected_path_base64.len() > 44 * 1024
+    {
+        return Err(operator_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "Folder selection settings are invalid",
+        ));
+    }
+    let workspace = state
+        .store
+        .get_workspace(&request.workspace_id)
+        .map_err(|_| {
+            operator_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Workspace is unavailable",
+            )
+        })?;
+    if !workspace.is_some_and(|workspace| {
+        workspace.owner_principal_id == state.principal_id && workspace.status == "ACTIVE"
+    }) {
+        return Err(operator_error(
+            StatusCode::NOT_FOUND,
+            "NOT_FOUND",
+            "Workspace is unavailable",
+        ));
+    };
+    let raw_path = URL_SAFE_NO_PAD
+        .decode(request.selected_path_base64.as_bytes())
+        .map_err(|_| {
+            operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "Selected folder is invalid",
+            )
+        })?;
+    if raw_path.is_empty() || raw_path.len() > 32 * 1024 || raw_path.contains(&0) {
+        return Err(operator_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "Selected folder is invalid",
+        ));
+    }
+    let path_text = std::str::from_utf8(&raw_path).map_err(|_| {
+        operator_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "Selected folder is invalid",
+        )
+    })?;
+    let selected_path = PathBuf::from(path_text);
+    if !selected_path.is_absolute() {
+        return Err(operator_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "Selected folder is invalid",
+        ));
+    }
+
+    let opened = open_selected_directory(&selected_path).map_err(|_| {
+        operator_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "Selected folder could not be opened safely",
+        )
+    })?;
+    opened.revalidate().map_err(|_| {
+        operator_error(
+            StatusCode::CONFLICT,
+            "RESOURCE_IDENTITY_CHANGED",
+            "Selected folder changed before it could be added",
+        )
+    })?;
+    let identity = opened.identity();
+    let (identity_digest, file_identity) = identity.keyed_projection(&state.runtime_identity);
+    let correlation_id = idempotent_id("cor", &state.principal_id, request_id, "correlation");
+    let mut context = event_context(&state.runtime_id, &correlation_id).map_err(|_| {
+        operator_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            "Folder request could not be initialized",
+        )
+    })?;
+    context.event_id = idempotent_id("ev", &state.principal_id, request_id, "event");
+
+    let resource_id = idempotent_id("res", &state.principal_id, request_id, "resource");
+    let location_id = idempotent_id("loc", &state.principal_id, request_id, "location");
+    let locator_ref_id = idempotent_id("lr", &state.principal_id, request_id, "locator");
+    let workspace_root_id =
+        idempotent_id("wroot", &state.principal_id, request_id, "workspace-root");
+    let expected_workspace_version = request.expected_workspace_version;
+    let file_identity_binding = identity.binding_record(
+        location_id.clone(),
+        state.runtime_id.clone(),
+        state.local_incarnation_id.clone(),
+        context.recorded_at.clone(),
+    );
+    let committed = WorkspaceRootService::new(state.store.clone())
+        .add_root(AddWorkspaceRoot {
+            workspace_id: request.workspace_id,
+            expected_workspace_version: request.expected_workspace_version,
+            principal_id: state.principal_id,
+            request_id: request_id.to_owned(),
+            resource_id,
+            identity_digest,
+            file_identity,
+            location_id,
+            locator_ref_id,
+            workspace_root_id,
+            runtime_id: state.runtime_id,
+            runtime_incarnation_id: state.local_incarnation_id,
+            private_locator: opened.private_locator().to_owned(),
+            file_identity_binding,
+            display_name: opened.display_name().to_owned(),
+            watch_policy: request.watch_policy,
+            replication_policy: request.replication_policy,
+            event: context,
+        })
+        .map_err(|error| match error {
+            StoreError::Conflict {
+                expected: Some(expected),
+                actual: Some(_),
+            } if expected == expected_workspace_version => operator_error(
+                StatusCode::CONFLICT,
+                "STALE_WORKSPACE_VERSION",
+                "Workspace changed; refresh it before adding a folder",
+            ),
+            StoreError::Conflict { .. } => operator_error(
+                StatusCode::CONFLICT,
+                "CONFLICT",
+                "Folder root conflicts with current Workspace state",
+            ),
+            StoreError::NotFound => operator_error(
+                StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+                "Workspace is unavailable",
+            ),
+            StoreError::Invalid(_) => operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "Folder root request is invalid",
+            ),
+            _ => operator_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Folder root could not be saved",
+            ),
+        })?;
+    Ok(Json(WorkspaceRootCreatedResponse {
+        workspace_id: committed.root.workspace_id,
+        workspace_root_id: committed.root.workspace_root_id,
+        resource_id: committed.resource.resource_id,
+        display_name: committed.root.display_name,
+        watch_policy: committed.root.watch_policy,
+        replication_policy: committed.root.replication_policy,
+        status: committed.root.status,
+        location_availability: committed.location.availability,
+        version: committed.root.version,
+    }))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 async fn create_workspace_root_from_native_selection(
     State(_state): State<ApiState>,
     _headers: HeaderMap,
@@ -7670,11 +7887,20 @@ async fn probe_local_opencode_profile(
             "OpenCode is not available on this local Runtime",
         )
     })?;
-    let cwd = std::env::current_dir().map_err(|_| {
+    // Probe cwd must not be the daemon process directory. OpenCode walks the
+    // serve working directory for location plugins; launching from
+    // `target/release` (WMI CurrentDirectory) races `/api/model` with a huge
+    // tree walk and returns 503 plugin-activation failures. Use a throwaway
+    // empty directory owned by this probe instead.
+    let cwd = std::env::temp_dir().join(format!(
+        "litecowork-opencode-probe-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&cwd).map_err(|_| {
         operator_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "AGENT_UNAVAILABLE",
-            "The local Runtime working directory is unavailable",
+            "The local Runtime probe working directory is unavailable",
         )
     })?;
     let environment = crate::agents::opencode_native_environment();
@@ -7692,6 +7918,36 @@ async fn probe_local_opencode_profile(
             display_name: "OpenCode".to_owned(),
             discovered_at: observed_at.clone(),
         };
+        // AgentEndpoint identity is immutable once inserted (including
+        // protocol_version/capabilities). Admit the stable row once before the
+        // local binding FK check—same order as Codex. Live probe observations
+        // (including protocol_version) live on the Runtime offer constraints.
+        let endpoint = AgentEndpointRecord {
+            endpoint_id: endpoint_id.clone(),
+            agent_profile_id: profile_id.clone(),
+            protocol: "API".to_owned(),
+            topology: "PROCESS_ADAPTER".to_owned(),
+            protocol_version: None,
+            capabilities: opencode_endpoint_capabilities(None),
+        };
+        let existing = state_for_probe
+            .store
+            .list_agent_profiles(
+                &state_for_probe.principal_id,
+                &scoped_workspace,
+                &observed_at,
+            )
+            .map_err(|error| map_agent_store_error(error, "Agent profile could not be read"))?
+            .into_iter()
+            .find(|entry| entry.profile.agent_profile_id == profile_id);
+        let stable_profile = existing.map_or(profile, |entry| entry.profile);
+        state_for_probe
+            .store
+            .put_agent_profile(stable_profile, vec![endpoint])
+            .map_err(|error| {
+                map_agent_store_error(error, "OpenCode profile identity could not be recorded")
+            })?;
+
         // Register the Runtime-local endpoint locator the supervisor will
         // dispatch before the probe. It is re-validated as the same canonical
         // path at dispatch time, so probe/dispatch executable drift fails closed.
@@ -7721,34 +7977,6 @@ async fn probe_local_opencode_profile(
                 "Probe time could not be recorded",
             )
         })?;
-
-        // Write the endpoint after the probe so its declared capabilities and
-        // protocol version reflect the exact observed CLI version.
-        let endpoint = AgentEndpointRecord {
-            endpoint_id: endpoint_id.clone(),
-            agent_profile_id: profile_id.clone(),
-            protocol: "API".to_owned(),
-            topology: "PROCESS_ADAPTER".to_owned(),
-            protocol_version: probe.protocol_version.clone(),
-            capabilities: opencode_endpoint_capabilities(probe.protocol_version.as_deref()),
-        };
-        let existing = state_for_probe
-            .store
-            .list_agent_profiles(
-                &state_for_probe.principal_id,
-                &scoped_workspace,
-                &observed_at,
-            )
-            .map_err(|error| map_agent_store_error(error, "Agent profile could not be read"))?
-            .into_iter()
-            .find(|entry| entry.profile.agent_profile_id == profile_id);
-        let stable_profile = existing.map_or(profile, |entry| entry.profile);
-        state_for_probe
-            .store
-            .put_agent_profile(stable_profile, vec![endpoint])
-            .map_err(|error| {
-                map_agent_store_error(error, "OpenCode profile identity could not be recorded")
-            })?;
 
         // Offer compatibility is computed, never hard-coded. Only the exact
         // accepted route (2.0.32, a complete probe and an observed host stop)

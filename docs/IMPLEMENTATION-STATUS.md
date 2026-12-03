@@ -7,9 +7,19 @@ The current verification section below supersedes older dated worktree snapshots
 
 For the current checkout inventory, open release journeys and the scope of the documentation review, see [the November 29 documentation re-audit](audit/DOCUMENTATION-REAUDIT-2026-11-29.md).
 
+## 2026-12-02 current verification — repair batches 1–6 progress (CODE / host)
+
+- **Full UI suite (latest completed aggregate):** from `apps/litecowork-ui`, `pnpm test` on this WSL host (Node **24.22.1** / pnpm **12.10.1**) completed **797 passed / 0 failed / 0 skipped** (~246s). This supersedes the prior completed red aggregate **713 passed / 15 failed / 5 skipped**. It is not packaged Tauri INTEGRATED/QUALIFIED and is not Windows/Linux USER evidence. Exact log: see [CURRENT-RUN.md](../CURRENT-RUN.md).
+- **Route inventory:** `python3 scripts/audit_served_routes.py` — served_openapi=**202** / served_outside_openapi=**4** / target_only=**43** (matches composed router; 245 OpenAPI operations).
+- **Contract validators:** `validate_architecture.py` passed (1 warning: `openapi-spec-validator` package not installed in this env); `validate_design_owner_consistency.py` **0 issues** (392 docs); feature packages **21/21** structural; `audit_v1_design_depth.py --strict` findings=**0** (routes=245 served=202 target=43); `audit_v1_contracts.py` errors=**0**; `PYTHONPATH=. python3 tests/test_architecture_validator.py` **14/14**; `pnpm run api:check` and `tsc --noEmit` exit **0**.
+- **Native Windows privacy SYSTEM:** `windows-local-security` **38/38** via PowerShell (includes DACL/`READ_CONTROL`); quiescence flake fixed (`short-grandchild`).
+- **OpenCode pin + live CLI:** v2.0.32 Linux+Windows; redacted live `opencode/big-pickle` PONG fixture captured (001-T23 progress). Not packaged E2E-01.
+- **Linux held Bubblewrap Operator prepare:** host Ready; live `attempt_prepare_isolation_live_held_bubblewrap_attests` **1/1**. Not packaged E2E-04 QUALIFIED.
+- **Still open for release:** packaged OpenCode E2E-01 on declared OS rows; GitHub App (`LITECOWORK_GITHUB_APP_CLIENT_ID`) for E2E-05; B-35 Windows Env; owner B-43/B-44; W1–W9 after E2E QUALIFIED cells. No QUALIFIED claim from this slice.
+
 ## 2026-11-29 UI baseline test-contract corrections — CODE
 
-Two previously reproduced failures in the last completed full UI suite were stale test expectations, not production regressions. The Settings test now checks the current single `NAVIGATION_ROUTES` registry used by `NavigationDirectory`; the packaging test now evaluates Debian under an explicit Linux host and Windows-target installer defaults independently of the host. Focused current-host results are **8/8** and **12/12** respectively on Node 22.23.1. The full suite has not been rerun, so its last completed aggregate remains **713 passed / 15 failed / 5 skipped**; no failure-count reduction is inferred until the aggregate is repeated. SSR-loader, mounted browser-flow and narrow-drawer focus failures remain open for reproduction. Exact commands and boundaries are in [CURRENT-RUN.md](../CURRENT-RUN.md).
+Two previously reproduced failures in the then-latest full UI suite were stale test expectations, not production regressions. The Settings test now checks the current single `NAVIGATION_ROUTES` registry used by `NavigationDirectory`; the packaging test now evaluates Debian under an explicit Linux host and Windows-target installer defaults independently of the host. Focused current-host results were **8/8** and **12/12** respectively on Node 22.23.1. The 2026-12-02 full-suite rerun above supersedes the then-recorded **713/15/5** aggregate. Exact commands and boundaries are in [CURRENT-RUN.md](../CURRENT-RUN.md).
 
 ## 2026-11-29 Right-workspace correction (Feature 008-T34 / A-156) — CODE/UI
 

@@ -31,7 +31,13 @@ pub(crate) struct LiveOpenCodeProbe;
 impl DescriptorProbe for LiveOpenCodeProbe {
     fn probe(&self) -> Option<OpenCodeProfileProbe> {
         let executable = crate::agents::resolve_opencode_executable()?;
-        let cwd = std::env::current_dir().ok()?;
+        // Keep descriptor refresh off the daemon cwd — same location-plugin
+        // race as the Operator profile probe (empty throwaway directory).
+        let cwd = std::env::temp_dir().join(format!(
+            "litecowork-opencode-desc-probe-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&cwd).ok()?;
         Some(crate::agents::probe_opencode_profile(
             &executable,
             &cwd,

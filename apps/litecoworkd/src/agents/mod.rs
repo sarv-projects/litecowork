@@ -6,6 +6,7 @@
 
 pub(crate) mod acp_client;
 pub(crate) mod acp_registry;
+pub(crate) mod acp_subprocess;
 pub(crate) mod adapter;
 pub(crate) mod adapter_factory;
 pub(crate) mod auth_service;
@@ -48,6 +49,7 @@ pub(crate) use codex_profile_probe::{
 };
 pub(crate) use native_provider::{
     OfferAdmission, opencode_offer_admission, resolve_opencode_executable,
+    strip_windows_extended_path_prefix,
 };
 pub(crate) use opencode_profile_probe::{opencode_native_environment, probe_opencode_profile};
 pub(crate) use opencode_server::{

@@ -578,6 +578,11 @@ impl OpenCodeAdapter {
         self.server
     }
 
+    /// Runtime-local access for host-gated session model pin before prompt.
+    pub(crate) fn server_mut(&mut self) -> &mut OpenCodeServer {
+        &mut self.server
+    }
+
     /// Attach the per-turn Stop signal the drive loop observes.
     pub(crate) fn with_cancel(mut self, cancel: CancelSignal) -> Self {
         self.cancel = Some(cancel);
@@ -662,7 +667,19 @@ impl AgentAdapter for OpenCodeAdapter {
                 native_message_id,
                 context,
             )
-            .map_err(Self::map_transport_error)?;
+            .map_err(|error| {
+                // Temporary host-gated diagnosis for Batch 5 E2E-01 Send path.
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "conversation.opencode_send_context.failed",
+                        "native_session_id": native_session_id,
+                        "native_message_id": native_message_id,
+                        "error": format!("{error:?}"),
+                    })
+                );
+                Self::map_transport_error(error)
+            })?;
         self.pending_stream = Some(stream);
         Ok(())
     }
@@ -691,11 +708,12 @@ impl AgentAdapter for OpenCodeAdapter {
                 .abort_session(native_session_id)
                 .unwrap_or(false)
         };
+        let started = Instant::now();
         let observation = drive_opencode_stream_observed_with_control(
             &mut stream,
             &mut normalizer,
             budget,
-            Instant::now(),
+            started,
             cancel.as_ref(),
             &mut interrupt,
             observer.as_deref_mut().map(|o| o as &mut dyn TurnObserver),
@@ -705,6 +723,24 @@ impl AgentAdapter for OpenCodeAdapter {
             observer.finish();
         }
         self.last_counters = normalizer.counters();
+        if observation.is_err() {
+            // Temporary host-gated diagnosis for Batch 5 E2E-01 stream failures.
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "conversation.opencode_drive_turn.counters",
+                    "native_session_id": native_session_id,
+                    "elapsed_ms": started.elapsed().as_millis(),
+                    "unknown": self.last_counters.unknown,
+                    "foreign_session": self.last_counters.foreign_session,
+                    "uncorrelated": self.last_counters.uncorrelated,
+                    "outcome": match &observation {
+                        Ok(other) => format!("{other:?}"),
+                        Err(failure) => format!("Err({})", failure.reason_code()),
+                    },
+                })
+            );
+        }
         observation
     }
 
@@ -890,7 +926,22 @@ fn drive_opencode_stream_observed_with_control<S: RawEventSource>(
                 // idle watchdog so a busy-but-noisy stream is not cut off.
                 idle_deadline = Instant::now() + budget.idle_timeout;
                 let event_type = event.event_type.as_deref();
+                let envelope_type = event
+                    .data
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
                 let normalized = normalizer.normalize(event_type, &event.data);
+                if normalized.is_none() {
+                    // Temporary host-gated diagnosis: count which envelopes drop.
+                    eprintln!(
+                        "{}",
+                        serde_json::json!({
+                            "event": "conversation.opencode_drive_turn.dropped_frame",
+                            "envelope_type": envelope_type,
+                        })
+                    );
+                }
                 if let (Some(observer), Some(normalized)) = (observer.as_deref_mut(), &normalized) {
                     observer.on_event(normalized);
                 }
@@ -937,9 +988,29 @@ fn drive_opencode_stream_observed_with_control<S: RawEventSource>(
                 if stopping {
                     return Ok(TurnObservation::StopUnconfirmed);
                 }
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "conversation.opencode_drive_turn.stream_error",
+                        "error": "StreamClosed",
+                        "saw_text": saw_text,
+                        "answer_len": answer_text.len(),
+                    })
+                );
                 return Err(TurnFailure::Transport);
             }
-            Err(error) => return Err(OpenCodeAdapter::map_transport_error(error)),
+            Err(error) => {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({
+                        "event": "conversation.opencode_drive_turn.stream_error",
+                        "error": format!("{error:?}"),
+                        "saw_text": saw_text,
+                        "answer_len": answer_text.len(),
+                    })
+                );
+                return Err(OpenCodeAdapter::map_transport_error(error));
+            }
         }
     }
 }
@@ -1308,6 +1379,40 @@ mod selected_adapter_conversation_opencode_turn_fixture_tests {
         };
         let observation =
             drive_opencode_stream(&mut QuietSource, &mut normalizer, budget, Instant::now());
+        assert_eq!(observation, Err(TurnFailure::Timeout));
+    }
+
+    #[test]
+    fn selected_adapter_conversation_timeout_after_provisional_text_does_not_complete() {
+        // Batch-1 exit: streamed text is provisional until execution settles.
+        // Idle/hard timeout after partial text must be Timeout — never Completed
+        // from provisional text and never CANCELLED fabricated from EOF.
+        let mut frames = std::collections::VecDeque::new();
+        frames.push_back(Ok(Some(RawEvent {
+            event_type: Some("session.text.delta".to_owned()),
+            data: json!({"id":"evt_delta","created":1,"type":"session.text.delta","data":{
+                "sessionID":FIXTURE_SESSION,"assistantMessageID":"m","ordinal":0,"delta":"partial"}}),
+        })));
+        let mut source = ScriptedSource {
+            frames,
+            then_quiet: true,
+        };
+        let mut normalizer = OpenCodeEventNormalizer::new(FIXTURE_SESSION);
+        let budget = StreamBudget {
+            idle_timeout: Duration::from_millis(40),
+            poll_interval: Duration::from_millis(5),
+            hard_ceiling: Duration::from_secs(2),
+            ..StreamBudget::default()
+        };
+        let observation =
+            drive_opencode_stream_cancellable(
+                &mut source,
+                &mut normalizer,
+                budget,
+                Instant::now(),
+                None,
+                &mut || false,
+            );
         assert_eq!(observation, Err(TurnFailure::Timeout));
     }
 

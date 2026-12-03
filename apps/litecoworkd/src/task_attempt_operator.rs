@@ -122,10 +122,18 @@ async fn prepare_task_attempt_isolation(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (workspace_id, idempotency);
-        return operator_error(
+        let probe = crate::windows_environment_provider::probe_windows_isolation_provider();
+        return operator_error_with_details(
             StatusCode::SERVICE_UNAVAILABLE,
             "DEPENDENCY_UNAVAILABLE",
-            "Attempt isolation preparation requires Linux Bubblewrap held scope",
+            "Attempt isolation preparation requires full OS containment (B-35 Windows AppContainer/WFP boundary is not yet active)",
+            Some(serde_json::json!({
+                "provider_kind": crate::windows_environment_provider::WINDOWS_PROVIDER_KIND,
+                "job_object_available": probe.job_object_available,
+                "dacl_restriction_available": probe.dacl_restriction_available,
+                "appcontainer_network_enforced": probe.appcontainer_network_enforced,
+                "reasons": probe.reasons,
+            })),
         );
     }
     #[cfg(target_os = "linux")]
@@ -160,6 +168,22 @@ async fn prepare_task_attempt_isolation(
     let staging_parent = std::env::temp_dir()
         .join("litecowork-attempt-prep")
         .join(&attempt_id);
+    if let Err(error) = std::fs::create_dir_all(&staging_parent) {
+        return operator_error_with_details(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DEPENDENCY_UNAVAILABLE",
+            "Attempt isolation preparation could not create the Attempt-private staging parent",
+            Some(serde_json::json!({
+                "staging_parent": staging_parent,
+                "create_dir": error.to_string()
+            })),
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&staging_parent, std::fs::Permissions::from_mode(0o700));
+    }
     let plan_request = crate::linux_environment_provider::AttemptHeldLaunchPlanRequest {
         workspace_id: workspace_id.clone(),
         task_id: task_id.clone(),
@@ -291,47 +315,45 @@ async fn prepare_task_attempt_isolation(
                 );
             }
         };
-        if let Err(error) = storage_sqlite::SqliteEnvironmentStore::new(state.store.clone())
-            .persist_prepared_attempt_private(environment)
-        {
-            return operator_error_with_details(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "DEPENDENCY_UNAVAILABLE",
-                "Attempt isolation preparation could not persist the READY ATTEMPT_PRIVATE Environment for admit reuse",
-                Some(serde_json::json!({
-                    "attempt_id": attempt_id,
-                    "environment_id": environment_id,
-                    "environment_persist": error.to_string()
-                })),
-            );
-        }
+        // IsolationAttestation is the admit gate. Persisting READY ATTEMPT_PRIVATE for
+        // reuse shares deferred FKs with Attempt rows that admit inserts in the same
+        // transaction; a solo Environment write can be rejected by SQLite. Keep the
+        // held attest receipt even when that optional reuse row cannot land yet.
+        let environment_persist_error =
+            match storage_sqlite::SqliteEnvironmentStore::new(state.store.clone())
+                .persist_prepared_attempt_private(environment)
+            {
+                Ok(()) => None,
+                Err(error) => Some(error.to_string()),
+            };
         // Keep the held scope alive for the response construction window; drop ends
         // ownership without claiming Attempt admission or native harness start.
         drop(held);
-        return (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "attempt_id": attempt_id,
-                "environment_id": attestation.environment_id,
-                "workspace_id": attestation.workspace_id,
-                "task_id": attestation.task_id,
-                "runtime_id": attestation.runtime_id,
-                "runtime_incarnation_id": attestation.runtime_incarnation_id,
-                "normalized_policy_digest": attestation.normalized_policy_digest,
-                "pinned_input_set_digest": attestation.pinned_input_set_digest,
-                "readable_root_set_digest": attestation.readable_root_set_digest,
-                "writable_root_set_digest": attestation.writable_root_set_digest,
-                "filesystem_enforcement": attestation.filesystem_enforcement,
-                "process_tree_enforcement": attestation.process_tree_enforcement,
-                "network_enforcement": attestation.network_enforcement,
-                "resource_limit_enforcement": attestation.resource_limit_enforcement,
-                "observed_at_ms": attestation.observed_at_ms,
-                "expires_at_ms": attestation.expires_at_ms,
-                "idempotency_key": idempotency,
-                "request_digest": request_digest,
-            })),
-        )
-            .into_response()
+        let mut body = serde_json::json!({
+            "attempt_id": attempt_id,
+            "environment_id": attestation.environment_id,
+            "workspace_id": attestation.workspace_id,
+            "task_id": attestation.task_id,
+            "runtime_id": attestation.runtime_id,
+            "runtime_incarnation_id": attestation.runtime_incarnation_id,
+            "normalized_policy_digest": attestation.normalized_policy_digest,
+            "pinned_input_set_digest": attestation.pinned_input_set_digest,
+            "readable_root_set_digest": attestation.readable_root_set_digest,
+            "writable_root_set_digest": attestation.writable_root_set_digest,
+            "filesystem_enforcement": attestation.filesystem_enforcement,
+            "process_tree_enforcement": attestation.process_tree_enforcement,
+            "network_enforcement": attestation.network_enforcement,
+            "resource_limit_enforcement": attestation.resource_limit_enforcement,
+            "observed_at_ms": attestation.observed_at_ms,
+            "expires_at_ms": attestation.expires_at_ms,
+            "idempotency_key": idempotency,
+            "request_digest": request_digest,
+            "attempt_private_environment_persisted": environment_persist_error.is_none(),
+        });
+        if let Some(detail) = environment_persist_error {
+            body["attempt_private_environment_persist_error"] = serde_json::json!(detail);
+        }
+        return (StatusCode::OK, Json(body)).into_response()
     }
 }
 
@@ -1778,6 +1800,173 @@ mod task_attempt_operator_tests {
             .expect("prepare response");
         assert_eq!(prepare.status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(prepare.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    /// Live prepare→attest on a host with Ready held Bubblewrap + journal/attestation stores.
+    /// Not packaged E2E-04 QUALIFIED; proves Operator prepare no longer 503s solely on
+    /// missing systemd-user when stores are wired.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn attempt_prepare_isolation_live_held_bubblewrap_attests() {
+        use crate::environment_isolation::RuntimeLocalIsolationStore;
+        use crate::linux_environment_provider::{
+            HeldScopePrerequisiteStatus, held_scope_prerequisite_status,
+        };
+
+        match held_scope_prerequisite_status() {
+            HeldScopePrerequisiteStatus::Ready { .. } => {}
+            HeldScopePrerequisiteStatus::Unavailable(reason) => {
+                panic!("live prepare requires Ready held scope on this host: {reason}");
+            }
+        }
+
+        let directory = tempfile::tempdir().expect("live prepare fixture");
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+                .expect("restrict live prepare fixture directory");
+        }
+        let store = SqliteWorkspaceStore::open(
+            directory.path().join("state.sqlite3"),
+            Arc::new(FileBlobStore::new(directory.path().join("blobs"), TestKeys)),
+            SqliteConfig {
+                writer_queue_capacity: 4,
+                busy_timeout: std::time::Duration::from_secs(2),
+            },
+        )
+        .expect("SQLite store opens");
+        let workspace_id = "workspace-live-prepare".to_owned();
+        WorkspaceService::new(store.clone())
+            .create(CreateWorkspace {
+                workspace_id: workspace_id.clone(),
+                name: "Live prepare".to_owned(),
+                owner_principal_id: "principal-1".to_owned(),
+                event: domain_workspace::EventContext {
+                    event_id: "event-live-prepare".to_owned(),
+                    origin_runtime_id: "runtime-local".to_owned(),
+                    hlc_timestamp: "2026-12-02T00:00:00Z".to_owned(),
+                    correlation_id: "correlation-live-prepare".to_owned(),
+                    causation_id: None,
+                    recorded_at: "2026-12-02T00:00:00Z".to_owned(),
+                },
+            })
+            .expect("workspace");
+        {
+            use rusqlite::Connection;
+            let connection = Connection::open(directory.path().join("state.sqlite3"))
+                .expect("open live prepare fixture db");
+            connection
+                .execute_batch(
+                    "PRAGMA foreign_keys = OFF;
+                     INSERT INTO runtimes(runtime_id,device_identity_json,runtime_version,platform,architecture,roles_json,trust_zone,availability,startup_policy,current_incarnation_id,resource_capacity_json,last_seen,version)
+                     VALUES('runtime-local','{}','0.1','linux','x86_64','[\"OPERATOR_ENDPOINT\"]','PERSONAL_DEVICE','ONLINE','MANUAL','incarnation-local','{}','2026-12-02T00:00:00Z',1);
+                     INSERT INTO runtime_incarnations(runtime_incarnation_id,runtime_id,process_started_at,litecowork_version,recovered_from_unclean_shutdown,recovery_state,ready_at,version)
+                     VALUES('incarnation-local','runtime-local','2026-12-02T00:00:00Z','0.1',0,'READY','2026-12-02T00:00:00Z',1);
+                     INSERT INTO tasks(
+                        task_id,workspace_id,current_spec_revision,status,lead_agent_binding_id,
+                        blocking_conditions_json,priority,created_by_json,created_at,updated_at,version
+                     ) VALUES (
+                        'task-live-prepare','workspace-live-prepare',1,'READY','binding-live',
+                        '[]','NORMAL','{\"principal_id\":\"principal-1\",\"kind\":\"USER\"}',
+                        '2026-12-02T00:00:00Z','2026-12-02T00:00:00Z',1
+                     );",
+                )
+                .expect("seed live prepare Task + Runtime");
+        }
+        let isolation_store = Arc::new(
+            RuntimeLocalIsolationStore::open(
+                directory.path(),
+                "runtime-local",
+                "incarnation-local",
+            )
+            .expect("isolation store"),
+        );
+        let preparation_journal = Arc::new(
+            crate::environment_isolation::RuntimeLocalPreparationJournal::open(
+                directory.path(),
+                "runtime-local",
+            )
+            .expect("journal"),
+        );
+        let router = routes_with_state::<TestApiState>().with_state(TestApiState {
+            store,
+            principal_id: "principal-1".to_owned(),
+            runtime_id: "runtime-local".to_owned(),
+            local_incarnation_id: "incarnation-local".to_owned(),
+            runtime_identity: Arc::new(
+                storage_sqlite::RuntimeOsPrincipalIdentity::test_support("runtime-local")
+                    .expect("test OS identity"),
+            ),
+            isolation_store: Some(isolation_store),
+            preparation_journal: Some(preparation_journal),
+        });
+
+        let mut prepare = Request::builder()
+            .method("POST")
+            .uri("/v1/tasks/task-live-prepare/attempts/prepare-isolation")
+            .header("idempotency-key", "idem-live-prepare-1")
+            .body(Body::empty())
+            .expect("request");
+        prepare.headers_mut().insert(
+            "x-workspace-id",
+            HeaderValue::from_str(&workspace_id).expect("workspace header"),
+        );
+        prepare.extensions_mut().insert(AuthenticatedLocalPeer);
+        let prepare = router.oneshot(prepare).await.expect("prepare response");
+        let status = prepare.status();
+        assert_eq!(prepare.headers()[header::CACHE_CONTROL], "no-store");
+        let body = axum::body::to_bytes(prepare.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let payload: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "live held Bubblewrap prepare must attest, not {status}; body={payload}"
+        );
+        assert_eq!(
+            payload["workspace_id"].as_str(),
+            Some(workspace_id.as_str())
+        );
+        assert_eq!(payload["task_id"].as_str(), Some("task-live-prepare"));
+        assert!(
+            payload["attempt_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("attempt-")),
+            "attempt_id present"
+        );
+        assert!(
+            payload["environment_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("environment-")),
+            "environment_id present"
+        );
+        assert_eq!(
+            payload["filesystem_enforcement"].as_str(),
+            Some("ENFORCED"),
+            "filesystem must be ENFORCED on live held prepare"
+        );
+        assert_eq!(
+            payload["process_tree_enforcement"].as_str(),
+            Some("ENFORCED"),
+            "process tree must be ENFORCED on live held prepare"
+        );
+        // Network may stay UNKNOWN when /proc ns/net observation cannot prove a
+        // distinct namespace (common on some WSL kernels); never invent ENFORCED.
+        let network = payload["network_enforcement"].as_str();
+        assert!(
+            matches!(network, Some("ENFORCED") | Some("UNKNOWN")),
+            "network_enforcement honest ENFORCED|UNKNOWN, got {network:?}; body={payload}"
+        );
+        let resources = payload["resource_limit_enforcement"].as_str();
+        assert!(
+            matches!(resources, Some("ENFORCED") | Some("UNKNOWN")),
+            "resource_limit_enforcement honest ENFORCED|UNKNOWN, got {resources:?}; body={payload}"
+        );
+        assert!(
+            payload["attempt_private_environment_persisted"].as_bool().is_some(),
+            "attempt_private_environment_persisted flag present; body={payload}"
+        );
     }
 
     #[tokio::test]

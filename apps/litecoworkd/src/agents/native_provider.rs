@@ -111,23 +111,34 @@ pub(crate) fn resolve_opencode_executable() -> Option<std::path::PathBuf> {
 
     #[cfg(windows)]
     {
-        if let Some(user_profile) = std::env::var_os("USERPROFILE") {
-            let bun_bin = std::path::PathBuf::from(&user_profile)
-                .join(".bun")
-                .join("bin");
-            candidates.push(bun_bin.join("opencode.exe"));
-            candidates.push(bun_bin.join("opencode.cmd"));
+        // Prefer the pinned OpenCode 2.0.32 install locations before older bun
+        // stubs (historically ~2.0.15) that would otherwise win and fail admission.
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let base = std::path::PathBuf::from(&local_app_data);
+            let pi_node = base.join("pi-node").join("current");
+            candidates.push(
+                pi_node
+                    .join("node_modules")
+                    .join("@opencode")
+                    .join("cli")
+                    .join("bin")
+                    .join("opencode.exe"),
+            );
+            candidates.push(pi_node.join("opencode.cmd"));
+            candidates.push(pi_node.join("opencode.exe"));
+            candidates.push(base.join("Programs").join("opencode").join("opencode.exe"));
         }
         if let Some(app_data) = std::env::var_os("APPDATA") {
             let npm = std::path::PathBuf::from(&app_data).join("npm");
             candidates.push(npm.join("opencode.cmd"));
             candidates.push(npm.join("opencode.exe"));
         }
-        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
-            let base = std::path::PathBuf::from(&local_app_data);
-            candidates.push(base.join("pi-node").join("current").join("opencode.cmd"));
-            candidates.push(base.join("pi-node").join("current").join("opencode.exe"));
-            candidates.push(base.join("Programs").join("opencode").join("opencode.exe"));
+        if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+            let bun_bin = std::path::PathBuf::from(&user_profile)
+                .join(".bun")
+                .join("bin");
+            candidates.push(bun_bin.join("opencode.exe"));
+            candidates.push(bun_bin.join("opencode.cmd"));
         }
     }
 
@@ -144,8 +155,39 @@ pub(crate) fn resolve_opencode_executable() -> Option<std::path::PathBuf> {
 
     candidates.into_iter().find_map(|candidate| {
         let canonical = std::fs::canonicalize(candidate).ok()?;
-        canonical.is_file().then_some(canonical)
+        if !canonical.is_file() {
+            return None;
+        }
+        // Windows `canonicalize` yields `\\?\` extended paths. CreateProcess /
+        // job-contained AgentChild spawns have flaked on that form for the
+        // OpenCode CLI; strip the prefix for the Runtime-local locator.
+        Some(strip_windows_extended_path_prefix(canonical))
     })
+}
+
+/// Drops a Windows `\\?\` / `\\?\UNC\` prefix when present. Other platforms
+/// return the path unchanged. Used after `canonicalize` so probe registration
+/// and Conversation dispatch compare the same CreateProcess-friendly form.
+pub(crate) fn strip_windows_extended_path_prefix(path: std::path::PathBuf) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        const EXTENDED: &str = r"\\?\";
+        const EXTENDED_UNC: &str = r"\\?\UNC\";
+        let Some(text) = path.to_str() else {
+            return path;
+        };
+        if let Some(rest) = text.strip_prefix(EXTENDED_UNC) {
+            return std::path::PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(EXTENDED) {
+            return std::path::PathBuf::from(rest);
+        }
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
 }
 
 #[cfg(test)]

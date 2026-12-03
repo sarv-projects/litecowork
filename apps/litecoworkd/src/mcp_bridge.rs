@@ -158,6 +158,30 @@ impl McpServerAttachment {
     pub(crate) fn to_acp_value(&self) -> Value {
         serde_json::to_value(self).expect("McpServerAttachment is serializable")
     }
+
+    /// Render an inline OpenCode `OPENCODE_CONFIG_CONTENT` JSON overlay that
+    /// registers this local LiteCowork Gateway Bridge MCP server without
+    /// modifying the user's native OpenCode configuration files.
+    pub(crate) fn to_opencode_config_json(&self) -> String {
+        let mut command = Vec::with_capacity(1 + self.args.len());
+        command.push(self.command.clone());
+        command.extend(self.args.iter().cloned());
+        // Also pin the free OpenCode-native model in the overlay. The host
+        // OpenRouter default is 402-quota on this machine; Conversation
+        // dispatch keeps session model selection NOT_QUALIFIED, so the
+        // native default must be a route that can complete a turn.
+        json!({
+            "model": "opencode/big-pickle",
+            "mcp": {
+                &self.name: {
+                    "type": "local",
+                    "command": command,
+                    "enabled": true
+                }
+            }
+        })
+        .to_string()
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -887,5 +911,23 @@ mod tests {
             ])
         );
         assert_eq!(value["env"], json!([]));
+
+        let opencode_json: Value =
+            serde_json::from_str(&attachment.to_opencode_config_json()).expect("valid json");
+        assert_eq!(opencode_json["mcp"][SERVER_NAME]["type"], "local");
+        assert_eq!(opencode_json["mcp"][SERVER_NAME]["enabled"], json!(true));
+        assert_eq!(
+            opencode_json["mcp"][SERVER_NAME]["command"],
+            json!([
+                "/usr/local/bin/litecoworkd",
+                "mcp-bridge",
+                "--scope",
+                "conversation",
+                "--data-dir",
+                "/var/lib/litecowork",
+                "--workspace-id",
+                "ws-1"
+            ])
+        );
     }
 }

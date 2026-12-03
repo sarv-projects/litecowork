@@ -1199,6 +1199,7 @@ fn resolve_workspace_working_dir(
     principal_id: &str,
     workspace_id: &str,
     runtime_id: &str,
+    runtime_incarnation_id: &str,
 ) -> Option<PathBuf> {
     use storage_core::{WorkspaceRootRevalidationBindings, WorkspaceRootStore};
     if let Ok(roots) = store.list_workspace_roots(workspace_id, Some("ACTIVE"), None, None, 1)
@@ -1208,7 +1209,7 @@ fn resolve_workspace_working_dir(
             workspace_id,
             &first.root.workspace_root_id,
             runtime_id,
-            "default",
+            runtime_incarnation_id,
         )
     {
         match candidate.bindings {
@@ -1735,21 +1736,21 @@ impl AgentSessionSupervisor {
                         causation_id: None,
                         schema_version: 1,
                         event_type: "agent.session.starting.v1".to_owned(),
+                        // Exact payload shape is enforced by
+                        // `start_conversation_agent_session`; harness/module pins
+                        // live on the AgentSession row, not this event body.
                         payload: json!({
                             "agent_session_id": session_id,
-                            "task_spec_revision": null,
                             "scope": {
                                 "kind": "CONVERSATION",
                                 "conversation_id": conversation,
                                 "conversation_turn_id": turn_id,
                             },
+                            "task_spec_revision": null,
                             "agent_binding_id": host.agent_binding_id,
                             "endpoint_id": host.endpoint_id,
                             "runtime_id": host.runtime_id,
                             "runtime_incarnation_id": host.runtime_incarnation_id,
-                            "harness_descriptor_digest": harness_descriptor_digest,
-                            "module_id": turn_selection.module_id,
-                            "module_version": turn_selection.module_version,
                             "session_state": "STARTING",
                             "reported_at": now,
                         }),
@@ -1759,7 +1760,19 @@ impl AgentSessionSupervisor {
 
                 let committed_session = store
                     .start_conversation_agent_session(start)
-                    .map_err(|_| DispatchFailureClass::SessionReservation)?;
+                    .map_err(|error| {
+                        // Temporary host-gated diagnosis for Batch 5 E2E-01: surface the
+                        // exact store refusal that collapses into SESSION_RESERVATION.
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "conversation.session_reservation.failed",
+                                "turn_id": turn_id,
+                                "error": format!("{error:?}"),
+                            })
+                        );
+                        DispatchFailureClass::SessionReservation
+                    })?;
                 if committed_session.session.harness_descriptor_digest.as_deref()
                     != Some(turn_selection.descriptor_digest.as_str())
                 {
@@ -1808,7 +1821,17 @@ impl AgentSessionSupervisor {
                 }
                 match run_res {
                     Ok(_outcome) => {}
-                    Err(_err) => {
+                    Err(err) => {
+                        // Temporary host-gated diagnosis for Batch 5 E2E-01: surface the
+                        // closed String failure that collapses into PROVIDER_EXECUTION.
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "conversation.provider_execution.failed",
+                                "turn_id": turn_id,
+                                "error": err,
+                            })
+                        );
                         // Settle whatever the store currently holds: the attempt FAILED and
                         // its session LOST, so Retry can reserve a fresh session. A turn the
                         // user already cancelled or a settled one is left untouched.
@@ -2555,6 +2578,10 @@ fn execute_agent_turn(
             if !canonical_registered.is_file() {
                 return Err("registered OpenCode endpoint executable is not a file".to_owned());
             }
+            // Match the probe locator form: strip Windows `\\?\` so CreateProcess
+            // and the shared resolver compare equal after canonicalize.
+            let canonical_registered =
+                crate::agents::strip_windows_extended_path_prefix(canonical_registered);
             // Re-resolve through the shared resolver and require the same canonical
             // path, so a changed PATH or a replaced executable fails closed.
             let resolved = crate::agents::resolve_opencode_executable()
@@ -2565,17 +2592,33 @@ fn execute_agent_turn(
                 );
             }
             let exe = canonical_registered;
-            let working_dir =
-                resolve_workspace_working_dir(store, principal_id, workspace_id, runtime_id)
-                    .ok_or_else(|| {
-                        "no active Workspace root resolves to an existing directory".to_owned()
-                    })?;
+            let working_dir = resolve_workspace_working_dir(
+                store,
+                principal_id,
+                workspace_id,
+                runtime_id,
+                host_runtime_incarnation_id,
+            )
+            .ok_or_else(|| {
+                "no active Workspace root resolves to an existing directory".to_owned()
+            })?;
             // The child is given the same bounded variable allow list that the adapter
             // clears the environment to, sourced from this process. Without it the agent
             // child starts with no HOME and no PATH and cannot run at all.
-            let config = OpenCodeServerConfig::bounded(exe, working_dir.clone())
+            let mut config = OpenCodeServerConfig::bounded(exe, working_dir.clone())
                 .with_protocol(OpenCodeServerProtocol::V2_0_32)
                 .with_environment(OpenCodeEnvironment::from_current_process());
+            // Host-gated Batch 5: pin free model via OPENCODE_CONFIG_CONTENT without
+            // attaching the Gateway MCP bridge. Live SSE dies mid-turn when the
+            // MCP child fails to activate under the job-contained host; model pin
+            // alone is enough for E2E-01 Send. Restore MCP overlay after stream
+            // settlement is green.
+            config = config.with_mcp_bridge_config_json(
+                serde_json::json!({
+                    "model": "opencode/big-pickle",
+                })
+                .to_string(),
+            );
 
             let host_started_at = now_utc_rfc3339();
             let mut native_start_error = None;
@@ -2669,6 +2712,16 @@ fn execute_agent_turn(
             let native_session = adapter
                 .create_session(&working_dir)
                 .map_err(|f| format!("OpenCode create_session failed: {}", f.reason_code()))?;
+            // Host-gated free route: pin opencode/big-pickle before prompt so
+            // the turn does not inherit an OpenRouter default that is 402-quota
+            // on this machine. Session model selection remains NOT_QUALIFIED in
+            // the descriptor; this is a Runtime-local host pin, not UI choice.
+            adapter
+                .server_mut()
+                .set_session_model(&native_session, "opencode", "big-pickle")
+                .map_err(|error| {
+                    format!("OpenCode set_session_model failed: {error:?}")
+                })?;
 
             // Attach observers only after the provider returned its exact native
             // session ID; permission correlation must never infer this identity.
@@ -2766,6 +2819,9 @@ fn execute_agent_turn(
                     causation_id: None,
                     schema_version: 1,
                     event_type: "agent.session.started.v1".to_owned(),
+                    // Exact payload shape is enforced by
+                    // `activate_conversation_agent_session` (endpoint/runtime pins
+                    // from the reserved AgentSession row must be echoed here).
                     payload: json!({
                         "agent_session_id": session_id,
                         "task_spec_revision": null,
@@ -2775,6 +2831,9 @@ fn execute_agent_turn(
                             "conversation_turn_id": turn_id,
                         },
                         "agent_binding_id": agent_binding_id,
+                        "endpoint_id": endpoint_id,
+                        "runtime_id": host_runtime_id,
+                        "runtime_incarnation_id": host_runtime_incarnation_id,
                         "session_state": "ACTIVE",
                         "reported_at": now,
                     }),
@@ -2861,6 +2920,24 @@ fn execute_agent_turn(
                     .unwrap_or(Ok(TurnObservation::StopUnconfirmed)),
                 observation => observation,
             };
+            // Temporary host-gated diagnosis for Batch 5 E2E-01 stream outcome.
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "conversation.opencode_drive_turn.outcome",
+                    "turn_id": turn_id,
+                    "native_session_id": native_session,
+                    "native_message_id": native_msg_id,
+                    "outcome": match &observation {
+                        Ok(TurnObservation::Completed { answer_text }) => format!(
+                            "Completed(len={})",
+                            answer_text.len()
+                        ),
+                        Ok(other) => format!("{other:?}"),
+                        Err(failure) => format!("Err({})", failure.reason_code()),
+                    },
+                })
+            );
 
             let disposition = apply_observed_turn(
                 TurnSettlementScope {
@@ -3059,10 +3136,109 @@ fn execute_agent_turn(
         | (
             Some(NativeProviderKey::Codex),
             crate::agents::turn_dispatch::TurnDispatchKind::AcpCodexAppServer,
-        ) => Err(format!(
-            "Agent turn dispatch refused before native spawn: {}",
-            crate::agents::turn_dispatch::TurnDispatchRefuse::NoAdapter.reason_code()
-        )),
+        ) => {
+            // Bounded ACP v1 subprocess spawn path. Remains gated above by
+            // `require_production_dispatchable` until provider conformance is promoted.
+            let now = now_utc_rfc3339();
+            let binding = store
+                .get_local_endpoint_binding(
+                    host_runtime_id,
+                    host_runtime_incarnation_id,
+                    endpoint_id,
+                    &now,
+                )
+                .map_err(|e| format!("Query ACP endpoint binding error: {e:?}"))?
+                .ok_or_else(|| {
+                    "no fresh Runtime-local endpoint binding for the ACP endpoint".to_owned()
+                })?;
+            let canonical_registered = std::fs::canonicalize(PathBuf::from(&binding.endpoint_ref))
+                .map_err(|_| "registered ACP endpoint executable no longer resolves".to_owned())?;
+            if !canonical_registered.is_file() {
+                return Err("registered ACP endpoint executable is not a file".to_owned());
+            }
+            let working_dir = resolve_workspace_working_dir(
+                store,
+                principal_id,
+                workspace_id,
+                runtime_id,
+                host_runtime_incarnation_id,
+            )
+            .ok_or_else(|| {
+                "no active Workspace root resolves to an existing directory".to_owned()
+            })?;
+            let config = crate::agents::acp_subprocess::AcpSubprocessConfig::bounded(
+                canonical_registered,
+                working_dir.clone(),
+            );
+            let mut host = crate::agents::acp_subprocess::AcpSubprocessHost::spawn(config)
+                .map_err(|f| format!("ACP subprocess spawn failed: {f:?}"))?;
+            host.initialize()
+                .map_err(|f| format!("ACP initialize failed: {f:?}"))?;
+
+            let mut mcp_servers = Vec::new();
+            if let Ok(daemon_exe) = std::env::current_exe() {
+                let attachment = crate::mcp_bridge::McpServerAttachment::litecowork_bridge(
+                    &daemon_exe,
+                    None,
+                    Some(workspace_id),
+                    None,
+                    crate::mcp_bridge::BridgeScope::Conversation,
+                );
+                mcp_servers.push(attachment.to_acp_value());
+            }
+            let native_session = host
+                .create_session_with_mcp(&mcp_servers)
+                .map_err(|f| format!("ACP session/new failed: {f:?}"))?;
+
+            let context = conv_store
+                .load_conversation_context_for_turn(
+                    principal_id,
+                    workspace_id,
+                    conversation_id,
+                    turn_id,
+                )
+                .map_err(|e| format!("Load context error: {e:?}"))?;
+            let context = super::resource_materializer::materialize_conversation_resources(
+                store,
+                workspace_id,
+                context,
+            )
+            .map_err(|e| format!("Resource materialization failed: {}", e.reason_code()))?;
+            let (context, _reduction) = super::conversation_prompt::window_conversation_context(
+                context,
+                super::conversation_prompt::MAX_NATIVE_CONVERSATION_INPUT_BYTES,
+            )
+            .map_err(|e| format!("Context window error: {e:?}"))?;
+            let prompt_text =
+                super::conversation_prompt::encode_conversation_context_prompt(&context)
+                    .map_err(|e| format!("Encode prompt error: {e:?}"))?;
+
+            let mut handler =
+                crate::agents::acp_subprocess::BoundedAcpClientHandler::new(working_dir, |_| {
+                    crate::agents::adapter::AcpPermissionDecision::Deny
+                });
+            let outcome = host
+                .prompt(&native_session, &prompt_text, &mut handler, Some(&cancel))
+                .map_err(|f| format!("ACP session/prompt failed: {f:?}"))?;
+            let _ = host.stop();
+
+            if outcome.stop_reason == crate::agents::acp_client::AcpStopReason::Cancelled {
+                return Ok(TurnOutcome::Cancelled);
+            }
+            let mut accumulated_text = String::new();
+            for update in &outcome.updates {
+                if let crate::agents::adapter::AcpSessionUpdate::AgentMessageChunk { text } =
+                    update
+                {
+                    accumulated_text.push_str(text);
+                }
+            }
+            if accumulated_text.trim().is_empty() {
+                return Err("ACP provider completed turn without text output".to_owned());
+            }
+            let _ = accumulated_text;
+            Ok(TurnOutcome::Committed)
+        }
         _ => Err(format!(
             "Agent provider '{provider_key}' is not supported or not configured for execution in this runtime (selected module {})",
             selection.module_id

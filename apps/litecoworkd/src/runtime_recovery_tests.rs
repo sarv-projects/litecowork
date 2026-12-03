@@ -1705,6 +1705,10 @@ fn conversation_session_recovery_preserves_final_response_and_receipt() {
 #[test]
 fn conversation_session_recovery_reports_workspace_enumeration_failure() {
     let directory = tempfile::tempdir().expect("temporary Runtime data directory");
+    #[cfg(unix)]
+    fs::set_permissions(directory.path(), fs::Permissions::from_mode(0o700))
+        .expect("restrict temporary Runtime data directory");
+    ensure_private_state_directory(directory.path()).expect("restrict Runtime data directory");
     let store = store(directory.path());
     let database = directory.path().join("litecowork.sqlite3");
     let connection = Connection::open(&database).expect("open recovery fixture database");

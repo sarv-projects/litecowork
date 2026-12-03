@@ -50,6 +50,10 @@ mod environment_provider;
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
 mod linux_environment_provider;
+#[allow(dead_code)]
+mod windows_environment_provider;
+#[allow(dead_code)]
+mod workbench_providers;
 mod local_filesystem;
 #[allow(dead_code)]
 mod mcp_bridge;

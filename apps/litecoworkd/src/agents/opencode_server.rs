@@ -177,6 +177,10 @@ pub(crate) struct OpenCodeServerConfig {
     pub startup_timeout: Duration,
     pub request_timeout: Duration,
     pub protocol: OpenCodeServerProtocol,
+    /// Optional inline OpenCode JSON config overlay (`OPENCODE_CONFIG_CONTENT`)
+    /// attaching the local LiteCowork Gateway Bridge MCP server without
+    /// modifying the user's native OpenCode configuration files.
+    pub mcp_bridge_config_json: Option<String>,
 }
 
 /// Non-secret process settings required to let OpenCode find its native
@@ -311,6 +315,7 @@ impl OpenCodeServerConfig {
             startup_timeout: Duration::from_secs(15),
             request_timeout: Duration::from_secs(30),
             protocol: OpenCodeServerProtocol::V2_0_26,
+            mcp_bridge_config_json: None,
         }
     }
 
@@ -321,6 +326,11 @@ impl OpenCodeServerConfig {
 
     pub(crate) fn with_protocol(mut self, protocol: OpenCodeServerProtocol) -> Self {
         self.protocol = protocol;
+        self
+    }
+
+    pub(crate) fn with_mcp_bridge_config_json(mut self, config_json: String) -> Self {
+        self.mcp_bridge_config_json = Some(config_json);
         self
     }
 
@@ -383,6 +393,9 @@ impl OpenCodeServer {
 
         let mut command = Command::new(&config.executable);
         config.environment.apply(&mut command);
+        if let Some(mcp_config_json) = config.mcp_bridge_config_json.as_deref() {
+            command.env("OPENCODE_CONFIG_CONTENT", mcp_config_json);
+        }
         command
             .args(["serve", "--hostname", "127.0.0.1", "--port"])
             .arg(port.to_string())
@@ -527,14 +540,28 @@ impl OpenCodeServer {
             | OpenCodeServerProtocol::V2_0_28
             | OpenCodeServerProtocol::V2_0_32 => "/api/model",
         };
-        let response = self.request_with_response_limit(
-            "GET",
-            path,
-            None,
-            "application/json",
-            MAX_PROFILE_RESPONSE_BYTES,
-        )?;
-        response_json(response)
+        // OpenCode 2.0.32 can answer `/api/model` with HTTP 503
+        // `Location plugins did not finish activating` while location
+        // services boot. Retry briefly instead of collapsing the probe into
+        // CATALOG_UNAVAILABLE on the first 503.
+        let mut last_error = OpenCodeError::Timeout;
+        for attempt in 0..6 {
+            match self.request_with_response_limit(
+                "GET",
+                path,
+                None,
+                "application/json",
+                MAX_PROFILE_RESPONSE_BYTES,
+            ) {
+                Ok(response) => return response_json(response),
+                Err(OpenCodeError::HttpStatus(503)) if attempt + 1 < 6 => {
+                    last_error = OpenCodeError::HttpStatus(503);
+                    std::thread::sleep(Duration::from_millis(500 * (attempt as u64 + 1)));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last_error)
     }
 
     /// Creates one native OpenCode session at the exact Workspace location
@@ -600,7 +627,9 @@ impl OpenCodeServer {
         if model.is_some() {
             return Err(OpenCodeError::InvalidConfiguration);
         }
-        let body = json!({"prompt":{"text":text}});
+        // OpenCode v2.0.32 `session.prompt` requires top-level `text`
+        // (OpenAPI PromptInput); nested `prompt.text` is InvalidRequest.
+        let body = json!({ "text": text });
         let path = format!("/api/session/{session_id}/prompt");
         let response = self.request("POST", &path, Some(body), "application/json")?;
         let value = response_json(response)?;
@@ -631,9 +660,12 @@ impl OpenCodeServer {
         if model.is_some() {
             return Err(OpenCodeError::InvalidConfiguration);
         }
+        // OpenCode v2.0.32 PromptInput: required `text`, optional `id` for
+        // correlation. Nested `prompt.text` returns HTTP 400 Missing key at
+        // ["text"]. Model selection remains out of band for this pin.
         let body = json!({
             "id": message_id,
-            "prompt": {"text": text},
+            "text": text,
         });
         let path = format!("/api/session/{session_id}/prompt");
         let response = self.request("POST", &path, Some(body), "application/json")?;
@@ -646,11 +678,11 @@ impl OpenCodeServer {
             && receipt
                 .and_then(|data| data.get("sessionID"))
                 .and_then(Value::as_str)
-                == Some(session_id)
+            == Some(session_id)
             && receipt
                 .and_then(|data| data.get("type"))
                 .and_then(Value::as_str)
-                == Some("user")
+            == Some("user")
         {
             Ok(())
         } else {
@@ -675,6 +707,41 @@ impl OpenCodeServer {
             }
         })?;
         self.send_message_async(session_id, native_message_id, &prompt, None)
+    }
+
+    /// Pins the session model through OpenCode v2.0.32
+    /// `POST /api/session/{id}/model` (`Model.Ref`: `id` + `providerID`).
+    /// Used for the host-gated free `opencode/big-pickle` route until session
+    /// model selection is QUALIFIED.
+    pub(crate) fn set_session_model(
+        &mut self,
+        session_id: &str,
+        provider_id: &str,
+        model_id: &str,
+    ) -> Result<(), OpenCodeError> {
+        validate_session_id(session_id)?;
+        if provider_id.trim().is_empty()
+            || model_id.trim().is_empty()
+            || provider_id.len() > 128
+            || model_id.len() > 256
+            || provider_id.chars().any(char::is_control)
+            || model_id.chars().any(char::is_control)
+        {
+            return Err(OpenCodeError::InvalidConfiguration);
+        }
+        let path = format!("/api/session/{session_id}/model");
+        let body = json!({
+            "model": {
+                "id": model_id,
+                "providerID": provider_id,
+            }
+        });
+        let response = self.request("POST", &path, Some(body), "application/json")?;
+        if response.status == 204 || (200..300).contains(&response.status) {
+            Ok(())
+        } else {
+            Err(OpenCodeError::HttpStatus(response.status))
+        }
     }
 
     /// Opens the volatile event feed successfully before dispatching the
@@ -926,6 +993,20 @@ impl OpenCodeServer {
             return Err(OpenCodeError::Unauthorized);
         }
         if !(200..300).contains(&response.status) {
+            // Temporary host-gated diagnosis for Batch 5 E2E-01: surface the
+            // bounded provider refusal body that collapses into HttpStatus.
+            let end = response.body.len().min(512);
+            let preview = String::from_utf8_lossy(&response.body[..end]).into_owned();
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "conversation.opencode_http.failed",
+                    "method": method,
+                    "path": path,
+                    "status": response.status,
+                    "body_preview": preview,
+                })
+            );
             return Err(OpenCodeError::HttpStatus(response.status));
         }
         Ok(response)
@@ -1109,8 +1190,27 @@ impl OpenCodeEventStream {
                 if self.event_data.last() == Some(&b'\n') {
                     self.event_data.pop();
                 }
-                let data = serde_json::from_slice(&self.event_data)
-                    .map_err(|_| OpenCodeError::InvalidResponse)?;
+                let data = match serde_json::from_slice(&self.event_data) {
+                    Ok(data) => data,
+                    Err(error) => {
+                        // Temporary host-gated diagnosis for Batch 5 SSE InvalidResponse.
+                        let preview = String::from_utf8_lossy(&self.event_data);
+                        let preview: String = preview.chars().take(240).collect();
+                        eprintln!(
+                            "{}",
+                            serde_json::json!({
+                                "event": "opencode.sse.invalid_json",
+                                "parse_error": error.to_string(),
+                                "bytes": self.event_data.len(),
+                                "preview": preview,
+                            })
+                        );
+                        self.event_data.clear();
+                        self.event_type = None;
+                        self.event_id = None;
+                        return Err(OpenCodeError::InvalidResponse);
+                    }
+                };
                 self.event_data.clear();
                 return Ok(Some(OpenCodeEvent {
                     event_type: self.event_type.take(),
@@ -1320,10 +1420,42 @@ impl BodyStream {
         while self.chunk_terminator_progress < 2 {
             let mut byte = [0_u8; 1];
             let count = self.read_network(&mut byte)?;
-            if count == 0 || byte[0] != TERMINATOR[self.chunk_terminator_progress as usize] {
+            if count == 0 {
                 return Err(OpenCodeError::InvalidResponse);
             }
-            self.chunk_terminator_progress += 1;
+            let expected = TERMINATOR[self.chunk_terminator_progress as usize];
+            if byte[0] == expected {
+                self.chunk_terminator_progress += 1;
+                continue;
+            }
+            // OpenCode v2.0.32's `/api/event` feed sometimes omits the chunk
+            // CRLF and immediately emits the next hex size (observed as ASCII
+            // '7' at progress 0 → InvalidResponse mid-turn). Accept LF-only
+            // terminators, and treat a hex-size digit at progress 0 as the
+            // start of the next chunk header.
+            if self.chunk_terminator_progress == 0 && byte[0] == b'\n' {
+                break;
+            }
+            if self.chunk_terminator_progress == 0
+                && (byte[0].is_ascii_hexdigit() || byte[0] == b':')
+            {
+                self.chunk_header.push(byte[0]);
+                break;
+            }
+            if self.chunk_terminator_progress == 1 && byte[0] == b'\n' {
+                // Lone CR already consumed; LF completes an unusual CRLF.
+                break;
+            }
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "event": "opencode.sse.chunk_terminator_invalid",
+                    "count": count,
+                    "byte": byte[0],
+                    "progress": self.chunk_terminator_progress,
+                })
+            );
+            return Err(OpenCodeError::InvalidResponse);
         }
         self.chunk_terminator_progress = 0;
         Ok(())
@@ -1369,8 +1501,18 @@ fn write_request(
     if body.len() > MAX_REQUEST_BYTES {
         return Err(OpenCodeError::RequestTooLarge);
     }
+    // Volatile SSE feeds (`stream_body`) must request keep-alive. OpenCode
+    // v2.0.32 answers `/api/event` with `Keep-Alive: timeout=5`; a client
+    // `Connection: close` lets the server tear the chunked body down before
+    // session.execution.* arrives, which the drive loop reports as Transport.
+    let connection = if stream_body { "keep-alive" } else { "close" };
+    let content_type = if stream_body {
+        "text/event-stream"
+    } else {
+        "application/json"
+    };
     let header = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: {authorization}\r\nAccept: {accept}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: {authorization}\r\nAccept: {accept}\r\nContent-Type: {content_type}\r\nConnection: {connection}\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
     stream
@@ -2309,6 +2451,10 @@ mod tests {
                 request_lines.push(request_line);
                 if index == 0 {
                     assert!(headers.contains("Accept: text/event-stream"));
+                    assert!(
+                        headers.contains("Connection: keep-alive"),
+                        "SSE subscribe must request keep-alive, got: {headers}"
+                    );
                     stream
                         .write_all(
                             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n",
@@ -2375,7 +2521,7 @@ mod tests {
                     .expect("prompt JSON body");
                     assert_eq!(body["id"], "msg_test_one");
                     assert!(
-                        body["prompt"]["text"]
+                        body["text"]
                             .as_str()
                             .unwrap()
                             .contains("Please summarize.")
@@ -2946,7 +3092,7 @@ mod tests {
             BASE64.encode(b"opencode:test-password")
         )));
         assert_eq!(body["id"], "msg_b");
-        let prompt = body["prompt"]["text"].as_str().expect("prompt text");
+        let prompt = body["text"].as_str().expect("prompt text");
         let transcript: Value =
             serde_json::from_str(prompt.rsplit_once('\n').expect("transcript delimiter").1)
                 .expect("serialized conversation transcript");
