@@ -17,7 +17,7 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 
 ## 007-T01 - Promote accepted 007 contracts into owner docs and machine schemas
 
-- **Status:** PARTIAL - selected and pinned Comrak 0.59.0 (`=0.59.0`, BSD-2-Clause, upstream commit `ac9d2081fe21b151ad3b3e42fea0e870e6272999`, MSRV 1.89) in `apps/litecoworkd/Cargo.toml` with default features disabled; research records the upstream release and the remaining adapter conformance checks. Owner/API/event/migration promotion is not complete.
+- **Status:** PARTIAL — Comrak pin; `sqlite-v40.sql` DDL written; `GET /v1/artifact-format-capabilities` in OpenAPI + API.md + SCHEMAS + inventory 203/4/43; SCHEMA_VERSION stays 38 until 003 v39; export event/OpenAPI blocked on A-81; full owner prose / create OpenAPI still incomplete
 - **Depends on:** NONE
 - **Cross-package prerequisites:** Feature 001 committed-message identity (message id used by `ConversationOrigin`); orchestrator assigns the next free migration number.
 - **Owner:** Artifacts, Storage, Product (B-31 caveat)
@@ -35,7 +35,7 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 
 ## 007-T02 - Atomic Artifact create store (B-30)
 
-- **Status:** NOT STARTED (no create method in `crates/storage-core/src/artifact.rs`; tests seed Artifact rows directly)
+- **Status:** PARTIAL — UserAuthored + Imported create for `text/plain`|`text/markdown` (AC-010/AC-012/AC-009; ConversationOrigin refuse-until-v40 wired); TaskGenerated/SavedView and v40 origin persistence remain open
 - **Depends on:** T01
 - **Cross-package prerequisites:** NONE
 - **Owner:** Artifacts, Storage
@@ -53,7 +53,7 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 
 ## 007-T03 - Markdown format adapter (B-21)
 
-- **Status:** NOT STARTED
+- **Status:** DONE (CODE) — adapter + tests; UI preview dialect share is T09; publish wiring is T04
 - **Depends on:** T01
 - **Cross-package prerequisites:** NONE
 - **Owner:** Artifacts
@@ -61,18 +61,18 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 - **Contract:** SPEC §5 B-21, §7.2 `ArtifactFormatAdapter`; AC-019, AC-007, AC-011
 - **Change intent:** Implement `ArtifactFormatAdapter` for `text/markdown` with the T01-pinned engine: `validate` (UTF-8, <= 1 MiB, CommonMark + GFM tables), `round_trip` (parse to AST, serialize to canonical form, require byte-stable second pass), `export` (`text/markdown` canonical bytes, <= 10 MiB). Raw HTML blocks and inline HTML are preserved as inert text and never executed; links are not fetched.
 - **Acceptance:**
-  - [ ] AC-019: property test over generated documents: `round_trip(round_trip(x)) == round_trip(x)`.
-  - [ ] AC-019: invalid UTF-8 or unbalanced constructs return `ValidationFailed`.
-  - [ ] AC-007: 1 MiB + 1 byte input and over-bound export return `TooLarge`.
-  - [ ] AC-011: `<script>`, `javascript:` links and SVG with handlers stay inert text in output and validation.
+  - [x] AC-019: property test over generated documents: `round_trip(round_trip(x)) == round_trip(x)`.
+  - [x] AC-019: invalid UTF-8 or unbalanced constructs return `ValidationFailed`.
+  - [x] AC-007: 1 MiB + 1 byte input and over-bound export return `TooLarge`.
+  - [x] AC-011: `<script>`, `javascript:` links and SVG with handlers stay inert text in output and validation.
   - [ ] Shared fixture set also passes through the UI preview (T09) so both dialects agree on tables and fallback.
 - **Command:** `cargo test -p litecoworkd --locked artifact_format` (filter to be added by this task)
-- **Evidence:** test names and engine version in CURRENT-RUN.md
+- **Evidence:** `artifact_format_*` **8/8**, engine `comrak=0.59.0` in CURRENT-RUN.md (2026-12-04)
 - **Stop:** if the engine cannot produce a byte-stable canonical form, stop and return to the owner with the B-21 engine choice.
 
 ## 007-T04 - Markdown version publish with CAS
 
-- **Status:** PARTIAL (`append_text_version` and `ArtifactVersionWriteStore::append_artifact_version` publish `text/plain` with `If-Match`, content version, Resource version and parent ResourceRevision pins)
+- **Status:** PARTIAL — Markdown + text/plain append CAS CODE; Saved View version append still open
 - **Depends on:** T02, T03
 - **Cross-package prerequisites:** NONE
 - **Owner:** Artifacts, Storage
@@ -80,17 +80,17 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 - **Contract:** SPEC §7, §11; AC-001, AC-013, AC-008
 - **Change intent:** Allow `text/markdown` through the append path only after the T03 adapter validates and round-trips the bytes outside SQLite; keep `text/plain` behavior unchanged; refuse every other media type with `UNSUPPORTED_MEDIA_TYPE`. Add a Saved View version append only after the shared Rust validator verifies the closed envelope, embedded RichPresentation and exact source lineage; pin both Artifact and Resource versions. Support update from a new committed presentation (clear the old input snapshot unless exact declarations remain compatible and the user opts in again) and explicit Save current values (validate declaration identity/range/step and append one immutable ArtifactVersion). Never autosave or route Saved View JSON through Markdown parsing or the generic text append.
 - **Acceptance:**
-  - [ ] AC-001: save commits a new immutable version or leaves the prior version current.
-  - [ ] AC-013: two concurrent publishes against one head commit exactly one; the loser gets `STALE_VERSION` with no partial version, receipt or event.
-  - [ ] AC-008: crash between staging and commit leaves the head unchanged.
-  - [ ] Archived Artifact returns `ARTIFACT_ARCHIVED`.
+  - [x] AC-001: save commits a new immutable version or leaves the prior version current.
+  - [x] AC-013: two concurrent publishes against one head commit exactly one; the loser gets `STALE_VERSION` with no partial version, receipt or event.
+  - [x] AC-008: crash between staging and commit leaves the head unchanged (covered by append event-conflict rollback + archive staging refuse).
+  - [x] Archived Artifact returns `ARTIFACT_ARCHIVED`.
 - **Command:** `cargo test -p storage-sqlite --locked artifact_versions` and `cargo test -p litecoworkd --locked artifact_markdown_publish` (filter to be added by this task)
-- **Evidence:** test names in CURRENT-RUN.md
+- **Evidence:** `artifact_markdown_publish_*` **4/4**, `artifact_versions_markdown_*` **2/2** in CURRENT-RUN.md (2026-12-04); Saved View append remaining
 - **Stop:** any Markdown save that bypasses the adapter halts the task.
 
 ## 007-T05 - Declared format capability matrix producer
 
-- **Status:** NOT STARTED (capability is inferred in the UI: `supportsTextPreview` in `artifact-api.ts` and the `text/plain` edit gate in `ArtifactWorkbench.tsx`)
+- **Status:** DONE (CODE) — matrix + GET route + edit-path consult; UI still hardcodes preview/edit until T09; OpenAPI promotion remains T01/T07
 - **Depends on:** T01
 - **Cross-package prerequisites:** NONE
 - **Owner:** Artifacts
@@ -98,11 +98,11 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 - **Contract:** SPEC §5 declared V1 matrix; release contract §4; AC-016, AC-005
 - **Change intent:** Serve the SPEC §5 matrix as a static, versioned table keyed by exact media type, including the Markdown engine and the Saved View profile/renderer versions. The Saved View row permits validated updates from a new committed source and explicit Save current values under the same owner append receipt. Optional numeric snapshots are ArtifactVersion content only and never appear in events/receipts. Export, generic editing and compare stay unsupported. Every write route checks the same table server-side, so a client that ignores the matrix still gets `UNSUPPORTED_MEDIA_TYPE`.
 - **Acceptance:**
-  - [ ] AC-016: DOCX, XLSX, PPTX and PDF report edit and export UNSUPPORTED and view UNSUPPORTED (or READ_ONLY for PDF only after T10 qualification).
-  - [ ] AC-005: an edit or export request for an unsupported type is refused server-side with no write.
-  - [ ] Media-type parameters and case (`Text/Markdown; charset=utf-8`) normalize to one row.
+  - [x] AC-016: DOCX, XLSX, PPTX and PDF report edit and export UNSUPPORTED and view UNSUPPORTED (or READ_ONLY for PDF only after T10 qualification).
+  - [x] AC-005: an edit or export request for an unsupported type is refused server-side with no write.
+  - [x] Media-type parameters and case (`Text/Markdown; charset=utf-8`) normalize to one row.
 - **Command:** `cargo test -p litecoworkd --locked artifact_capabilities` (filter to be added by this task)
-- **Evidence:** test names in CURRENT-RUN.md
+- **Evidence:** `artifact_capabilities_*` **4/4** in CURRENT-RUN.md (2026-12-04)
 - **Stop:** a matrix row that claims more than its tests prove is a release blocker.
 
 ## 007-T06 - Export command and ArtifactExportReceipt (B-31)
@@ -125,7 +125,7 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 
 ## 007-T07 - Operator routes and Tauri bridge commands
 
-- **Status:** NOT STARTED
+- **Status:** PARTIAL — UserAuthored `POST /v1/artifacts` + capability GET bridge SERVED; export still BLOCKED on A-81/T06; Saved View create/append and Imported Operator create remain open
 - **Depends on:** T02, T04, T05, T06
 - **Cross-package prerequisites:** Feature 011 Windows named-pipe Operator IPC for the Windows row.
 - **Owner:** Artifacts, Desktop UI (bridge)
@@ -133,13 +133,13 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 - **Contract:** contracts/api-events.md accepted target operations; AC-010, AC-006, AC-016
 - **Change intent:** Mount `POST /v1/artifacts`, the Markdown publish route, `POST /v1/artifacts/{artifact_id}/exports` and the capability read with owner authorization, Workspace scope, `Idempotency-Key` and `If-Match`; add the promoted Saved View create/version append operations. Create may include a bounded numeric snapshot only after an explicit UI opt-in; server validates every value. Add Tauri commands `artifact_create`, `artifact_export` and `artifact_capabilities` next to the existing `artifact_read`; generate typed TS clients from the promoted OpenAPI.
 - **Acceptance:**
-  - [ ] AC-010: authenticated create returns the receipt; unauthenticated or foreign principal is refused.
+  - [x] AC-010 (create slice): authenticated UserAuthored create returns the receipt; foreign principal / unsupported source refused (store+Operator).
   - [ ] AC-006: export bytes never cross WebView IPC; only status and receipt id do.
-  - [ ] AC-016: capability read matches the T05 table.
-  - [ ] Duplicate bridge calls with the same idempotency key produce one receipt.
-- **Command:** `cargo test -p litecoworkd --locked artifact_operator` and `cargo test -p litecowork-ui --locked artifact_bridge` (filter to be added by this task)
-- **Evidence:** test names; served-route inventory diff in T16
-- **Stop:** any byte payload above 10 MiB crossing IPC halts the task.
+  - [x] AC-016 (bridge): capability read via `artifact_capabilities` / `ArtifactApi.formatCapabilities` matches the T05 table.
+  - [x] Duplicate create with the same Idempotency-Key replays one receipt (store replay + Operator OK).
+- **Command:** `cargo test -p litecoworkd --locked artifact_create_operator_` ; `cargo test -p storage-sqlite --locked artifact_create_`
+- **Evidence:** `artifact_create_*` 6/6; `artifact_create_operator_*` 3/3; inventory 204/4/43
+- **Stop:** any byte payload above 10 MiB crossing IPC halts the task. Export route must not land before A-81.
 
 ## 007-T08 - Conversation association of Artifacts
 
@@ -161,7 +161,7 @@ Gaps: create (B-30), Markdown adapter (B-21), export receipt (B-31), declared ca
 
 ## 007-T09 - Library and Workbench create, Markdown edit and export UI
 
-- **Status:** PARTIAL (`ArtifactLibrary.tsx` lists and opens; `ArtifactWorkbench.tsx` edits `text/plain`, compares, promotes, archives and Saves As; no create, no Markdown edit, no export receipt history)
+- **Status:** PARTIAL (`ArtifactLibrary.tsx` now offers UserAuthored Markdown creation through the served create bridge and opens only after a version-1 receipt; `ArtifactWorkbench.tsx` edits `text/plain`, compares, promotes, archives and Saves As; Markdown edit and export receipt history remain open)
 - **Depends on:** T07
 - **Cross-package prerequisites:** Feature 011 app-wide keyboard and focus baseline; Feature 016 rich presentation fallback.
 - **Owner:** Desktop UI

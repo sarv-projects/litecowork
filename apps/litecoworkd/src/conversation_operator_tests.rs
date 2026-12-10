@@ -4388,6 +4388,7 @@ fn conversation_routes_project_the_operators_single_native_session_supervisor() 
         isolation_store: None,
         preparation_journal: None,
         plan_proposal_store: None,
+        file_write_handoff_park: None,
     };
 
     let first = ConversationApiState::from_ref(&state)

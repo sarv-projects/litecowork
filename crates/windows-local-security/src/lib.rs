@@ -1,5 +1,14 @@
 #![allow(unsafe_code)]
 
+#[cfg(windows)]
+pub mod appcontainer;
+
+#[cfg(windows)]
+pub use appcontainer::{
+    AppContainerProcess, AppContainerProfile, delete_appcontainer_profile,
+    grant_appcontainer_directory_access, spawn_zero_capability_appcontainer,
+};
+
 #[cfg(any(windows, test))]
 use std::io;
 #[cfg(any(windows, test))]
@@ -87,12 +96,36 @@ impl LogonSid {
     }
 }
 
+/// A validated canonical Windows SID for the current user account (`TokenUser`).
+///
+/// Unlike `TokenLogonSid`, the user account SID is stable across reboots,
+/// sign-out/sign-in, RDP sessions, and UAC elevation.
+/// The SID is intentionally not serializable or printable via `Debug`.
+#[cfg(windows)]
+pub struct UserSid(String);
+
+#[cfg(windows)]
+impl UserSid {
+    /// Returns the canonical SID string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Obtains the process token's single `TokenLogonSid`, returning a canonical SID.
 ///
 /// Errors are deliberately generic and never include token or OS details.
 #[cfg(windows)]
 pub fn current_logon_sid() -> io::Result<LogonSid> {
     win32::current_logon_sid()
+}
+
+/// Obtains the process token's stable `TokenUser` SID, returning a canonical SID.
+///
+/// Errors are deliberately generic and never include token or OS details.
+#[cfg(windows)]
+pub fn current_user_sid() -> io::Result<UserSid> {
+    win32::current_user_sid()
 }
 
 /// Creates a local operator pipe server with a protected SYSTEM/current-logon DACL.
@@ -160,6 +193,24 @@ impl DirectoryIdentity {
     pub fn file_id(&self) -> [u8; 16] {
         self.file_id
     }
+}
+
+/// Metadata for a regular file discovered via handle-relative, no-reparse directory scanning.
+#[cfg(windows)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ScannedRegularFile {
+    /// Root-relative forward-slash path (e.g. `nested/file.txt`).
+    pub relative_path: String,
+    /// Leaf filename (basename).
+    pub file_name: String,
+    /// Volume serial number of the file (matching the scanned root's volume).
+    pub volume_serial_number: u64,
+    /// 128-bit NTFS/ReFS file identifier.
+    pub file_id: [u8; 16],
+    /// File size in bytes (`EndOfFile`).
+    pub size_bytes: u64,
+    /// Last-write timestamp as Windows FILETIME (100-nanosecond intervals since 1601-01-01 UTC).
+    pub modified_filetime: i64,
 }
 
 /// Verified directory handle retained across a local Runtime identity check.
@@ -280,6 +331,36 @@ impl VerifiedDirectory {
     pub fn has_protected_system_owner_dacl(&self) -> io::Result<bool> {
         win32::directory_has_protected_system_owner_dacl(&self._handle)
     }
+
+    /// Recursively enumerates regular files beneath this verified directory handle using
+    /// strictly handle-relative `NtCreateFile` (`RootDirectory` + `OBJ_DONT_REPARSE`) and
+    /// `GetFileInformationByHandleEx(FileFullDirectoryInfo)`.
+    ///
+    /// Reparse points (junctions, symlinks, mount points) and cross-volume entries are
+    /// strictly skipped and never traversed.
+    #[cfg(windows)]
+    pub fn scan_regular_files_without_reparse(
+        &self,
+        max_entries: usize,
+    ) -> io::Result<Vec<ScannedRegularFile>> {
+        self.scan_regular_files_without_reparse_bounded(64, max_entries)
+    }
+
+    /// Bounded variant of [`Self::scan_regular_files_without_reparse`] with an explicit
+    /// maximum directory depth in addition to the entry ceiling.
+    #[cfg(windows)]
+    pub fn scan_regular_files_without_reparse_bounded(
+        &self,
+        max_depth: usize,
+        max_entries: usize,
+    ) -> io::Result<Vec<ScannedRegularFile>> {
+        win32::scan_regular_files_without_reparse(
+            &self._handle,
+            self.identity,
+            max_depth,
+            max_entries,
+        )
+    }
 }
 
 /// Opens an absolute local-drive directory without traversing any reparse-point
@@ -351,12 +432,43 @@ pub fn agent_process_details(process_id: u32) -> io::Result<Option<AgentProcessD
     win32::agent_process_details(process_id)
 }
 
+/// Optional resource limits enforced on a Windows Job Object in addition to `KILL_ON_JOB_CLOSE`.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct JobResourceLimits {
+    /// Maximum number of simultaneously active processes in the Job Object.
+    pub max_active_processes: Option<u32>,
+    /// Maximum committed memory across all processes in the Job Object, in bytes.
+    pub max_job_memory_bytes: Option<usize>,
+    /// Hard CPU rate cap as a whole percentage (`1..=100`).
+    pub cpu_rate_percent: Option<u32>,
+}
+
 /// Starts a process suspended, assigns it to a kill-on-close Job Object, and returns it without
 /// allowing its main thread to execute. If containment setup fails, the suspended process is
 /// terminated and reaped; no uncontained process is returned.
 #[cfg(windows)]
 pub fn spawn_kill_on_drop_job(command: std::process::Command) -> io::Result<ContainedChild> {
     win32::spawn_kill_on_drop_job(command)
+}
+
+/// Starts a process suspended and assigns it to a kill-on-close Job Object configured with
+/// `limits` (`ACTIVE_PROCESS`, `JOB_MEMORY`, and/or hard `CPU_RATE_CONTROL`) before returning.
+#[cfg(windows)]
+pub fn spawn_kill_on_drop_job_with_limits(
+    command: std::process::Command,
+    limits: JobResourceLimits,
+) -> io::Result<ContainedChild> {
+    win32::spawn_kill_on_drop_job_with_limits(command, limits)
+}
+
+/// Applies `JobResourceLimits` to the Job Object owning an existing [`ContainedChild`].
+#[cfg(windows)]
+pub fn apply_job_resource_limits(
+    child: &ContainedChild,
+    limits: JobResourceLimits,
+) -> io::Result<()> {
+    win32::apply_job_resource_limits(child, limits)
 }
 
 #[cfg(all(test, windows))]
@@ -428,11 +540,11 @@ fn format_pipe_dacl(sid: &str) -> Option<String> {
 const OPERATOR_PIPE_MAX_INSTANCES: u32 = 8;
 
 #[cfg(windows)]
-mod win32 {
+pub(crate) mod win32 {
     use super::{
-        DirectoryIdentity, LogonSid, OPERATOR_PIPE_MAX_INSTANCES, VerifiedDirectory,
-        format_pipe_dacl, format_sid, parse_canonical_sid, pipe_path,
-        report_exit_only_after_job_empty, wait_until_job_empty,
+        DirectoryIdentity, JobResourceLimits, LogonSid, OPERATOR_PIPE_MAX_INSTANCES,
+        ScannedRegularFile, UserSid, VerifiedDirectory, format_pipe_dacl, format_sid,
+        parse_canonical_sid, pipe_path, report_exit_only_after_job_empty, wait_until_job_empty,
     };
     use std::{
         io,
@@ -472,10 +584,12 @@ mod win32 {
             FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY,
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TAG_INFO,
             FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
-            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO,
-            FILE_STREAM_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo,
-            FileBasicInfo, FileIdInfo, FileStandardInfo, FileStreamInfo, FlushFileBuffers,
+            FILE_FULL_DIR_INFO, FILE_ID_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_STANDARD_INFO, FILE_STREAM_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES,
+            FileAttributeTagInfo, FileBasicInfo, FileFullDirectoryInfo,
+            FileFullDirectoryRestartInfo, FileIdInfo, FileStandardInfo, FileStreamInfo,
+            FlushFileBuffers,
             GetDriveTypeW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
             GetVolumeInformationByHandleW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
             MoveFileExW, OPEN_EXISTING, READ_CONTROL, SYNCHRONIZE, SetFileInformationByHandle,
@@ -487,10 +601,14 @@ mod win32 {
                 Thread32Next,
             },
             JobObjects::{
-                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-                JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-                QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+                JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+                JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+                JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+                JobObjectBasicAccountingInformation, JobObjectCpuRateControlInformation,
+                JobObjectExtendedLimitInformation, QueryInformationJobObject,
+                SetInformationJobObject, TerminateJobObject,
             },
             Threading::{
                 CREATE_BREAKAWAY_FROM_JOB, CREATE_SUSPENDED, GetCurrentProcess, GetProcessTimes,
@@ -2100,6 +2218,346 @@ mod win32 {
         })
     }
 
+    pub(super) fn scan_regular_files_without_reparse(
+        root: &OwnedHandle,
+        root_identity: DirectoryIdentity,
+        max_depth: usize,
+        max_entries: usize,
+    ) -> io::Result<Vec<ScannedRegularFile>> {
+        if max_depth == 0 || max_entries == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "directory scan limits must be positive",
+            ));
+        }
+        validate_directory_handle(root)?;
+        if directory_identity(root)? != root_identity {
+            return Err(redacted_error());
+        }
+
+        let mut results = Vec::new();
+        let mut entries_seen = 0usize;
+        scan_directory_handle_recursive(
+            root,
+            root_identity.volume_serial_number(),
+            "",
+            0,
+            max_depth,
+            max_entries,
+            &mut entries_seen,
+            &mut results,
+        )?;
+        Ok(results)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn scan_directory_handle_recursive(
+        dir_handle: &OwnedHandle,
+        root_volume_serial: u64,
+        prefix: &str,
+        depth: usize,
+        max_depth: usize,
+        max_entries: usize,
+        entries_seen: &mut usize,
+        results: &mut Vec<ScannedRegularFile>,
+    ) -> io::Result<()> {
+        const BUFFER_BYTES: usize = 64 * 1024;
+        let mut buffer = vec![0usize; BUFFER_BYTES.div_ceil(size_of::<usize>())];
+        let buffer_len = u32::try_from(buffer.len() * size_of::<usize>())
+            .map_err(|_| redacted_error())?;
+        let mut first_call = true;
+
+        loop {
+            let info_class = if first_call {
+                first_call = false;
+                FileFullDirectoryRestartInfo
+            } else {
+                FileFullDirectoryInfo
+            };
+
+            // SAFETY: `dir_handle` is a verified live directory handle opened with
+            // FILE_LIST_DIRECTORY; `buffer` is pointer-aligned and writable for `buffer_len` bytes.
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    dir_handle.0,
+                    info_class,
+                    buffer.as_mut_ptr().cast(),
+                    buffer_len,
+                )
+            };
+            if ok == 0 {
+                // SAFETY: GetLastError reads the immediately preceding Win32 failure on this thread.
+                let err = unsafe { GetLastError() };
+                if err == ERROR_NO_MORE_FILES {
+                    break;
+                }
+                return Err(redacted_error());
+            }
+
+            let raw = buffer.as_ptr().cast::<u8>();
+            let header_len = offset_of!(FILE_FULL_DIR_INFO, FileName);
+            let mut offset = 0usize;
+
+            loop {
+                if offset
+                    .checked_add(header_len)
+                    .is_none_or(|end| end > buffer_len as usize)
+                {
+                    return Err(redacted_error());
+                }
+
+                // SAFETY: Bounds check above proves the fixed header of FILE_FULL_DIR_INFO
+                // fits within the initialized query buffer.
+                let (next_offset, last_write_time, end_of_file, file_attributes, name_bytes) = unsafe {
+                    let info = raw.add(offset).cast::<FILE_FULL_DIR_INFO>();
+                    (
+                        ptr::addr_of!((*info).NextEntryOffset).read_unaligned(),
+                        ptr::addr_of!((*info).LastWriteTime).read_unaligned(),
+                        ptr::addr_of!((*info).EndOfFile).read_unaligned(),
+                        ptr::addr_of!((*info).FileAttributes).read_unaligned(),
+                        ptr::addr_of!((*info).FileNameLength).read_unaligned() as usize,
+                    )
+                };
+
+                if name_bytes == 0
+                    || name_bytes % size_of::<u16>() != 0
+                    || offset
+                        .checked_add(header_len)
+                        .and_then(|start| start.checked_add(name_bytes))
+                        .is_none_or(|end| end > buffer_len as usize)
+                {
+                    return Err(redacted_error());
+                }
+
+                // SAFETY: Validated `name_bytes` slice lies strictly inside `buffer`.
+                let name_utf16: Vec<u16> = unsafe {
+                    let info = raw.add(offset).cast::<FILE_FULL_DIR_INFO>();
+                    let name_ptr = ptr::addr_of!((*info).FileName).cast::<u16>();
+                    let count = name_bytes / size_of::<u16>();
+                    let mut units = Vec::with_capacity(count);
+                    for idx in 0..count {
+                        units.push(ptr::read_unaligned(name_ptr.add(idx)));
+                    }
+                    units
+                };
+
+                let is_dot = name_utf16 == [b'.' as u16]
+                    || name_utf16 == [b'.' as u16, b'.' as u16];
+                let is_reparse = file_attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+                let has_invalid_unit = name_utf16
+                    .iter()
+                    .any(|unit| *unit == 0 || *unit == b'/' as u16 || *unit == b'\\' as u16);
+
+                if !is_dot && !is_reparse && !has_invalid_unit {
+                    *entries_seen = entries_seen
+                        .checked_add(1)
+                        .filter(|count| *count <= max_entries)
+                        .ok_or_else(|| {
+                            io::Error::new(
+                                io::ErrorKind::Other,
+                                "directory scan budget exceeded",
+                            )
+                        })?;
+
+                    let file_name =
+                        String::from_utf16(&name_utf16).map_err(|_| redacted_error())?;
+                    let relative_path = if prefix.is_empty() {
+                        file_name.clone()
+                    } else {
+                        format!("{prefix}/{file_name}")
+                    };
+
+                    if file_attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+                        let next_depth = depth
+                            .checked_add(1)
+                            .filter(|d| *d <= max_depth)
+                            .ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::Other,
+                                    "directory scan budget exceeded",
+                                )
+                            })?;
+                        // Open subdirectory strictly relative to `dir_handle` with OBJ_DONT_REPARSE.
+                        if let Ok(child_dir) = open_child_directory(dir_handle, &name_utf16, false)
+                            && validate_directory_handle(&child_dir).is_ok()
+                            && let Ok(child_id) = directory_identity(&child_dir)
+                            && child_id.volume_serial_number() == root_volume_serial
+                        {
+                            scan_directory_handle_recursive(
+                                &child_dir,
+                                root_volume_serial,
+                                &relative_path,
+                                next_depth,
+                                max_depth,
+                                max_entries,
+                                entries_seen,
+                                results,
+                            )?;
+                        }
+                    } else if let Some((volume_serial, file_id, size_bytes, modified_filetime)) =
+                        observe_child_regular_file_metadata(
+                            dir_handle,
+                            &name_utf16,
+                            root_volume_serial,
+                            end_of_file,
+                            last_write_time,
+                        )?
+                    {
+                        results.push(ScannedRegularFile {
+                            relative_path,
+                            file_name,
+                            volume_serial_number: volume_serial,
+                            file_id,
+                            size_bytes,
+                            modified_filetime,
+                        });
+                    }
+                }
+
+                if next_offset == 0 {
+                    break;
+                }
+                if (next_offset as usize) < header_len + name_bytes {
+                    return Err(redacted_error());
+                }
+                offset = offset
+                    .checked_add(next_offset as usize)
+                    .filter(|next| *next < buffer_len as usize)
+                    .ok_or_else(redacted_error)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn observe_child_regular_file_metadata(
+        parent: &OwnedHandle,
+        component: &[u16],
+        expected_volume_serial: u64,
+        fallback_end_of_file: i64,
+        fallback_last_write_time: i64,
+    ) -> io::Result<Option<(u64, [u8; 16], u64, i64)>> {
+        let byte_length = component
+            .len()
+            .checked_mul(size_of::<u16>())
+            .and_then(|length| u16::try_from(length).ok())
+            .filter(|length| *length != 0)
+            .ok_or_else(redacted_error)?;
+        let mut name = UNICODE_STRING {
+            Length: byte_length,
+            MaximumLength: byte_length,
+            Buffer: component.as_ptr() as *mut u16,
+        };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: parent.0,
+            ObjectName: &mut name,
+            Attributes: OBJ_DONT_REPARSE,
+            SecurityDescriptor: ptr::null_mut(),
+            SecurityQualityOfService: ptr::null_mut(),
+        };
+        let mut io_status = IO_STATUS_BLOCK::default();
+        let mut handle: HANDLE = ptr::null_mut();
+
+        // SAFETY: `parent` is a verified live directory handle, `component` is a single
+        // UTF-16 entry name, and OBJ_DONT_REPARSE + FILE_OPEN_REPARSE_POINT prevent any
+        // symlink/reparse traversal while requesting metadata-only attributes access.
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                &attributes,
+                &mut io_status,
+                ptr::null(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_OPEN,
+                FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                ptr::null(),
+                0,
+            )
+        };
+        if status < 0 || handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            // Entry may have been replaced by a reparse point or removed concurrently; skip it.
+            return Ok(None);
+        }
+        let opened = OwnedHandle(handle);
+
+        let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: `opened` is a live handle and `tag_info` is a writable output buffer.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                opened.0,
+                FileAttributeTagInfo,
+                (&mut tag_info as *mut FILE_ATTRIBUTE_TAG_INFO).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Ok(None);
+        }
+        if tag_info.FileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        {
+            return Ok(None);
+        }
+
+        let mut id_info = FILE_ID_INFO::default();
+        // SAFETY: `opened` is a live handle and `id_info` is a writable output buffer.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                opened.0,
+                FileIdInfo,
+                (&mut id_info as *mut FILE_ID_INFO).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(redacted_error());
+        }
+        if id_info.VolumeSerialNumber != expected_volume_serial {
+            return Ok(None);
+        }
+
+        let mut std_info = FILE_STANDARD_INFO::default();
+        // SAFETY: `opened` is a live handle and `std_info` is a writable output buffer.
+        let size_bytes = if unsafe {
+            GetFileInformationByHandleEx(
+                opened.0,
+                FileStandardInfo,
+                (&mut std_info as *mut FILE_STANDARD_INFO).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        } != 0
+        {
+            u64::try_from(std_info.EndOfFile).unwrap_or(0)
+        } else {
+            u64::try_from(fallback_end_of_file).unwrap_or(0)
+        };
+
+        let mut basic_info = FILE_BASIC_INFO::default();
+        // SAFETY: `opened` is a live handle and `basic_info` is a writable output buffer.
+        let modified_filetime = if unsafe {
+            GetFileInformationByHandleEx(
+                opened.0,
+                FileBasicInfo,
+                (&mut basic_info as *mut FILE_BASIC_INFO).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        } != 0
+        {
+            basic_info.LastWriteTime
+        } else {
+            fallback_last_write_time
+        };
+
+        Ok(Some((
+            id_info.VolumeSerialNumber,
+            id_info.FileId.Identifier,
+            size_bytes,
+            modified_filetime,
+        )))
+    }
+
     pub struct ContainedChild {
         child: Child,
         job: OwnedHandle,
@@ -2274,14 +2732,14 @@ mod win32 {
         }
     }
 
-    fn active_job_process_count(job: &OwnedHandle) -> io::Result<u32> {
+    fn active_job_process_count_raw(job: HANDLE) -> io::Result<u32> {
         let mut information = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         let mut returned_length = 0_u32;
-        // SAFETY: `job` owns a live Job Object handle. The output structure and
+        // SAFETY: `job` is a live Job Object handle. The output structure and
         // returned-length slot are writable and sized for this information class.
         let queried = unsafe {
             QueryInformationJobObject(
-                job.0,
+                job,
                 JobObjectBasicAccountingInformation,
                 (&mut information as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
                 size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
@@ -2296,38 +2754,50 @@ mod win32 {
         Ok(information.ActiveProcesses)
     }
 
-    pub(super) fn spawn_kill_on_drop_job(mut command: Command) -> io::Result<ContainedChild> {
-        spawn_kill_on_drop_job_inner(&mut command, false)
+    fn active_job_process_count(job: &OwnedHandle) -> io::Result<u32> {
+        active_job_process_count_raw(job.0)
     }
 
-    #[cfg(test)]
-    pub(super) fn spawn_kill_on_drop_job_fail_before_assignment(
-        mut command: Command,
-    ) -> io::Result<ContainedChild> {
-        spawn_kill_on_drop_job_inner(&mut command, true)
+    pub(crate) fn wait_for_raw_job_quiescence(job: HANDLE, timeout: Duration) -> io::Result<()> {
+        wait_until_job_empty(timeout, Duration::from_millis(10), || {
+            active_job_process_count_raw(job)
+        })
     }
 
-    fn spawn_kill_on_drop_job_inner(
-        command: &mut Command,
-        inject_assignment_failure: bool,
-    ) -> io::Result<ContainedChild> {
-        use std::os::windows::process::CommandExt;
-
-        // Configure the kill-on-close policy before process creation.
-        // SAFETY: Null security attributes create an unnamed, non-inheritable
-        // Job Object that is owned exclusively by the returned wrapper.
-        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-        if job.is_null() || job == INVALID_HANDLE_VALUE {
-            return Err(containment_error());
-        }
-        let job = OwnedHandle(job);
+    pub(crate) fn configure_job_object_limits(
+        job: HANDLE,
+        resource_limits: JobResourceLimits,
+    ) -> io::Result<()> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `limits` has the exact structure and size required by the
-        // selected JobObjectExtendedLimitInformation class and remains alive.
+
+        if let Some(max_active_processes) = resource_limits.max_active_processes {
+            if max_active_processes == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "max_active_processes must be at least 1",
+                ));
+            }
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            limits.BasicLimitInformation.ActiveProcessLimit = max_active_processes;
+        }
+
+        if let Some(max_job_memory_bytes) = resource_limits.max_job_memory_bytes {
+            if max_job_memory_bytes == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "max_job_memory_bytes must be positive",
+                ));
+            }
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = max_job_memory_bytes;
+        }
+
+        // SAFETY: `limits` has the exact structure and size required by
+        // JobObjectExtendedLimitInformation and `job` is a live Job Object handle.
         let configured = unsafe {
             SetInformationJobObject(
-                job.0,
+                job,
                 JobObjectExtendedLimitInformation,
                 (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
                 size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
@@ -2337,11 +2807,92 @@ mod win32 {
             return Err(containment_error());
         }
 
-        // CREATE_BREAKAWAY_FROM_JOB lets the agent host leave a parent Job
-        // (Cursor/WSL terminals often wrap the daemon) so AssignProcessToJobObject
-        // can place it into this kill-on-close containment job.
+        if let Some(cpu_rate_percent) = resource_limits.cpu_rate_percent {
+            if !(1..=100).contains(&cpu_rate_percent) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cpu_rate_percent must be in 1..=100",
+                ));
+            }
+            let cpu_info = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+                ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE
+                    | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+                Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 {
+                    CpuRate: cpu_rate_percent * 100,
+                },
+            };
+            // SAFETY: `cpu_info` has the exact structure and size required by
+            // JobObjectCpuRateControlInformation and `job` is a live Job Object handle.
+            let cpu_configured = unsafe {
+                SetInformationJobObject(
+                    job,
+                    JobObjectCpuRateControlInformation,
+                    (&cpu_info as *const JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
+                    size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+                )
+            };
+            if cpu_configured == 0 {
+                return Err(containment_error());
+            }
+        }
+
+        Ok(())
+    }
+
+    pub(super) fn apply_job_resource_limits(
+        child: &ContainedChild,
+        limits: JobResourceLimits,
+    ) -> io::Result<()> {
+        configure_job_object_limits(child.job.0, limits)
+    }
+
+    pub(super) fn spawn_kill_on_drop_job(mut command: Command) -> io::Result<ContainedChild> {
+        spawn_kill_on_drop_job_inner(&mut command, JobResourceLimits::default(), false)
+    }
+
+    pub(super) fn spawn_kill_on_drop_job_with_limits(
+        mut command: Command,
+        limits: JobResourceLimits,
+    ) -> io::Result<ContainedChild> {
+        spawn_kill_on_drop_job_inner(&mut command, limits, false)
+    }
+
+    #[cfg(test)]
+    pub(super) fn spawn_kill_on_drop_job_fail_before_assignment(
+        mut command: Command,
+    ) -> io::Result<ContainedChild> {
+        spawn_kill_on_drop_job_inner(&mut command, JobResourceLimits::default(), true)
+    }
+
+    fn spawn_kill_on_drop_job_inner(
+        command: &mut Command,
+        resource_limits: JobResourceLimits,
+        inject_assignment_failure: bool,
+    ) -> io::Result<ContainedChild> {
+        use std::os::windows::process::CommandExt;
+
+        // Configure the kill-on-close policy and optional resource limits before process creation.
+        // SAFETY: Null security attributes create an unnamed, non-inheritable
+        // Job Object that is owned exclusively by the returned wrapper.
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        if job.is_null() || job == INVALID_HANDLE_VALUE {
+            return Err(containment_error());
+        }
+        let job = OwnedHandle(job);
+        configure_job_object_limits(job.0, resource_limits)?;
+
+        // Try CREATE_BREAKAWAY_FROM_JOB first so the agent host leaves permissive
+        // parent jobs when allowed; fall back to nested Job Objects (Windows 8+)
+        // when the parent job disallows breakaway (ERROR_ACCESS_DENIED).
         command.creation_flags(CREATE_SUSPENDED | CREATE_BREAKAWAY_FROM_JOB);
-        let mut child = command.spawn()?;
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                command.creation_flags(CREATE_SUSPENDED);
+                command.spawn()?
+            }
+            Err(error) => return Err(error),
+        };
 
         // Retain the primary thread handle while the process is still
         // suspended. Reopening a thread by its numeric ID at resume time could
@@ -2582,6 +3133,101 @@ mod win32 {
             return Err(redacted_error());
         }
         Ok(LogonSid(canonical))
+    }
+
+    pub(super) fn current_user_sid() -> io::Result<UserSid> {
+        let mut token = ptr::null_mut();
+        // SAFETY: GetCurrentProcess returns a pseudo-handle valid for this call;
+        // `token` is a valid writable HANDLE slot.
+        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        if opened == 0 || token.is_null() || token == INVALID_HANDLE_VALUE {
+            return Err(redacted_error());
+        }
+        let token = OwnedHandle(token);
+
+        let mut required = 0_u32;
+        // SAFETY: The null buffer and zero length are the documented sizing
+        // query; `required` is a valid writable output pointer.
+        let queried =
+            unsafe { GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut required) };
+        // SAFETY: GetLastError reads the calling thread's last Win32 error from
+        // the immediately preceding GetTokenInformation sizing query.
+        let query_error = unsafe { GetLastError() };
+        if queried != 0
+            || query_error != ERROR_INSUFFICIENT_BUFFER
+            || required == 0
+            || required as usize > MAX_TOKEN_INFO_BYTES
+        {
+            return Err(redacted_error());
+        }
+
+        let mut information = vec![0_u8; required as usize];
+        let mut returned = 0_u32;
+        // SAFETY: `information` has `required` writable bytes and `returned` is
+        // a valid output slot. The token remains owned for the call.
+        let fetched = unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                information.as_mut_ptr().cast(),
+                required,
+                &mut returned,
+            )
+        };
+        if fetched == 0 || returned == 0 || returned as usize > information.len() {
+            return Err(redacted_error());
+        }
+
+        let actual = returned as usize;
+        if actual < size_of::<TOKEN_USER>() {
+            return Err(redacted_error());
+        }
+        // SAFETY: `actual >= size_of::<TOKEN_USER>()` proves the TOKEN_USER struct
+        // lies within the initialized buffer.
+        let user = unsafe { ptr::read_unaligned(information.as_ptr().cast::<TOKEN_USER>()) };
+        if user.User.Sid.is_null() {
+            return Err(redacted_error());
+        }
+
+        let buffer_start = information.as_ptr() as usize;
+        let buffer_end = buffer_start
+            .checked_add(actual)
+            .ok_or_else(redacted_error)?;
+        let sid_start = user.User.Sid as usize;
+        if sid_start < buffer_start || sid_start >= buffer_end {
+            return Err(redacted_error());
+        }
+        let sid_offset = sid_start - buffer_start;
+        if actual - sid_offset < SID_HEADER_BYTES {
+            return Err(redacted_error());
+        }
+        // SAFETY: The pointer was proven to start within the buffer and the
+        // SID header length is checked before this bounded slice is formed.
+        let header =
+            unsafe { slice::from_raw_parts(user.User.Sid.cast::<u8>(), SID_HEADER_BYTES) };
+        if header[0] != 1 || header[1] > 15 {
+            return Err(redacted_error());
+        }
+        let sid_len = SID_HEADER_BYTES + usize::from(header[1]) * size_of::<u32>();
+        if actual - sid_offset < sid_len {
+            return Err(redacted_error());
+        }
+        // SAFETY: The complete SID extent is verified to lie in the initialized
+        // token-information buffer; copy it before the buffer drops.
+        let sid_bytes = unsafe { slice::from_raw_parts(user.User.Sid.cast::<u8>(), sid_len) };
+        let authority = sid_bytes[2..8]
+            .iter()
+            .fold(0_u64, |value, byte| (value << 8) | u64::from(*byte));
+        let (subauthority_chunks, _) = sid_bytes[8..].as_chunks::<4>();
+        let subauthorities = subauthority_chunks
+            .iter()
+            .map(|chunk| u32::from_le_bytes(*chunk))
+            .collect::<Vec<_>>();
+        let canonical = format_sid(authority, &subauthorities);
+        if parse_canonical_sid(&canonical).is_none() {
+            return Err(redacted_error());
+        }
+        Ok(UserSid(canonical))
     }
 
     fn sddl_for_logon_sid(sid: &LogonSid) -> io::Result<String> {
@@ -3244,7 +3890,9 @@ mod contained_child_tests {
                 );
                 break;
             }
-            if marker.with_extension("breakaway").exists() {
+            if fs::read(marker.with_extension("breakaway"))
+                .is_ok_and(|bytes| !bytes.is_empty())
+            {
                 break;
             }
             thread::sleep(Duration::from_millis(10));
@@ -3278,6 +3926,60 @@ mod contained_child_tests {
             !marker.exists(),
             "failed setup must not run uncontained code"
         );
+    }
+
+    #[test]
+    fn job_resource_limits_attach_cleanly_to_spawned_child_process() {
+        let directory = TempDir::new();
+        let marker = directory.path().join("resource-limits-sentinel");
+        let limits = super::JobResourceLimits {
+            max_active_processes: Some(4),
+            max_job_memory_bytes: Some(256 * 1024 * 1024),
+            cpu_rate_percent: Some(50),
+        };
+        let mut child = super::spawn_kill_on_drop_job_with_limits(
+            fixture_command("sentinel", &marker),
+            limits,
+        )
+        .expect("spawn suspended process with hardened JobResourceLimits");
+
+        // Re-applying updated resource limits while suspended also succeeds.
+        super::apply_job_resource_limits(
+            &child,
+            super::JobResourceLimits {
+                max_active_processes: Some(2),
+                max_job_memory_bytes: Some(256 * 1024 * 1024),
+                cpu_rate_percent: Some(75),
+            },
+        )
+        .expect("apply updated JobResourceLimits to existing job");
+
+        // Invalid limits fail closed before touching the OS.
+        assert!(
+            super::apply_job_resource_limits(
+                &child,
+                super::JobResourceLimits {
+                    cpu_rate_percent: Some(0),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            super::apply_job_resource_limits(
+                &child,
+                super::JobResourceLimits {
+                    cpu_rate_percent: Some(101),
+                    ..Default::default()
+                },
+            )
+            .is_err()
+        );
+
+        child.resume().expect("resume resource-limited child");
+        let status = child.wait().expect("wait for resource-limited child");
+        assert!(status.success());
+        assert_eq!(fs::read(&marker).expect("read sentinel"), b"started");
     }
 }
 
@@ -3597,6 +4299,67 @@ mod workspace_root_directory_tests {
             .collect::<Vec<_>>()
             .join("\\");
         assert!(validate_relative_file_path(std::path::Path::new(&too_long)).is_err());
+    }
+
+    #[test]
+    fn handle_relative_scan_discovers_nested_regular_files_with_metadata() {
+        let temporary = TempDir::new();
+        let root = temporary.path().join("scan-root");
+        fs::create_dir_all(root.join("alpha").join("beta")).expect("create nested directories");
+        fs::write(root.join("top.txt"), b"top-bytes").expect("write top file");
+        fs::write(root.join("alpha").join("mid.txt"), b"mid").expect("write mid file");
+        fs::write(root.join("alpha").join("beta").join("deep.txt"), b"deep-content")
+            .expect("write deep file");
+
+        let opened = open_directory_path_without_reparse(&root).expect("open scan root");
+        let mut scanned = opened
+            .scan_regular_files_without_reparse(64)
+            .expect("scan nested regular files without reparse");
+        scanned.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
+
+        let paths: Vec<&str> = scanned.iter().map(|entry| entry.relative_path.as_str()).collect();
+        assert_eq!(paths, vec!["alpha/beta/deep.txt", "alpha/mid.txt", "top.txt"]);
+
+        let deep = &scanned[0];
+        assert_eq!(deep.file_name, "deep.txt");
+        assert_eq!(deep.size_bytes, b"deep-content".len() as u64);
+        assert_eq!(deep.volume_serial_number, opened.identity().volume_serial_number());
+        assert_ne!(deep.file_id, [0u8; 16]);
+        assert!(deep.modified_filetime > 0);
+    }
+
+    #[test]
+    fn handle_relative_scan_skips_junctions_and_never_traverses_outside_root() {
+        let temporary = TempDir::new();
+        let root = temporary.path().join("scan-root");
+        let outside = temporary.path().join("outside-secret");
+        fs::create_dir_all(root.join("safe")).expect("create root and safe subdir");
+        fs::create_dir(&outside).expect("create outside directory");
+        fs::write(root.join("safe").join("inside.txt"), b"allowed").expect("write inside file");
+        fs::write(outside.join("leaked.txt"), b"must-not-be-seen").expect("write outside file");
+
+        let junction = root.join("escape-junction");
+        let mklink = Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside)
+            .output()
+            .expect("create Windows directory junction");
+        assert!(mklink.status.success(), "mklink /J setup failed");
+
+        let opened = open_directory_path_without_reparse(&root).expect("open scan root");
+        let scanned = opened
+            .scan_regular_files_without_reparse(64)
+            .expect("scan root containing junction");
+
+        assert_eq!(scanned.len(), 1);
+        assert_eq!(scanned[0].relative_path, "safe/inside.txt");
+        assert!(
+            !scanned
+                .iter()
+                .any(|entry| entry.relative_path.contains("leaked.txt")
+                    || entry.relative_path.contains("escape-junction"))
+        );
     }
 }
 

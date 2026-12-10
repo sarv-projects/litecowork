@@ -70,7 +70,7 @@ impl<K> FileBlobStore<K> {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn with_test_before_blob_operation(
         root: impl Into<PathBuf>,
         keys: K,
@@ -1079,10 +1079,10 @@ fn io_error(error: std::io::Error) -> StoreError {
 mod tests {
     use super::*;
     use std::fs::OpenOptions;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::Arc;
+    #[cfg(unix)]
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     fn private_tempdir() -> tempfile::TempDir {

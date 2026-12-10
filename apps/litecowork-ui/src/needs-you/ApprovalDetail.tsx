@@ -159,7 +159,7 @@ export function ApprovalDetail({
         <div><dt>Required assurance</dt><dd>{detail.requiredAssurance.replaceAll("_", " ").toLowerCase()}</dd></div>
         <div><dt>Expires</dt><dd>{displayTime(detail.expiresAt)}</dd></div>
       </dl>
-      <p className="approval-detail-boundary">Your choice records this exact-action decision only. It does not grant a reusable capability or run the action by itself.</p>
+      <p className="approval-detail-boundary">Your choice records this exact-action decision only. It does not grant a reusable capability, invent an Operator file-write POST, or run the action by itself — the Runtime resumes any parked mediated write after APPROVE.</p>
       {detail.status === "PENDING" && <div className="approval-detail-actions">
         <button type="button" className="quiet-button" onClick={() => void resolve("DENY")} disabled={!canResolve} aria-busy={acting}>Deny action</button>
         <button type="button" className="primary-button" onClick={() => void resolve("APPROVE")} disabled={!canResolve} aria-busy={acting}>Approve this action</button>

@@ -26,7 +26,7 @@ test("narrow navigation is a labeled, controlled drawer with keyboard dismissal"
   assert.ok(/aria-controls="main-navigation"/.test(app), "menu control names its target");
   assert.ok(/aria-expanded=\{navigationOpen\}/.test(app), "menu control exposes expanded state");
   assert.ok(/event\.key\s*===\s*"Escape"/.test(app), "Escape closes the drawer");
-  assert.ok(/aria-label="Close navigation"/.test(app), "drawer has a named close control");
+  assert.ok(/aria-label=\{navigationOpen \? "Close navigation" : /.test(app), "drawer has a named close control");
 });
 
 test("narrow content uses compact single-column spacing", () => {

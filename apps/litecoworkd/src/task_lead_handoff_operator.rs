@@ -314,6 +314,7 @@ mod tests {
         isolation_store: None,
         preparation_journal: None,
         plan_proposal_store: None,
+        file_write_handoff_park: None,
             store,
             principal_id: "handoff-owner".to_owned(),
             runtime_id: "handoff-runtime".to_owned(),

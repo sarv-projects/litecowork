@@ -988,18 +988,15 @@ fn v34_migration_reconstructs_a_non_null_legacy_task_delegation_snapshot() {
     drop(store);
 
     let mut connection = Connection::open(state_database(&directory)).unwrap();
+    downgrade_v33_to_v32_for_test(&connection);
     connection
         .execute_batch(
-            "DROP TRIGGER task_spec_delegation_policy_snapshot_guard;
-             DROP TRIGGER task_spec_delegation_policy_snapshot_immutable;
-             UPDATE task_spec_revisions
+            "UPDATE task_spec_revisions
              SET delegation_policy_snapshot_json = '{\"workspace_settings_revision\":1}'
              WHERE task_id = 'task-legacy-delegation-snapshot' AND revision = 1;
              UPDATE task_spec_revisions
              SET delegation_policy_snapshot_json = NULL
-             WHERE task_id = 'task-legacy-null-delegation-snapshot' AND revision = 1;
-             DELETE FROM schema_migrations WHERE version = 34;
-             PRAGMA user_version = 33;",
+             WHERE task_id = 'task-legacy-null-delegation-snapshot' AND revision = 1;",
         )
         .expect("model a pre-v34 database with a legacy non-null snapshot");
 

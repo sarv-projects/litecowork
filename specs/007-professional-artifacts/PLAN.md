@@ -25,7 +25,7 @@ Owners: Artifacts, Presentation, Storage, Desktop UI. Allowed implementation pat
 
 ## Migration, rollout, rollback
 
-T01 adds `artifact_export_receipts` and nullable `source_conversation_id` / `source_message_id` columns on artifacts (accepted target interface, not yet in source) in the immutable `docs/schemas/sqlite-v40.sql` (allocation in docs/LITECOWORK-BUILD-TASKS.md; v37/v38 are wired by Feature 006 and v39 is reserved for 003-T09; take the next free number if another package merges first and update that table). The migration is additive. Rollback is revert to the previous committed revision and refuse create/export admission that needs the new fields; committed receipts and versions are never rewritten.
+T01 wired `artifact_export_receipts` and nullable `source_conversation_id` / `source_message_id` columns on `artifacts` in the immutable `docs/schemas/sqlite-v40.sql` on 2026-12-06 (`SCHEMA_VERSION = 40`, following wired `sqlite-v39.sql` for 003-T09; see docs/LITECOWORK-BUILD-TASKS.md). The migration is additive. Rollback is revert to the previous committed revision and refuse create/export admission that needs the new fields; committed receipts and versions are never rewritten.
 
 Rollout: the capability matrix ships first so the UI can hide unsupported controls before new write paths exist.
 

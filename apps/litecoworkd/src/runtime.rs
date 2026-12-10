@@ -951,7 +951,11 @@ pub(crate) fn resume_workspace_root_live<K: RuntimeIdentityKey>(
             return Err(WorkspaceRootResumeError::Unavailable);
         }
     };
-    if !cfg!(any(target_os = "linux", target_os = "macos")) {
+    if !cfg!(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    )) {
         if candidate.location.availability == "AVAILABLE" {
             commit_root_revalidation(
                 store,
@@ -1073,7 +1077,7 @@ pub(crate) fn resume_workspace_root_live<K: RuntimeIdentityKey>(
         });
     // Keep the verified directory handle alive until the atomic owner/status commit has
     // returned. This is a point-in-time proof; no watcher or content read occurs here.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     drop(opened);
     result
 }
@@ -1108,7 +1112,11 @@ fn commit_root_revalidation<K: RuntimeIdentityKey>(
         }
     };
     if let (Some(locator), Some(previous_identity)) = (previous_locator, previous_identity) {
-        if cfg!(any(target_os = "linux", target_os = "macos")) {
+        if cfg!(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "windows"
+        )) {
             match reopen_saved_directory(&locator.private_locator, &candidate.root.display_name) {
                 Ok(opened) => {
                     let live = opened.identity();
@@ -1642,13 +1650,15 @@ fn runtime_state_name(state: RuntimeState) -> &'static str {
 fn is_runtime_running(data_directory: &Path) -> Result<bool, String> {
     let lock_path = data_directory.join(LOCK_FILE);
     reject_symlink_if_present(&lock_path)?;
-    let file = match open_runtime_lock_file(&lock_path) {
+    let file = match open_runtime_lock_file_read_only(&lock_path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err("could not inspect Runtime process lock".to_owned()),
     };
-    restrict_file_permissions(&lock_path, &file)?;
-    match file.try_lock_exclusive() {
+    // Probe with a shared lock on a strictly read-only handle so `litecoworkd status`
+    // never creates `runtime.lock` or mutates file DACLs. A running Runtime holds an
+    // exclusive lock, which causes `try_lock_shared` to fail with contention.
+    match FileExt::try_lock_shared(&file) {
         Ok(()) => {
             FileExt::unlock(&file)
                 .map_err(|_| "could not release Runtime status probe lock".to_owned())?;
@@ -1716,10 +1726,8 @@ fn read_state(path: &Path) -> Result<Option<RuntimeLocalState>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("could not read Runtime lifecycle state".to_owned()),
     };
-    validate_current_user_regular_file(&file, "Runtime lifecycle state")?;
-    #[cfg(windows)]
-    windows_local_security::secure_current_user_file(path)
-        .map_err(|_| "could not restrict Runtime lifecycle state access".to_owned())?;
+    // Strictly read-only inspection: never mutate file DACLs during `status` or
+    // startup state probes (`persist_state` already secures the file on write).
     validate_private_regular_file(&file, "Runtime lifecycle state")?;
     let mut bytes = Vec::new();
     file.take(1024 * 1024)
@@ -1855,6 +1863,19 @@ fn open_runtime_lock_file(path: &Path) -> Result<File, std::io::Error> {
         })?;
         Ok(file)
     }
+}
+
+/// Opens an existing process lock file strictly read-only without creating it or
+/// mutating its DACL, used by `litecoworkd status` probes.
+fn open_runtime_lock_file_read_only(path: &Path) -> Result<File, std::io::Error> {
+    let file = open_runtime_state_file(path)?;
+    validate_current_user_regular_file(&file, "Runtime lock").map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "unsafe Runtime lock file",
+        )
+    })?;
+    Ok(file)
 }
 
 fn open_runtime_state_file(path: &Path) -> Result<File, std::io::Error> {

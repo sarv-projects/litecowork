@@ -31,6 +31,8 @@ mod workspace_instruction_tests;
 #[path = "writer_shutdown_tests.rs"]
 mod writer_shutdown_tests;
 use super::*;
+#[path = "artifact_create_tests.rs"]
+mod artifact_create_tests;
 #[path = "artifact_tests.rs"]
 mod artifact_tests;
 #[path = "automation_host_tests.rs"]
@@ -1091,6 +1093,238 @@ pub(crate) fn downgrade_v33_to_v32_for_test(connection: &Connection) {
         .pragma_update(None, "foreign_keys", false)
         .expect("disable foreign keys while replacing the test fixture table");
 
+    let current_version: u32 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .expect("read current user_version before historical downgrade");
+
+    let views: Vec<(String, String)> = connection
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY name")
+        .expect("prepare schema view snapshot")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query schema views")
+        .collect::<Result<_, _>>()
+        .expect("collect schema views");
+    for (name, _) in &views {
+        let quoted_name = name.replace('"', "\"\"");
+        connection
+            .execute_batch(&format!("DROP VIEW \"{quoted_name}\";"))
+            .expect("temporarily remove views while reverting historical schema versions");
+    }
+
+    if current_version >= 40 {
+        connection
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS artifact_export_receipts_no_delete;
+                 DROP TRIGGER IF EXISTS artifact_export_receipts_immutable;
+                 DROP TRIGGER IF EXISTS artifact_export_receipts_workspace_match;
+                 DROP TRIGGER IF EXISTS guard_artifact_conversation_origin_pair;
+                 DROP TRIGGER IF EXISTS guard_artifact_conversation_origin_pair_insert;
+                 DROP INDEX IF EXISTS idx_artifact_export_receipts_artifact;
+                 DROP INDEX IF EXISTS idx_artifacts_conversation_origin;
+                 DROP TABLE IF EXISTS artifact_export_receipts;",
+            )
+            .expect("drop v40 artifact export receipts and conversation-origin objects");
+        let artifact_indexes: Vec<(String, String)> = connection
+            .prepare(
+                "SELECT name, sql FROM sqlite_master
+                 WHERE type = 'index' AND tbl_name = 'artifacts' AND sql IS NOT NULL
+                 ORDER BY name",
+            )
+            .expect("prepare artifacts index snapshot")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query artifacts indexes")
+            .collect::<Result<_, _>>()
+            .expect("collect artifacts indexes");
+        let artifact_triggers: Vec<(String, String)> = connection
+            .prepare(
+                "SELECT name, sql FROM sqlite_master
+                 WHERE type = 'trigger' AND lower(sql) LIKE '%artifacts%'
+                 ORDER BY name",
+            )
+            .expect("prepare artifacts trigger snapshot")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query artifacts triggers")
+            .collect::<Result<_, _>>()
+            .expect("collect artifacts triggers");
+        for (name, _) in &artifact_triggers {
+            let quoted_name = name.replace('"', "\"\"");
+            connection
+                .execute_batch(&format!("DROP TRIGGER \"{quoted_name}\";"))
+                .expect("temporarily remove triggers that reference artifacts");
+        }
+        let v1_artifacts_sql = schema_definition(SQLITE_V1_DDL, "CREATE TABLE artifacts (", "\n);");
+        connection
+            .execute_batch(
+                "CREATE TABLE artifacts_restore_backup AS SELECT * FROM artifacts;
+                 DROP TABLE artifacts;",
+            )
+            .expect("preserve artifacts fixture rows before replacing the table");
+        connection
+            .execute_batch(v1_artifacts_sql)
+            .expect("create the exact pre-v40 artifacts table shape");
+        connection
+            .execute_batch(
+                "INSERT INTO artifacts (
+                     artifact_id, workspace_id, resource_id, task_id, kind,
+                     display_name, current_version, library_status, created_at, version
+                 )
+                 SELECT artifact_id, workspace_id, resource_id, task_id, kind,
+                        display_name, current_version, library_status, created_at, version
+                 FROM artifacts_restore_backup;
+                 DROP TABLE artifacts_restore_backup;",
+            )
+            .expect("restore artifacts fixture rows into the pre-v40 table");
+        for (_, sql) in artifact_indexes {
+            connection
+                .execute_batch(&sql)
+                .expect("restore a pre-v40 artifacts index");
+        }
+        for (_, sql) in artifact_triggers {
+            connection
+                .execute_batch(&sql)
+                .expect("restore a pre-v40 artifacts trigger");
+        }
+    }
+
+    if current_version >= 39 {
+        connection
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS context_attachments_no_delete;
+                 DROP TRIGGER IF EXISTS context_attachments_immutable;
+                 DROP INDEX IF EXISTS idx_context_attachments_receipt;
+                 DROP INDEX IF EXISTS idx_context_attachments_resource;
+                 DROP INDEX IF EXISTS idx_context_attachments_turn;
+                 DROP TABLE IF EXISTS context_attachments;
+                 DROP TRIGGER IF EXISTS retrieval_receipts_no_delete;
+                 DROP TRIGGER IF EXISTS retrieval_receipts_immutable;
+                 DROP INDEX IF EXISTS idx_retrieval_receipts_turn;
+                 DROP TABLE IF EXISTS retrieval_receipts;",
+            )
+            .expect("drop v39 retrieval_receipts and context_attachments objects");
+    }
+
+    if current_version >= 38 {
+        connection
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS capability_invocation_dispatch_requires_consumed_approval;",
+            )
+            .expect("drop v38 capability_invocation_dispatch_requires_consumed_approval trigger");
+        connection
+            .execute_batch(schema_definition(
+                SQLITE_V26_DDL,
+                "CREATE TRIGGER capability_invocation_dispatch_requires_consumed_approval",
+                "\nEND;",
+            ))
+            .expect("restore pre-v38 capability_invocation_dispatch_requires_consumed_approval trigger");
+    }
+
+    if current_version >= 37 {
+        connection
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS auth_attempt_no_delete;
+                 DROP TRIGGER IF EXISTS auth_attempt_identity_immutable;
+                 DROP TRIGGER IF EXISTS auth_attempt_version_guard;
+                 DROP TRIGGER IF EXISTS auth_attempt_initial_version_guard;
+                 DROP INDEX IF EXISTS idx_auth_attempts_cleanup;
+                 DROP INDEX IF EXISTS idx_auth_attempts_workspace_state;
+                 DROP TABLE IF EXISTS auth_attempts;
+                 DROP INDEX IF EXISTS idx_connections_workspace_status;",
+            )
+            .expect("drop v37 auth_attempts and connections index");
+        let connection_indexes: Vec<(String, String)> = connection
+            .prepare(
+                "SELECT name, sql FROM sqlite_master
+                 WHERE type = 'index' AND tbl_name = 'connections' AND sql IS NOT NULL
+                 ORDER BY name",
+            )
+            .expect("prepare connections index snapshot")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query connections indexes")
+            .collect::<Result<_, _>>()
+            .expect("collect connections indexes");
+        let connection_triggers: Vec<(String, String)> = connection
+            .prepare(
+                "SELECT name, sql FROM sqlite_master
+                 WHERE type = 'trigger' AND lower(sql) LIKE '%connections%'
+                 ORDER BY name",
+            )
+            .expect("prepare connections trigger snapshot")
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("query connections triggers")
+            .collect::<Result<_, _>>()
+            .expect("collect connections triggers");
+        for (name, _) in &connection_triggers {
+            let quoted_name = name.replace('"', "\"\"");
+            connection
+                .execute_batch(&format!("DROP TRIGGER \"{quoted_name}\";"))
+                .expect("temporarily remove triggers that reference connections");
+        }
+        let v1_connections_sql =
+            schema_definition(SQLITE_V1_DDL, "CREATE TABLE connections (", "\n);");
+        connection
+            .execute_batch(
+                "CREATE TABLE connections_restore_backup AS SELECT * FROM connections;
+                 DROP TABLE connections;",
+            )
+            .expect("preserve connections fixture rows before replacing the table");
+        connection
+            .execute_batch(v1_connections_sql)
+            .expect("create the exact pre-v37 connections table shape");
+        connection
+            .execute_batch(
+                "INSERT INTO connections (
+                     connection_id, workspace_id, external_provider_ref, account_ref,
+                     secret_refs_json, status, created_at, updated_at, version
+                 )
+                 SELECT connection_id, workspace_id, external_provider_ref, account_ref,
+                        secret_refs_json, status, created_at, updated_at, version
+                 FROM connections_restore_backup;
+                 DROP TABLE connections_restore_backup;",
+            )
+            .expect("restore connections fixture rows into the pre-v37 table");
+        for (_, sql) in connection_indexes {
+            connection
+                .execute_batch(&sql)
+                .expect("restore a pre-v37 connections index");
+        }
+        for (_, sql) in connection_triggers {
+            connection
+                .execute_batch(&sql)
+                .expect("restore a pre-v37 connections trigger");
+        }
+    }
+
+    if current_version >= 36 {
+        connection
+            .execute_batch("DROP TABLE IF EXISTS agent_credential_submission_receipts;")
+            .expect("drop v36 agent_credential_submission_receipts table");
+    }
+
+    if current_version >= 35 {
+        connection
+            .execute_batch(
+                "DROP INDEX IF EXISTS agent_auth_observations_current_scope;
+                 DROP TABLE IF EXISTS agent_auth_observations;",
+            )
+            .expect("drop v35 agent_auth_observations objects");
+    }
+
+    if current_version >= 34 {
+        connection
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS task_spec_delegation_policy_snapshot_immutable;
+                 DROP TRIGGER IF EXISTS task_spec_delegation_policy_snapshot_guard;",
+            )
+            .expect("drop v34 task_spec_delegation_policy_snapshot triggers");
+        connection
+            .execute_batch(schema_definition(
+                SQLITE_V28_DDL,
+                "CREATE TRIGGER task_spec_delegation_policy_snapshot_guard",
+                "\nEND;",
+            ))
+            .expect("restore v28 task_spec_delegation_policy_snapshot_guard trigger");
+    }
+
     let indexes: Vec<(String, String)> = connection
         .prepare(
             "SELECT name, sql FROM sqlite_master
@@ -1113,24 +1347,11 @@ pub(crate) fn downgrade_v33_to_v32_for_test(connection: &Connection) {
         .expect("query AgentSession triggers")
         .collect::<Result<_, _>>()
         .expect("collect AgentSession triggers");
-    let views: Vec<(String, String)> = connection
-        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'view' ORDER BY name")
-        .expect("prepare schema view snapshot")
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .expect("query schema views")
-        .collect::<Result<_, _>>()
-        .expect("collect schema views");
     for (name, _) in &triggers {
         let quoted_name = name.replace('"', "\"\"");
         connection
             .execute_batch(&format!("DROP TRIGGER \"{quoted_name}\";"))
             .expect("temporarily remove triggers that reference AgentSession");
-    }
-    for (name, _) in &views {
-        let quoted_name = name.replace('"', "\"\"");
-        connection
-            .execute_batch(&format!("DROP VIEW \"{quoted_name}\";"))
-            .expect("temporarily remove views while replacing AgentSession");
     }
 
     let v32_table_sql = schema_definition(SQLITE_V1_DDL, "CREATE TABLE agent_sessions (", "\n);");
@@ -1195,8 +1416,8 @@ pub(crate) fn downgrade_v33_to_v32_for_test(connection: &Connection) {
         ))
         .expect("restore the immutable identity trigger from the v32 schema");
     connection
-        .execute_batch("DELETE FROM schema_migrations WHERE version = 33;")
-        .expect("remove the v33 test-fixture migration receipt");
+        .execute_batch("DELETE FROM schema_migrations WHERE version >= 33;")
+        .expect("remove the v33+ test-fixture migration receipts");
     connection
         .pragma_update(None, "user_version", V32_SCHEMA_VERSION)
         .expect("restore the v32 test-fixture migration boundary");
@@ -3045,7 +3266,7 @@ fn upgrades_schema_v13_through_resource_index_registry_v19() {
         applied,
         [
             14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
-            36, 37, 38
+            36, 37, 38, 39, 40
         ]
     );
 }
@@ -3335,8 +3556,14 @@ fn v21_workspace_root_observation_migration_rolls_back_atomically_and_replays() 
         .expect("verify v35 receipt");
     verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)
         .expect("verify historical v36 receipt");
-    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, true)
-        .expect("verify latest v37 receipt");
+    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, false)
+        .expect("verify historical v37 receipt");
+    verify_migration_record(&connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, false)
+        .expect("verify historical v38 receipt");
+    verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
+        .expect("verify historical v39 receipt");
+    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
+        .expect("verify latest v40 receipt");
 }
 
 #[test]
@@ -3619,8 +3846,14 @@ fn v19_resource_index_migration_rolls_back_atomically_and_replays() {
         .expect("verify v35 receipt");
     verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)
         .expect("verify historical v36 receipt");
-    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, true)
-        .expect("verify latest v37 receipt");
+    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, false)
+        .expect("verify historical v37 receipt");
+    verify_migration_record(&connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, false)
+        .expect("verify historical v38 receipt");
+    verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
+        .expect("verify historical v39 receipt");
+    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
+        .expect("verify latest v40 receipt");
 
     let (registry_count, size_bytes, state, reference_count): (i64, i64, String, i64) = connection
         .query_row(
@@ -4484,8 +4717,14 @@ fn v27_test_run_migration_rolls_back_and_replays() {
         .expect("verify v35 receipt");
     verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)
         .expect("verify historical v36 receipt");
-    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, true)
-        .expect("verify latest v37 receipt");
+    verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, false)
+        .expect("verify historical v37 receipt");
+    verify_migration_record(&connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, false)
+        .expect("verify historical v38 receipt");
+    verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
+        .expect("verify historical v39 receipt");
+    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
+        .expect("verify latest v40 receipt");
 }
 
 #[test]
@@ -4547,8 +4786,14 @@ fn v28_to_v37_migrations_roll_back_and_replay() {
             .expect("verify v35 receipt");
         verify_migration_record(&connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)
             .expect("verify historical v36 receipt");
-        verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, true)
-            .expect("verify latest v37 receipt");
+        verify_migration_record(&connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, false)
+            .expect("verify historical v37 receipt");
+        verify_migration_record(&connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, false)
+            .expect("verify historical v38 receipt");
+        verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
+            .expect("verify historical v39 receipt");
+        verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
+            .expect("verify latest v40 receipt");
     }
 }
 
@@ -5464,5 +5709,278 @@ fn sqlite_full_workspace_policy_command_rolls_back_idempotency_receipt_and_retri
             .rebuild_workspace_projection(&created.workspace.workspace_id)
             .expect("replay after successful retry"),
         Some(retried.workspace)
+    );
+}
+
+#[test]
+fn v39_and_v40_migrations_apply_enforce_invariants_and_replay_cleanly() {
+    for (failpoint, expected_version, name) in [
+        (Failpoint::DuringV39Migration, V38_SCHEMA_VERSION, "v39"),
+        (Failpoint::DuringV40Migration, V39_SCHEMA_VERSION, "v40"),
+    ] {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut connection = Connection::open(directory.path().join("migration.sqlite3"))
+            .expect("open test database");
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .expect("enable FK");
+        assert!(migrate_with_failpoint(&mut connection, Some(failpoint)).is_err());
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read version after injected failure");
+        assert_eq!(
+            version, expected_version,
+            "{name} rolls back to its predecessor"
+        );
+        let receipts: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version >= ?1",
+                [expected_version + 1],
+                |row| row.get(0),
+            )
+            .expect("count rolled back receipts");
+        assert_eq!(receipts, 0, "{name} leaves no receipt");
+        migrate(&mut connection).expect("retry migration after rollback");
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("read replayed version");
+        assert_eq!(version, SCHEMA_VERSION);
+        verify_migration_record(&connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, false)
+            .expect("verify historical v38 receipt");
+        verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
+            .expect("verify historical v39 receipt");
+        verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
+            .expect("verify latest v40 receipt");
+    }
+
+    let mut connection = Connection::open_in_memory().expect("open in-memory database");
+    connection
+        .pragma_update(None, "foreign_keys", true)
+        .expect("enable FK");
+    migrate(&mut connection).expect("migrate fresh database to v40");
+
+    let digest_hex = format!("sha256:{}", "a".repeat(64));
+    let now = "2026-12-06T00:00:00Z";
+    connection
+        .execute(
+            "INSERT INTO workspaces (workspace_id, name, owner_principal_id, replication_policy, status, created_at, updated_at, version)
+             VALUES ('ws-1', 'Test Workspace', 'owner-1', 'LOCAL_ONLY', 'ACTIVE', ?1, ?1, 1)",
+            [now],
+        )
+        .expect("insert workspace");
+    connection
+        .execute(
+            "INSERT INTO conversations (conversation_id, workspace_id, title, created_at, version)
+             VALUES ('conv-1', 'ws-1', 'Test Conv', ?1, 1)",
+            [now],
+        )
+        .expect("insert conversation");
+    connection
+        .execute(
+            "INSERT INTO conversation_messages (message_id, conversation_id, author_json, role, content_json, created_at)
+             VALUES ('msg-1', 'conv-1', '{}', 'USER', '{}', ?1)",
+            [now],
+        )
+        .expect("insert message");
+    connection
+        .execute(
+            "INSERT INTO conversation_turns (turn_id, conversation_id, user_message_id, status, retry_ordinal, created_at, version)
+             VALUES ('turn-1', 'conv-1', 'msg-1', 'OPEN', 0, ?1, 1)",
+            [now],
+        )
+        .expect("insert turn");
+    connection
+        .execute(
+            "INSERT INTO resources (resource_id, workspace_id, kind, provider_identity_json, display_name, sensitivity, provenance_json, created_at, updated_at, version)
+             VALUES ('res-1', 'ws-1', 'FILE', '{}', 'doc.md', 'INTERNAL', '{}', ?1, ?1, 1)",
+            [now],
+        )
+        .expect("insert resource");
+    connection
+        .execute(
+            "INSERT INTO resource_revisions (resource_revision_id, resource_id, content_digest, size_bytes, media_type, observed_at, created_by_json)
+             VALUES ('rev-1', 'res-1', ?1, 12, 'text/markdown', ?2, '{}')",
+            [&digest_hex, now],
+        )
+        .expect("insert resource revision");
+    connection
+        .execute(
+            "UPDATE resources SET current_revision_id = 'rev-1', version = version + 1 WHERE resource_id = 'res-1'",
+            [],
+        )
+        .expect("bind resource current revision");
+
+    // v39: retrieval_receipts insert + immutability triggers
+    connection
+        .execute(
+            "INSERT INTO retrieval_receipts (
+                retrieval_receipt_id, workspace_id, conversation_id, turn_id,
+                query_digest, provider_id, cited_revisions_json, outcome,
+                created_at, idempotency_key
+             ) VALUES ('rcpt-1', 'ws-1', 'conv-1', 'turn-1', ?1, 'local-rag', '[\"rev-1\"]', 'GROUNDED', ?2, 'idem-rcpt-1')",
+            [&digest_hex, now],
+        )
+        .expect("insert retrieval receipt");
+    let update_rcpt_err = connection
+        .execute(
+            "UPDATE retrieval_receipts SET outcome = 'INSUFFICIENT_EVIDENCE' WHERE retrieval_receipt_id = 'rcpt-1'",
+            [],
+        )
+        .expect_err("retrieval_receipts must reject UPDATE");
+    assert!(
+        update_rcpt_err
+            .to_string()
+            .contains("RETRIEVAL_RECEIPT_IMMUTABLE"),
+        "unexpected error: {update_rcpt_err}"
+    );
+    let delete_rcpt_err = connection
+        .execute(
+            "DELETE FROM retrieval_receipts WHERE retrieval_receipt_id = 'rcpt-1'",
+            [],
+        )
+        .expect_err("retrieval_receipts must reject DELETE");
+    assert!(
+        delete_rcpt_err
+            .to_string()
+            .contains("RETRIEVAL_RECEIPT_NO_DELETE"),
+        "unexpected error: {delete_rcpt_err}"
+    );
+
+    // v39: context_attachments A-69 nullable root_id / retrieval_receipt_id + immutability triggers
+    connection
+        .execute(
+            "INSERT INTO context_attachments (
+                context_attachment_id, workspace_id, conversation_id, turn_id,
+                resource_id, resource_revision_id, content_digest,
+                root_id, retrieval_receipt_id, created_at, idempotency_key
+             ) VALUES ('att-1', 'ws-1', 'conv-1', 'turn-1', 'res-1', 'rev-1', ?1, NULL, NULL, ?2, 'idem-att-1')",
+            [&digest_hex, now],
+        )
+        .expect("insert context attachment with nullable provenance");
+    connection
+        .execute(
+            "INSERT INTO context_attachments (
+                context_attachment_id, workspace_id, conversation_id, turn_id,
+                resource_id, resource_revision_id, content_digest,
+                root_id, retrieval_receipt_id, created_at, idempotency_key
+             ) VALUES ('att-2', 'ws-1', 'conv-1', 'turn-1', 'res-1', 'rev-1', ?1, NULL, 'rcpt-1', ?2, 'idem-att-2')",
+            [&digest_hex, now],
+        )
+        .expect("insert context attachment linked to retrieval receipt");
+    let update_att_err = connection
+        .execute(
+            "UPDATE context_attachments SET root_id = 'missing-root' WHERE context_attachment_id = 'att-1'",
+            [],
+        )
+        .expect_err("context_attachments must reject UPDATE");
+    assert!(
+        update_att_err
+            .to_string()
+            .contains("CONTEXT_ATTACHMENT_IMMUTABLE"),
+        "unexpected error: {update_att_err}"
+    );
+    let delete_att_err = connection
+        .execute(
+            "DELETE FROM context_attachments WHERE context_attachment_id = 'att-1'",
+            [],
+        )
+        .expect_err("context_attachments must reject DELETE");
+    assert!(
+        delete_att_err
+            .to_string()
+            .contains("CONTEXT_ATTACHMENT_NO_DELETE"),
+        "unexpected error: {delete_att_err}"
+    );
+
+    // v40: artifacts conversation origin pair trigger
+    let pair_insert_err = connection
+        .execute(
+            "INSERT INTO artifacts (
+                artifact_id, workspace_id, resource_id, kind, display_name,
+                current_version, library_status, created_at, version,
+                source_conversation_id, source_message_id
+             ) VALUES ('art-bad', 'ws-1', 'res-1', 'REPORT', 'Bad', 1, 'SAVED', ?1, 1, 'conv-1', NULL)",
+            [now],
+        )
+        .expect_err("half-populated conversation origin must fail");
+    assert!(
+        pair_insert_err
+            .to_string()
+            .contains("ARTIFACT_CONVERSATION_ORIGIN_PAIR_REQUIRED"),
+        "unexpected error: {pair_insert_err}"
+    );
+
+    {
+        let tx = connection
+            .transaction()
+            .expect("begin artifact insert tx");
+        tx.execute(
+            "INSERT INTO artifacts (
+                artifact_id, workspace_id, resource_id, kind, display_name,
+                current_version, library_status, created_at, version,
+                source_conversation_id, source_message_id
+             ) VALUES ('art-1', 'ws-1', 'res-1', 'REPORT', 'Good', 1, 'SAVED', ?1, 1, 'conv-1', 'msg-1')",
+            [now],
+        )
+        .expect("insert artifact with complete conversation origin pair");
+        tx.execute(
+            "INSERT INTO artifact_versions (
+                artifact_id, resource_id, version, resource_revision_id,
+                content_kind, content_digest, storage_ref_json, content_media_type,
+                content_size_bytes, provenance_json, created_at
+             ) VALUES ('art-1', 'res-1', 1, 'rev-1', 'MANAGED_BLOB', ?1, '{}', 'text/markdown', 12, '{}', ?2)",
+            [&digest_hex, now],
+        )
+        .expect("insert artifact version");
+        tx.commit().expect("commit artifact + version");
+    }
+
+    let pair_update_err = connection
+        .execute(
+            "UPDATE artifacts SET source_message_id = NULL, version = version + 1 WHERE artifact_id = 'art-1'",
+            [],
+        )
+        .expect_err("unpairing conversation origin on UPDATE must fail");
+    assert!(
+        pair_update_err
+            .to_string()
+            .contains("ARTIFACT_CONVERSATION_ORIGIN_PAIR_REQUIRED"),
+        "unexpected error: {pair_update_err}"
+    );
+
+    // v40: artifact_export_receipts insert + immutability triggers
+    connection
+        .execute(
+            "INSERT INTO artifact_export_receipts (
+                export_receipt_id, workspace_id, artifact_id, artifact_version,
+                export_format, transformer_version, destination_class,
+                exported_digest, actor_principal_id, created_at
+             ) VALUES ('exp-1', 'ws-1', 'art-1', 1, 'MARKDOWN', '1.0.0', 'LOCAL_OWNER_SELECTED_FILE', ?1, 'owner-1', ?2)",
+            [&digest_hex, now],
+        )
+        .expect("insert artifact export receipt");
+    let update_exp_err = connection
+        .execute(
+            "UPDATE artifact_export_receipts SET export_format = 'PDF' WHERE export_receipt_id = 'exp-1'",
+            [],
+        )
+        .expect_err("artifact_export_receipts must reject UPDATE");
+    assert!(
+        update_exp_err
+            .to_string()
+            .contains("ARTIFACT_EXPORT_RECEIPT_IMMUTABLE"),
+        "unexpected error: {update_exp_err}"
+    );
+    let delete_exp_err = connection
+        .execute(
+            "DELETE FROM artifact_export_receipts WHERE export_receipt_id = 'exp-1'",
+            [],
+        )
+        .expect_err("artifact_export_receipts must reject DELETE");
+    assert!(
+        delete_exp_err
+            .to_string()
+            .contains("ARTIFACT_EXPORT_RECEIPT_NO_DELETE"),
+        "unexpected error: {delete_exp_err}"
     );
 }

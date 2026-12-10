@@ -31,6 +31,6 @@ Follow the owner retention rules. Purge removes future visibility of payload byt
 
 ## Migration
 
-One additive migration, allocated `docs/schemas/sqlite-v39.sql` (TASKS T01/T09; see the Migration allocation in docs/LITECOWORK-BUILD-TASKS.md; shifted after Feature 006 wired v37/v38). No 003 migration exists today; the 003-T02 workspace root lifecycle storage work (partial) uses existing tables.
+One additive migration, `docs/schemas/sqlite-v39.sql` (TASKS T01/T09; see the Migration allocation in docs/LITECOWORK-BUILD-TASKS.md), was wired on 2026-12-06 as part of the `SCHEMA_VERSION = 40` chain (`retrieval_receipts` and `context_attachments` with co-atomic `turn_id` FK fencing and nullable `root_id`/`retrieval_receipt_id`, classified in `crates/storage-core/src/backup.rs`).
 
-**Open contract conflict (A-69):** this file makes `ContextAttachment.root_id` nullable for uploaded Resources and `retrieval_receipt_id` nullable for explicit ResourceRefs. SPEC §7.2 currently requires a retrieval receipt in `CommitContextAttachment` and a root id in `ContextUsedEntry`. These shapes are not interchangeable. Do not treat this proposal as the canonical schema or write allocated migration v39 until the owner resolves A-69 and the Feature 001 admission boundary in A-65. Migrations v35–v38 are already wired.
+**Owner ratification note (A-65 / A-69):** `sqlite-v39.sql` implements nullable `ContextAttachment.root_id` (for uploaded Resources) and nullable `retrieval_receipt_id` (for explicit ResourceRefs) with co-atomic `turn_id` fencing at CODE/storage level. Formal SPEC §7.2 reconciliation and Conversation Send-path wiring remain tracked under A-65 and A-69. Migrations v35–v40 are wired.

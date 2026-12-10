@@ -64,3 +64,35 @@ test("an unconfirmed receipt can be retried with unchanged heads, bytes and requ
   assert.equal(requests[1].headers.get("If-Match"), '"5"');
   assert.equal(requests[1].headers.get("Idempotency-Key"), "original-request");
 });
+
+test("Artifact create retry reuses the same body and idempotency key", async () => {
+  const content = "# A Markdown document\n";
+  const size = Buffer.byteLength(content, "utf8");
+  const digest = `sha256:${createHash("sha256").update(content, "utf8").digest("hex")}`;
+  const createReceipt = {
+    artifact: {
+      artifact_id: "artifact-created", workspace_id: "workspace-1", resource_id: "resource-created",
+      kind: "DOCUMENT", display_name: "Draft", current_version: 1, library_status: "TRANSIENT",
+      created_at: "2026-10-09T00:00:00Z", version: 1,
+    },
+    version: {
+      artifact_id: "artifact-created", version: 1, resource_revision_id: "revision-created", input_refs: [],
+      created_at: "2026-10-09T00:01:00Z",
+      content: { kind: "MANAGED_BLOB", content_digest: digest, media_type: "text/markdown", size_bytes: size,
+        storage_ref: { digest, media_type: "text/markdown", size_bytes: size } },
+      provenance: { source_inputs: [], transformations: [], tool_reports: [] },
+    },
+    replayed: true,
+  };
+  const requests: { headers: Headers; body: string }[] = [];
+  const api = new ArtifactApi(async (_path, init) => {
+    requests.push({ headers: new Headers(init.headers), body: String(init.body) });
+    if (requests.length === 1) throw new Error("connection closed after dispatch");
+    return Response.json(createReceipt);
+  });
+  const submitted = { kind: "DOCUMENT", display_name: "Draft", media_type: "text/markdown" as const, content };
+  await assert.rejects(api.create(submitted, "create-request"), /connection closed/);
+  assert.equal((await api.create(submitted, "create-request")).replayed, true);
+  assert.equal(requests[0].body, requests[1].body);
+  assert.equal(requests[1].headers.get("Idempotency-Key"), "create-request");
+});

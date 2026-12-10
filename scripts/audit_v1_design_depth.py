@@ -134,9 +134,9 @@ def main() -> int:
         )
     # Four routes are served outside OpenAPI until the Feature 014 Conversation contracts and
     # the pre-existing POST /v1/stream are promoted into operator-api.openapi.yaml.
-    if (served_count, outside_count, target_count) != (202, 4, 43):
+    if (served_count, outside_count, target_count) != (204, 4, 43):
         errors.append(
-            f"Composed route count drift: {(served_count, outside_count, target_count)}, expected (202, 4, 43)"
+            f"Composed route count drift: {(served_count, outside_count, target_count)}, expected (204, 4, 43)"
         )
     for required in ("Conversation", "Task", "Coworker", "Automation", "Discover",
                      "Library", "Workbench", "Settings"):

@@ -23,6 +23,7 @@ pub(crate) mod host_recovery;
 pub(crate) mod host_supervisor;
 pub(crate) mod matchmaker;
 pub(crate) mod module_registry;
+pub(crate) mod onboarding_catalog;
 pub(crate) mod modules;
 mod native_cli;
 pub(crate) mod native_provider;

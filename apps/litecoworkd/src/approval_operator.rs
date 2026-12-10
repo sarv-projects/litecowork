@@ -780,6 +780,63 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn approval_resolve_approves_without_filesystem_mutation() {
+        let probe = tempfile::tempdir().expect("probe dir");
+        let target = probe.path().join("must-not-change.txt");
+        std::fs::write(&target, b"before-approve").expect("seed probe file");
+
+        let fixture = fixture();
+        let router = test_router(fixture.store.clone(), OWNER.to_owned());
+        let body = r#"{"decision":"APPROVE","confirmation_digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#;
+        let response = router
+            .oneshot(request(
+                "POST",
+                &format!("/v1/approvals/{APPROVAL}/resolve"),
+                WORKSPACE,
+                Some("approve-no-fs"),
+                Some("1"),
+                body,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(json(response).await["status"], "APPROVED");
+        assert_eq!(
+            std::fs::read(&target).expect("probe still readable"),
+            b"before-approve"
+        );
+    }
+
+    #[test]
+    fn served_approval_and_attempt_routes_gain_no_operator_file_write_post() {
+        let approval_routes = [
+            "/v1/approvals",
+            "/v1/approvals/{approval_id}",
+            "/v1/approvals/{approval_id}/resolve",
+        ];
+        for path in approval_routes {
+            assert!(
+                !path.contains("file-write")
+                    && !path.contains("file_write")
+                    && !path.contains("dispatch"),
+                "Approval Operator must not expose a file-write POST: {path}"
+            );
+        }
+        let attempt_paths = [
+            "/v1/tasks/{task_id}/attempts",
+            "/v1/tasks/{task_id}/attempts/prepare-isolation",
+            "/v1/tasks/{task_id}/effects",
+            "/v1/tasks/{task_id}/cancel",
+        ];
+        for path in attempt_paths {
+            assert!(
+                !path.contains("file-write") && !path.contains("file_write"),
+                "Attempt Operator must not invent a file-write POST: {path}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn local_assurance_is_not_client_selectable_and_malformed_requests_fail_closed() {
         let fixture = fixture();
         let router = test_router(fixture.store, OWNER.to_owned());

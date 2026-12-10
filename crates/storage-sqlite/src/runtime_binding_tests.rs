@@ -11,12 +11,12 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::time::Duration;
 #[cfg(unix)]
-use storage_core::WorkspaceRootStatusAction;
+use storage_core::{ReplicationPolicy, StateStore, WorkspaceRootStatusAction};
 use storage_core::{
-    DeviceIdentityRecord, LocalFileIdentityBindingRecord, ReplicationPolicy,
+    DeviceIdentityRecord, LocalFileIdentityBindingRecord,
     RuntimeIncarnationLocalObservationRecord, RuntimeIncarnationRecord,
     RuntimeIncarnationStateUpdate, RuntimeLifecycleStore, RuntimeRecord,
-    RuntimeWorkspaceBindingPageRequest, RuntimeWorkspaceBindingStore, StateStore,
+    RuntimeWorkspaceBindingPageRequest, RuntimeWorkspaceBindingStore,
 };
 
 const NOW: &str = "2026-10-11T10:00:00Z";

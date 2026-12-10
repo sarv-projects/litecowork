@@ -94,6 +94,7 @@ fn operator_router(store: &SqliteWorkspaceStore, owner_id: &str, runtime_id: &st
         isolation_store: None,
         preparation_journal: None,
         plan_proposal_store: None,
+        file_write_handoff_park: None,
         store: store.clone(),
         principal_id: owner_id.to_owned(),
         runtime_id: runtime_id.to_owned(),

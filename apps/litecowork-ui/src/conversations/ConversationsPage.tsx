@@ -11,6 +11,11 @@ import {
   deriveConversationAgentSurface,
   type AgentControlDescriptor,
 } from "./conversation-agent-surface";
+import {
+  buildModelSelection,
+  deriveModelPicker,
+  type ModelSelection,
+} from "./conversation-model-picker";
 import { desktopAgentControlDescriptorApi } from "../agents/desktop-agent-control-api";
 import {
   COMPOSER_PLACEHOLDER,
@@ -55,12 +60,125 @@ const conversationWorkspaceSelections = new ConversationWorkspaceSelectionEpochs
 const taskPromotionRequests = new ConversationTaskPromotionCache();
 const EMPTY_ACTIVITY_ENTRIES: ActivityEntry[] = [];
 
+type ConversationStarterCard = {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly prompt: string;
+  readonly icon: "research" | "create" | "learn" | "build" | "tasks" | "assistant";
+};
+
+const CONVERSATION_STARTER_CARDS: readonly ConversationStarterCard[] = [
+  {
+    id: "research",
+    title: "Research",
+    description: "Compare options, summarize sources, or unpack a topic",
+    prompt: "Help me research and compare the key options for ",
+    icon: "research",
+  },
+  {
+    id: "create",
+    title: "Create",
+    description: "Draft writing, outlines, messages, or fresh ideas",
+    prompt: "Help me draft a clear, concise ",
+    icon: "create",
+  },
+  {
+    id: "learn",
+    title: "Learn",
+    description: "Break down a concept step by step with examples",
+    prompt: "Explain the core concepts and practical examples of ",
+    icon: "learn",
+  },
+  {
+    id: "build",
+    title: "Build",
+    description: "Plan a feature, review code, or troubleshoot an issue",
+    prompt: "Help me design and structure ",
+    icon: "build",
+  },
+  {
+    id: "get-things-done",
+    title: "Get things done",
+    description: "Turn notes into a prioritized plan or checklist",
+    prompt: "Turn these notes into a clear, prioritized action plan:\n",
+    icon: "tasks",
+  },
+  {
+    id: "personal-assistant",
+    title: "Daily coworker",
+    description: "Organize priorities, prep for meetings, or draft replies",
+    prompt: "Help me prepare and organize my next steps for ",
+    icon: "assistant",
+  },
+];
+
+function StarterCardIcon({ kind }: { kind: ConversationStarterCard["icon"] }) {
+  switch (kind) {
+    case "research":
+      return (
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" />
+          <path d="m20 20-3.5-3.5" />
+        </svg>
+      );
+    case "create":
+      return (
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+        </svg>
+      );
+    case "learn":
+      return (
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M2 6.5 12 3l10 3.5-10 3.5L2 6.5Z" />
+          <path d="M6 8.5v5.5c0 1.8 2.7 3 6 3s6-1.2 6-3V8.5" />
+        </svg>
+      );
+    case "build":
+      return (
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m8 6-6 6 6 6" />
+          <path d="m16 6 6 6-6 6" />
+          <path d="m14 4-4 16" />
+        </svg>
+      );
+    case "tasks":
+      return (
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="m9 11 3 3L22 4" />
+          <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+        </svg>
+      );
+    case "assistant":
+      return (
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 3 14.2 8.8 20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3Z" />
+        </svg>
+      );
+  }
+}
+
 function messageText(message: ConversationMessageView): string {
   return message.content.map(block => block.kind === "TEXT" ? block.text : "Attachment").join("\n");
 }
 
 function semanticText(message: ConversationMessageView): string {
   return message.content.filter((block): block is { kind: "TEXT"; text: string } => block.kind === "TEXT").map(block => block.text).join("\n");
+}
+
+function agentMonogram(label: string): string {
+  const words = label.trim().split(/[\s·\-_/]+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return `${words[0][0] ?? ""}${words[1][0] ?? ""}`.toUpperCase();
+}
+
+function shortTimeLabel(value: string): string | null {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
 function ConversationProducerLabel({
@@ -73,13 +191,38 @@ function ConversationProducerLabel({
   profiles: readonly ConversationAgentProfileOption[];
 }) {
   if (message.role !== "AGENT") return null;
-  if (!message.agent_binding_id) {
-    return <span className="conversation-producer-label">Unknown agent</span>;
-  }
-  const binding = bindings.find(candidate => candidate.agentBindingId === message.agent_binding_id);
+  const binding = message.agent_binding_id
+    ? bindings.find(candidate => candidate.agentBindingId === message.agent_binding_id)
+    : undefined;
   const profile = binding && profiles.find(candidate => candidate.agentProfileId === binding.agentProfileId);
-  const label = profile?.displayName.trim() || `Unknown agent · ${message.agent_binding_id}`;
-  return <span className="conversation-producer-label" aria-label={`Response from ${label}`}>{label}</span>;
+  const label = !message.agent_binding_id
+    ? "Unknown agent"
+    : profile?.displayName.trim() || `Unknown agent · ${message.agent_binding_id}`;
+  const isKnown = Boolean(profile?.displayName.trim());
+  const monogram = isKnown ? agentMonogram(label) : "?";
+  const timestamp = shortTimeLabel(message.created_at);
+  return (
+    <div className="conversation-producer-header">
+      <span className={`conversation-producer-monogram${isKnown ? "" : " is-unknown"}`} aria-hidden="true">
+        {monogram}
+      </span>
+      <span
+        className="conversation-producer-label"
+        aria-label={message.agent_binding_id ? `Response from ${label}` : undefined}
+      >
+        {label}
+      </span>
+      {timestamp && (
+        <time
+          className="conversation-producer-time"
+          dateTime={message.created_at}
+          title={timeLabel(message.created_at)}
+        >
+          {timestamp}
+        </time>
+      )}
+    </div>
+  );
 }
 
 type ConversationTaskCreateResult = {
@@ -348,7 +491,6 @@ function ConversationMessageContent({ workspaceId, conversationId, message, auto
   }, [cacheKey, richPresentationEnabled]);
 
   if (!reference || message.role !== "AGENT") return <div className="conversation-message-body">{messageText(message)}</div>;
-  if (!richPresentationEnabled) return <div className="conversation-message-body">{messageText(message)}</div>;
   const availability = reference.availability;
   const canFetch = richPresentationEnabled && availability === "AVAILABLE";
   return <div className="conversation-message-body" ref={element}>
@@ -456,6 +598,11 @@ export function ConversationsPage({
   const [agentCatalogAttempt, _setAgentCatalogAttempt] = useState(0);
   const [agentMutationNotice, setAgentMutationNotice] = useState<ConversationAgentMutationNotice | null>(null);
   const agentMutationLock = useRef(false);
+  const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
+  const copyFeedbackTimerRef = useRef<number | null>(null);
+  const [agentSwitchHint, setAgentSwitchHint] = useState<string | null>(null);
+  const agentSwitchHintTimerRef = useRef<number | null>(null);
+  const agentSelectRef = useRef<HTMLSelectElement | null>(null);
   const [snapshot, setSnapshot] = useState<ConversationSnapshotView | null>(null);
   const [taskPromotionSource, setTaskPromotionSource] = useState<TaskPromotionSource | null>(null);
   const [richPresentationEpochs, setRichPresentationEpochs] = useState<Map<string, number>>(() => new Map());
@@ -489,6 +636,8 @@ export function ConversationsPage({
   const preserveOnReconnect = useRef(false);
   const snapshotLoadedKeyRef = useRef(snapshotLoadedKey);
   snapshotLoadedKeyRef.current = snapshotLoadedKey;
+  const externalSelectedIdRef = useRef(externalSelectedId);
+  externalSelectedIdRef.current = externalSelectedId;
   const mounted = useRef(false);
   const activeWorkspace = useRef(workspaceId);
   const latestDraft = useRef(draft);
@@ -523,6 +672,67 @@ export function ConversationsPage({
     setTaskPromotionSource(null);
     if (messageId) requestAnimationFrame(() => taskPromotionTriggers.current.get(messageId)?.focus());
   }, [taskPromotionSource]);
+
+  useEffect(() => () => {
+    if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
+    if (agentSwitchHintTimerRef.current !== null) window.clearTimeout(agentSwitchHintTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    setAgentSwitchHint(null);
+    if (agentSwitchHintTimerRef.current !== null) {
+      window.clearTimeout(agentSwitchHintTimerRef.current);
+      agentSwitchHintTimerRef.current = null;
+    }
+  }, [selectedId, workspaceId]);
+
+  const copyAssistantMessage = useCallback(async (message: ConversationMessageView) => {
+    const text = semanticText(message) || messageText(message);
+    if (!text.trim()) return;
+    let copied = false;
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const helper = document.createElement("textarea");
+        helper.value = text;
+        helper.setAttribute("readonly", "");
+        helper.style.position = "fixed";
+        helper.style.opacity = "0";
+        document.body.appendChild(helper);
+        helper.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(helper);
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied) return;
+    setCopiedMessageId(message.message_id);
+    if (copyFeedbackTimerRef.current !== null) window.clearTimeout(copyFeedbackTimerRef.current);
+    copyFeedbackTimerRef.current = window.setTimeout(() => {
+      setCopiedMessageId(current => current === message.message_id ? null : current);
+      copyFeedbackTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  const focusAgentSwitcher = useCallback(() => {
+    const select = agentSelectRef.current;
+    select?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    select?.focus();
+    setAgentSwitchHint("Choose another native agent below to hand off the next turn.");
+    if (agentSwitchHintTimerRef.current !== null) window.clearTimeout(agentSwitchHintTimerRef.current);
+    agentSwitchHintTimerRef.current = window.setTimeout(() => {
+      setAgentSwitchHint(null);
+      agentSwitchHintTimerRef.current = null;
+    }, 5000);
+  }, []);
 
   const reloadPendingConversationSends = useCallback(async (requestWorkspaceId: string) => {
     const value = await invoke<unknown>("list_pending_conversation_sends", {});
@@ -686,10 +896,11 @@ export function ConversationsPage({
       onConversationsLoaded?.(page.items);
       setListCursor(page.next_cursor);
       setLoadingMoreConversations(false);
-      if (externalSelectedId !== null && externalSelectedId !== undefined) {
-        if (!page.items.some(item => item.conversation_id === externalSelectedId)) setSelectedId(null);
+      const currentExternalSelectedId = externalSelectedIdRef.current;
+      if (currentExternalSelectedId !== null && currentExternalSelectedId !== undefined) {
+        if (!page.items.some(item => item.conversation_id === currentExternalSelectedId)) setSelectedId(null);
       }
-      if (shouldAutoSelectFirstConversation(externalSelectedId, suppressAutoSelectFirstConversation.current)) {
+      if (shouldAutoSelectFirstConversation(currentExternalSelectedId, suppressAutoSelectFirstConversation.current)) {
         setSelectedId(page.items[0]?.conversation_id ?? null);
       }
       reportListStatus("READY");
@@ -699,7 +910,7 @@ export function ConversationsPage({
         setError(cause instanceof Error ? cause.message : String(cause));
       }
     } finally { if (activeWorkspace.current === workspaceId && requests.current.isCurrentList(current)) setBusy(false); }
-  }, [externalSelectedId, operatorReady, reportListStatus, workspaceId]);
+  }, [operatorReady, reportListStatus, workspaceId]);
 
   const loadMoreConversations = useCallback(async () => {
     const cursor = listCursor;
@@ -1402,21 +1613,48 @@ export function ConversationsPage({
     kind: "RESOURCE" as const,
     name: chip.displayName,
   }));
+  const [selectedModelOptions, setSelectedModelOptions] = useState<{
+    scopeKey: string;
+    model: string | null;
+    effort: string | null;
+    modelSelection: ModelSelection | null;
+  }>({ scopeKey: "", model: null, effort: null, modelSelection: null });
+  const modelOptionScopeKey = selectedBinding && agentDescriptorLoad.bindingId === selectedBinding.agentBindingId && agentDescriptorLoad.descriptor
+    ? JSON.stringify([workspaceId, selectedBinding.agentBindingId, agentDescriptorLoad.descriptor.descriptor_digest])
+    : "";
+  const activeModelChoice = modelOptionScopeKey && selectedModelOptions.scopeKey === modelOptionScopeKey
+    ? { model: selectedModelOptions.model, effort: selectedModelOptions.effort, modelSelection: selectedModelOptions.modelSelection }
+    : { model: null, effort: null, modelSelection: null };
+  const selectedDescriptorOptions = useMemo<Record<string, unknown>>(() => {
+    const descriptor = agentDescriptorLoad.descriptor;
+    if (!descriptor || !modelOptionScopeKey) return {};
+    const declaredOptions = descriptor.session_options?.options ?? [];
+    const next: Record<string, unknown> = {};
+    if (activeModelChoice.modelSelection && activeModelChoice.modelSelection.descriptorRevision === descriptor.descriptor_digest) {
+      next[activeModelChoice.modelSelection.optionId] = activeModelChoice.modelSelection.providerModelId;
+    }
+    if (activeModelChoice.effort) {
+      const effortOpt = declaredOptions.find(opt => opt.semantic_hint === "EFFORT");
+      if (effortOpt) next[effortOpt.option_id] = activeModelChoice.effort;
+    }
+    return next;
+  }, [agentDescriptorLoad.descriptor, modelOptionScopeKey, activeModelChoice.modelSelection, activeModelChoice.effort]);
   const agentSurface = (() => {
     if (!workspaceId || !selectedBinding || !selectedBindingEligible) {
-      return { status: "BLOCKED" as const, reason: "Select an available agent to send", resourcesSupported: false };
+      return { status: "BLOCKED" as const, reason: "Select an available agent to send", resourcesSupported: false, surface: null };
     }
     if (agentDescriptorLoad.bindingId !== selectedBinding.agentBindingId) {
-      return { status: "BLOCKED" as const, reason: "Checking agent controls…", resourcesSupported: false };
+      return { status: "BLOCKED" as const, reason: "Checking agent controls…", resourcesSupported: false, surface: null };
     }
     if (agentDescriptorLoad.status === "LOADING") {
-      return { status: "BLOCKED" as const, reason: agentDescriptorLoad.reason ?? "Checking agent controls…", resourcesSupported: false };
+      return { status: "BLOCKED" as const, reason: agentDescriptorLoad.reason ?? "Checking agent controls…", resourcesSupported: false, surface: null };
     }
     if (agentDescriptorLoad.status !== "READY" || !agentDescriptorLoad.descriptor || !agentDescriptorLoad.observedAt) {
       return {
         status: "BLOCKED" as const,
         reason: agentDescriptorLoad.reason ?? "Refresh this agent’s current controls before sending.",
         resourcesSupported: false,
+        surface: null,
       };
     }
     const resourcesSupported = agentDescriptorLoad.descriptor.input_surface.resources;
@@ -1431,12 +1669,35 @@ export function ConversationsPage({
       draft: composerDraft,
       attachments: composerAttachments,
       nativeTokens: [],
-      selectedOptions: {},
+      selectedOptions: selectedDescriptorOptions,
     }, Date.now());
     return {
       status: surface.status === "READY" ? "READY" as const : "BLOCKED" as const,
       reason: surface.status === "READY" ? null : (surface.blockers[0] ?? "Agent controls are not ready"),
       resourcesSupported,
+      surface,
+    };
+  })();
+  const modelPickerView = agentSurface.surface
+    ? deriveModelPicker(
+        agentSurface.surface,
+        agentDescriptorLoad.descriptor,
+        { model: activeModelChoice.model, effort: activeModelChoice.effort },
+        !operatorReady ? "OFFLINE" : agentDescriptorLoad.status === "LOADING" ? "LOADING" : agentDescriptorLoad.status === "FAILED" ? "ERROR" : "READY",
+      )
+    : null;
+  const effortControl = (() => {
+    if (modelPickerView?.state === "READY" && modelPickerView.effort) return modelPickerView.effort;
+    const effortOption = agentSurface.surface?.controls?.options.find(option => option.semantic_hint === "EFFORT");
+    const schema = effortOption?.value_schema as { enum?: unknown } | null | undefined;
+    const values = schema && Array.isArray(schema.enum)
+      ? schema.enum.filter((value): value is string => typeof value === "string" && value.length > 0)
+      : [];
+    if (!effortOption || values.length === 0) return null;
+    return {
+      optionId: effortOption.option_id,
+      values,
+      selected: values.includes(activeModelChoice.effort ?? "") ? activeModelChoice.effort : null,
     };
   })();
   const agentSurfaceReady = agentSurface.status === "READY";
@@ -1456,6 +1717,9 @@ export function ConversationsPage({
   const pendingSendForSelection = selectedId
     ? pendingSendsInWorkspace.find(send => send.conversationId === selectedId) ?? null
     : null;
+  const attachmentPickerTriggerRef = useRef<HTMLButtonElement>(null);
+  const attachmentPickerRef = useRef<HTMLDivElement>(null);
+
   const openPicker = () => {
     if (!workspaceId || !attachmentPickerEnabled) return;
     const generation = pickerGeneration.current + 1;
@@ -1484,11 +1748,49 @@ export function ConversationsPage({
       });
   };
 
-  const closePicker = () => {
+  const closePicker = useCallback((restoreFocus = false) => {
     pickerGeneration.current += 1;
     pickerMoreRequest.current = null;
     setPickerOpen(false);
-  };
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => {
+        attachmentPickerTriggerRef.current?.focus();
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const frame = window.requestAnimationFrame(() => {
+      const dialog = attachmentPickerRef.current;
+      if (!dialog) return;
+      const firstFocusable = dialog.querySelector<HTMLElement>("button:not(:disabled)");
+      (firstFocusable ?? dialog).focus();
+    });
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closePicker(true);
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        !attachmentPickerRef.current?.contains(target) &&
+        !attachmentPickerTriggerRef.current?.contains(target)
+      ) {
+        closePicker(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [pickerOpen, closePicker]);
 
   const loadMorePickerFiles = async () => {
     const cursor = pickerState.nextCursor;
@@ -1816,6 +2118,21 @@ export function ConversationsPage({
   }, [isTurnRunning]);
 
     
+  const applyStarterPrompt = (prompt: string) => {
+    if (isTurnRunning || pendingSendForSelection !== null || sendJournalStatus !== "READY") return;
+    if (composerDraftKey) {
+      setConversationDrafts(current => ({ ...current, [composerDraftKey]: prompt }));
+    } else {
+      onDraftChange(prompt);
+    }
+    requestAnimationFrame(() => {
+      const textarea = composerTextareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.setSelectionRange(prompt.length, prompt.length);
+    });
+  };
+
   return (
     <div className="conversations-page-modern">
       {/* Top Breadcrumbs & Window Actions Bar */}
@@ -1982,17 +2299,39 @@ export function ConversationsPage({
                           presentationEpoch={richPresentationEpochs.get(message.message_id) ?? 0}
                           richPresentationEnabled={richPresentationEnabled}
                         />
-                        {source && <button
-                          ref={element => {
-                            if (element) taskPromotionTriggers.current.set(message.message_id, element);
-                            else taskPromotionTriggers.current.delete(message.message_id);
-                          }}
-                          type="button"
-                          className="conversation-task-promotion-trigger"
-                          disabled={!operatorReady}
-                          title={!operatorReady ? "Start the local Runtime to create a Task" : "Create a Task from this completed reply"}
-                          onClick={() => openTaskPromotion(source)}
-                        >Continue as Task</button>}
+                        <div className="conversation-message-actions" role="toolbar" aria-label="Reply actions">
+                          <button
+                            type="button"
+                            className={`conversation-message-action-btn${copiedMessageId === message.message_id ? " is-copied" : ""}`}
+                            aria-label={copiedMessageId === message.message_id ? "Copied reply" : "Copy reply"}
+                            title="Copy reply text"
+                            onClick={() => void copyAssistantMessage(message)}
+                          >
+                            {copiedMessageId === message.message_id ? "Copied" : "Copy"}
+                          </button>
+                          {(agentBindings.length >= 2 || agentChoices.filter(choice => choice.selectable).length >= 2) && (
+                            <button
+                              type="button"
+                              className="conversation-message-action-btn"
+                              disabled={!operatorReady || isTurnRunning || pendingSendForSelection !== null}
+                              title="Continue with another native agent"
+                              onClick={focusAgentSwitcher}
+                            >
+                              Switch agent
+                            </button>
+                          )}
+                          {source && <button
+                            ref={element => {
+                              if (element) taskPromotionTriggers.current.set(message.message_id, element);
+                              else taskPromotionTriggers.current.delete(message.message_id);
+                            }}
+                            type="button"
+                            className="conversation-task-promotion-trigger"
+                            disabled={!operatorReady}
+                            title={!operatorReady ? "Start the local Runtime to create a Task" : "Create a Task from this completed reply"}
+                            onClick={() => openTaskPromotion(source)}
+                          >Continue as Task</button>}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -2066,7 +2405,7 @@ export function ConversationsPage({
               )}
             </>
           ) : (
-            <div className="message-assistant-wrap">
+            <div className="message-assistant-wrap conversation-welcome-wrap">
               {/*
                 A-26 empty-state contract (docs/V1-UI-SCREEN-CONTRACT.md "Conversation screen"):
                 the empty canvas must be truthful and LiteCowork-branded. It must NOT carry
@@ -2076,14 +2415,31 @@ export function ConversationsPage({
                 unqualified behavior.
               */}
               <div className="message-assistant-body conversation-empty-state">
-                <p>
-                  Start a conversation in this Workspace. Messages are sent to the native agent you select,
-                  which owns its own reasoning, models and tools.
+                <h2 className="conversation-welcome-title">What shall we do today?</h2>
+                <p className="conversation-welcome-subtitle">
+                  Start a conversation in this Workspace. Messages go to the native agent you select,
+                  which owns its own reasoning, models and tools. Ordinary chat does not create a Task
+                  or require a Coworker.
                 </p>
-                <p>
-                  Choose an available agent in the composer below, then type your message. Ordinary chat does
-                  not create a Task or require a Coworker.
-                </p>
+              </div>
+              <div className="conversation-starter-grid" role="group" aria-label="Conversation starters">
+                {CONVERSATION_STARTER_CARDS.map(card => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    className="conversation-starter-card"
+                    disabled={isTurnRunning || pendingSendForSelection !== null || sendJournalStatus !== "READY"}
+                    onClick={() => applyStarterPrompt(card.prompt)}
+                  >
+                    <span className="conversation-starter-icon" aria-hidden="true">
+                      <StarterCardIcon kind={card.icon} />
+                    </span>
+                    <span className="conversation-starter-copy">
+                      <strong className="conversation-starter-title">{card.title}</strong>
+                      <span className="conversation-starter-desc">{card.description}</span>
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
           )}
@@ -2111,6 +2467,7 @@ export function ConversationsPage({
       <div className="floating-composer-card">
         {turnError && <p className="composer-turn-error" role="alert">{turnError}</p>}
         {visibleAgentMutationNotice && <p className="composer-notice">{visibleAgentMutationNotice.message}</p>}
+        {!visibleAgentMutationNotice && agentSwitchHint && <p className="composer-notice" role="status">{agentSwitchHint}</p>}
         {!executionReady && !pendingSendForSelection && !isTurnRunning && (
           <p className="composer-notice" role="status">
             {runtimeLifecycleLoading
@@ -2144,18 +2501,31 @@ export function ConversationsPage({
         <div className="composer-footer-toolbar">
           <div className="composer-footer-left">
             <button
+              ref={attachmentPickerTriggerRef}
               className="composer-pill-btn"
               type="button"
               title="Attach a text file from this Workspace"
               aria-label="Add context or file"
               aria-expanded={pickerOpen}
               disabled={!operatorReady || !workspaceId || !attachmentPickerEnabled || isTurnRunning || pendingSendForSelection !== null || sendJournalStatus !== "READY"}
-              onClick={() => (pickerOpen ? closePicker() : openPicker())}
+              onClick={() => (pickerOpen ? closePicker(true) : openPicker())}
             >
               +
             </button>
             {pickerOpen && (
-              <div className="composer-attachment-picker" role="dialog" aria-label="Attach a file from this Workspace" onKeyDown={event => { if (event.key === "Escape") closePicker(); }}>
+              <div
+                ref={attachmentPickerRef}
+                className="composer-attachment-picker"
+                role="dialog"
+                aria-label="Attach a file from this Workspace"
+                tabIndex={-1}
+                onKeyDown={event => {
+                  if (event.key === "Escape") {
+                    event.stopPropagation();
+                    closePicker(true);
+                  }
+                }}
+              >
                 {pickerState.status === "LOADING" && <p role="status">Loading files…</p>}
                 {pickerState.status === "FAILED" && <p role="alert">Files could not be loaded. <button className="text-button" type="button" onClick={openPicker}>Retry</button></p>}
                 {pickerState.status === "READY" && pickerState.cursorStalled && <p role="alert">The file list did not advance. <button className="text-button" type="button" onClick={openPicker}>Reopen the picker to refresh</button></p>}
@@ -2167,7 +2537,7 @@ export function ConversationsPage({
                       <button type="button" onClick={() => {
                         if (!attachmentDraftKey || !workspaceId || !attachmentPickerEnabled || pendingSendForSelection) return;
                         setAttachmentChips(current => ({ ...current, [attachmentDraftKey]: addAttachment(current[attachmentDraftKey] ?? [], item, workspaceId) }));
-                        closePicker();
+                        closePicker(true);
                       }}>{item.displayName}</button>
                     </li>
                   ))}
@@ -2185,11 +2555,15 @@ export function ConversationsPage({
             <div className="model-selector-pill" title="Active Model">
               <div className="agent-select-wrapper">
                 <select
+                  ref={agentSelectRef}
+                  aria-label="Active native agent"
                   value={selected?.active_agent_binding_id ?? newChatAgentBindingId ?? ""}
                   disabled={!operatorReady || agentCatalogStatus === "LOADING" || agentMutationNotice?.status === "SAVING" || pendingSendForSelection !== null}
-                  onChange={event => selected
-                    ? void saveConversationAgentBinding(event.target.value || null)
-                    : setNewChatAgentBindingId(event.target.value || null)}
+                  onChange={event => {
+                    setAgentSwitchHint(null);
+                    if (selected) void saveConversationAgentBinding(event.target.value || null);
+                    else setNewChatAgentBindingId(event.target.value || null);
+                  }}
                 >
                   <option value="">{defaultAgentOptionLabel(workspaceDefaultOptionLabel)}</option>
                   {agentChoices.map(choice => (
@@ -2199,8 +2573,81 @@ export function ConversationsPage({
                   ))}
                 </select>
               </div>
-              <span className="pill-chevron">⌄</span>
+              <span className="pill-chevron" aria-hidden="true">⌄</span>
             </div>
+            {modelPickerView?.state === "READY" && (
+              <div className="model-selector-pill model-option-pill" title="Model">
+                <div className="agent-select-wrapper">
+                  <select
+                    aria-label="Model"
+                    value={modelPickerView.items.find(item => item.selected)?.providerModelId ?? ""}
+                    disabled={!operatorReady || isTurnRunning || pendingSendForSelection !== null}
+                    onChange={event => {
+                      const nextModel = event.target.value;
+                      const descriptor = agentDescriptorLoad.descriptor;
+                      if (!descriptor) return;
+                      if (!nextModel) {
+                        setSelectedModelOptions({
+                          scopeKey: modelOptionScopeKey,
+                          model: null,
+                          effort: activeModelChoice.effort,
+                          modelSelection: null,
+                        });
+                        return;
+                      }
+                      const selection = buildModelSelection(modelPickerView, descriptor, nextModel);
+                      if (!selection) return;
+                      setSelectedModelOptions({
+                        scopeKey: modelOptionScopeKey,
+                        model: selection.providerModelId,
+                        effort: activeModelChoice.effort,
+                        modelSelection: selection,
+                      });
+                    }}
+                  >
+                    <option value="">
+                      {(() => {
+                        const defaultItem = modelPickerView.items.find(item => item.isDefault);
+                        return defaultItem ? `Default (${defaultItem.label})` : "Default model";
+                      })()}
+                    </option>
+                    {modelPickerView.items.map(item => (
+                      <option key={item.providerModelId} value={item.providerModelId}>
+                        {item.label}{item.isDefault ? " (default)" : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <span className="pill-chevron" aria-hidden="true">⌄</span>
+              </div>
+            )}
+            {effortControl && (
+              <div className="model-selector-pill effort-option-pill" title="Reasoning effort">
+                <div className="agent-select-wrapper">
+                  <select
+                    aria-label="Reasoning effort"
+                    value={effortControl.selected ?? ""}
+                    disabled={!operatorReady || isTurnRunning || pendingSendForSelection !== null}
+                    onChange={event => {
+                      const nextEffort = event.target.value || null;
+                      if (nextEffort && !effortControl.values.includes(nextEffort)) return;
+                      setSelectedModelOptions(current => ({
+                        scopeKey: modelOptionScopeKey,
+                        model: current.scopeKey === modelOptionScopeKey ? current.model : null,
+                        effort: nextEffort,
+                        modelSelection: current.scopeKey === modelOptionScopeKey ? current.modelSelection : null,
+                      }));
+                    }}
+                  >
+                    <option value="">Default effort</option>
+                    {effortControl.values.map(value => (
+                      <option key={value} value={value}>{value}</option>
+                    ))}
+                  </select>
+                </div>
+                <span className="pill-chevron" aria-hidden="true">⌄</span>
+              </div>
+            )}
           </div>
 
           <div className="composer-footer-right">

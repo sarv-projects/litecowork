@@ -287,6 +287,8 @@ dispatch. It does not attest Environment isolation and does not grant write auth
 Trust and the committed dispatch transaction remain required, and Windows Task execution
 remains unavailable until B-35 qualifies.
 
+> **Implementation boundary (2026-12-06):** User-mode B-35 Windows isolation primitives (zero-capability AppContainer + hardened Job Object limits) have landed in `crates/windows-local-security/src/appcontainer.rs` (**42/42** `windows-local-security` unit tests passing), alongside handle-relative no-reparse root scanning (`local_filesystem.rs`). However, the daemon `prepare-isolation` route on Windows remains unwired and returns `503` until full B-35 provider attestation and packaged denial evidence qualify.
+
 Runtime-local evidence is represented as bounded typed values, stored only in the private
 incarnation-scoped binding store and never in domain events, aggregate snapshots, backups,
 Operator projections, Agent prompts, or Task packets:

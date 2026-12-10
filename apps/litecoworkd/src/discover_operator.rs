@@ -29,6 +29,7 @@ const MAX_PAGE_LIMIT: usize = 200;
 pub(super) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/v1/discover/search", get(search_discover))
+        .route("/v1/discover/agents/onboarding", get(list_onboarding_agents))
         .route("/v1/discover/items/{item_id}", get(describe_discover_item))
         .route(
             "/v1/capabilities/{capability_id}/connect-or-install",
@@ -39,6 +40,16 @@ pub(super) fn routes() -> Router<ApiState> {
             post(test_capability_connection),
         )
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+}
+
+async fn list_onboarding_agents() -> Response {
+    let items = crate::agents::onboarding_catalog::discover_installed_agents();
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "items": items })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -260,8 +271,9 @@ async fn search_discover(
         .as_deref()
         .map(|cursor| decode_cursor(cursor, &workspace.workspace_id))
         .transpose()?;
-    let correlation = new_id("cor").map_err(|_| unavailable())?;
-    let now = correlation.clone();
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|_| unavailable())?;
     // The store is synchronous SQLite behind a single writer thread; the catalog read runs
     // on the blocking pool so no async worker waits on it.
     let search_workspace_id = workspace.workspace_id.clone();
@@ -317,7 +329,9 @@ async fn describe_discover_item(
     if !valid_id(&item_id) {
         return Err(invalid());
     }
-    let correlation = new_id("cor").map_err(|_| unavailable())?;
+    let now = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|_| unavailable())?;
     let detail_workspace_id = workspace.workspace_id.clone();
     let detail = tokio::task::spawn_blocking(move || {
         SqliteDiscoverStore::new(state.store.clone())
@@ -327,7 +341,7 @@ async fn describe_discover_item(
                 &state.runtime_id,
                 &state.local_incarnation_id,
                 &item_id,
-                &correlation,
+                &now,
             )
             .map_err(|_| unavailable())?
             .ok_or_else(not_found)

@@ -60,7 +60,7 @@
   background: transparent;
   cursor: pointer;
   text-align: left;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   box-sizing: border-box;
 }
 
@@ -300,7 +300,7 @@
   font-size: 13px;
   font-weight: 550;
   cursor: pointer;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
   border: 1px solid #d1d5db;
   background: var(--color-surface);
   color: #374151;
@@ -393,3 +393,13 @@
 .settings-unavailable-list { margin: 0; padding: 0 12px; list-style: none; display: grid; gap: 8px; color: var(--color-text-muted); font-size: 12px; }
 .settings-unavailable-list strong { display: block; color: var(--color-text); font-size: 12px; }
 .settings-error { margin: 0 0 12px; font-size: 12.5px; color: #b91c1c; }
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-nav-item,
+  .settings-toggle-slider,
+  .settings-toggle-slider:before,
+  .settings-select,
+  .settings-btn {
+    transition: none;
+  }
+}

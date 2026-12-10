@@ -2608,17 +2608,29 @@ fn execute_agent_turn(
             let mut config = OpenCodeServerConfig::bounded(exe, working_dir.clone())
                 .with_protocol(OpenCodeServerProtocol::V2_0_32)
                 .with_environment(OpenCodeEnvironment::from_current_process());
-            // Host-gated Batch 5: pin free model via OPENCODE_CONFIG_CONTENT without
-            // attaching the Gateway MCP bridge. Live SSE dies mid-turn when the
-            // MCP child fails to activate under the job-contained host; model pin
-            // alone is enough for E2E-01 Send. Restore MCP overlay after stream
-            // settlement is green.
-            config = config.with_mcp_bridge_config_json(
-                serde_json::json!({
-                    "model": "opencode/big-pickle",
-                })
-                .to_string(),
-            );
+            // Attach the local LiteCowork Gateway Bridge MCP server via inline
+            // OPENCODE_CONFIG_CONTENT (preserving the user's native OpenCode model
+            // unless LITECOWORK_OPENCODE_MODEL is explicitly configured).
+            let disable_bridge = std::env::var("LITECOWORK_DISABLE_OPENCODE_MCP_BRIDGE")
+                .map(|value| matches!(value.trim(), "1" | "true" | "TRUE"))
+                .unwrap_or(false);
+            if !disable_bridge && let Ok(daemon_exe) = std::env::current_exe() {
+                let attachment = crate::mcp_bridge::McpServerAttachment::litecowork_bridge(
+                    &daemon_exe,
+                    None,
+                    Some(workspace_id),
+                    None,
+                    crate::mcp_bridge::BridgeScope::Conversation,
+                );
+                config = config.with_mcp_bridge_config_json(attachment.to_opencode_config_json());
+            } else if let Ok(model) = std::env::var("LITECOWORK_OPENCODE_MODEL") {
+                let trimmed = model.trim();
+                if !trimmed.is_empty() {
+                    config = config.with_mcp_bridge_config_json(
+                        serde_json::json!({ "model": trimmed }).to_string(),
+                    );
+                }
+            }
 
             let host_started_at = now_utc_rfc3339();
             let mut native_start_error = None;
@@ -2712,16 +2724,20 @@ fn execute_agent_turn(
             let native_session = adapter
                 .create_session(&working_dir)
                 .map_err(|f| format!("OpenCode create_session failed: {}", f.reason_code()))?;
-            // Host-gated free route: pin opencode/big-pickle before prompt so
-            // the turn does not inherit an OpenRouter default that is 402-quota
-            // on this machine. Session model selection remains NOT_QUALIFIED in
-            // the descriptor; this is a Runtime-local host pin, not UI choice.
-            adapter
-                .server_mut()
-                .set_session_model(&native_session, "opencode", "big-pickle")
-                .map_err(|error| {
-                    format!("OpenCode set_session_model failed: {error:?}")
-                })?;
+            // Honor explicit host model override only when LITECOWORK_OPENCODE_MODEL
+            // is set as `<provider>/<model>`; never silently override user config.
+            if let Ok(model_override) = std::env::var("LITECOWORK_OPENCODE_MODEL")
+                && let Some((provider_id, model_id)) = model_override.trim().split_once('/')
+                && !provider_id.is_empty()
+                && !model_id.is_empty()
+            {
+                adapter
+                    .server_mut()
+                    .set_session_model(&native_session, provider_id, model_id)
+                    .map_err(|error| {
+                        format!("OpenCode set_session_model failed: {error:?}")
+                    })?;
+            }
 
             // Attach observers only after the provider returned its exact native
             // session ID; permission correlation must never infer this identity.
@@ -3170,10 +3186,57 @@ fn execute_agent_turn(
                 canonical_registered,
                 working_dir.clone(),
             );
-            let mut host = crate::agents::acp_subprocess::AcpSubprocessHost::spawn(config)
-                .map_err(|f| format!("ACP subprocess spawn failed: {f:?}"))?;
-            host.initialize()
-                .map_err(|f| format!("ACP initialize failed: {f:?}"))?;
+            let host_started_at = now_utc_rfc3339();
+            let mut acp_spawn_error = None;
+            let mut host = start_host_process(
+                store,
+                AgentHostInstanceRecord {
+                    host_instance_id: host_instance_id.to_owned(),
+                    runtime_id: host_runtime_id.to_owned(),
+                    runtime_incarnation_id: host_runtime_incarnation_id.to_owned(),
+                    agent_profile_id: agent_profile_id.to_owned(),
+                    endpoint_id: endpoint_id.to_owned(),
+                    hosting_mode: "LOCAL_PER_SESSION".to_owned(),
+                    state: "STARTING".to_owned(),
+                    process_identity_ref: None,
+                    ownership: "LITECOWORK".to_owned(),
+                    started_at: host_started_at.clone(),
+                    last_used_at: host_started_at.clone(),
+                    idle_since: None,
+                },
+                || now_utc_rfc3339(),
+                || {
+                    let mut spawned = crate::agents::acp_subprocess::AcpSubprocessHost::spawn(config)
+                        .map_err(|error| {
+                            acp_spawn_error = Some(error);
+                        })?;
+                    spawned.initialize().map_err(|error| {
+                        let _ = spawned.stop();
+                        acp_spawn_error = Some(error);
+                    })?;
+                    Ok(spawned)
+                },
+                |_| format!("acp:{host_instance_id}"),
+                |mut process| {
+                    if process.stop() {
+                        Ok(())
+                    } else {
+                        Err(process)
+                    }
+                },
+            )
+            .map_err(|_| {
+                format!(
+                    "ACP host process failed readiness: {:?}",
+                    acp_spawn_error.unwrap_or(crate::agents::acp_client::AcpClientFault::Io)
+                )
+            })?;
+            let mut host_state_guard = ReadyHostStateGuard::new(
+                store.clone(),
+                host_runtime_id,
+                host_runtime_incarnation_id,
+                host_instance_id,
+            );
 
             let mut mcp_servers = Vec::new();
             if let Ok(daemon_exe) = std::env::current_exe() {
@@ -3189,6 +3252,77 @@ fn execute_agent_turn(
             let native_session = host
                 .create_session_with_mcp(&mcp_servers)
                 .map_err(|f| format!("ACP session/new failed: {f:?}"))?;
+
+            // Activate AgentSession (STARTING -> ACTIVE) and ConversationTurn (OPEN -> RUNNING)
+            let now = now_utc_rfc3339();
+            let (expected_session_version, active_session_version) =
+                session_activation_versions(starting_session_version).ok_or_else(|| {
+                    "AgentSession version cannot advance for activation".to_owned()
+                })?;
+            let activation = ActivateConversationAgentSession {
+                principal_id: principal_id.to_owned(),
+                workspace_id: workspace_id.to_owned(),
+                agent_session_id: session_id.to_owned(),
+                expected_session_version,
+                expected_turn_version: turn_version,
+                occurred_at: now.clone(),
+                host_instance_id: host_instance_id.to_owned(),
+                native_session_ref: Some(native_session.clone()),
+                session_event: EventDraft {
+                    event_id: generate_id("ev"),
+                    workspace_id: workspace_id.to_owned(),
+                    entity_type: "AgentSession".to_owned(),
+                    entity_id: session_id.to_owned(),
+                    origin_runtime_id: runtime_id.to_owned(),
+                    entity_revision: active_session_version,
+                    hlc_timestamp: now.clone(),
+                    correlation_id: correlation_id.to_owned(),
+                    causation_id: None,
+                    schema_version: 1,
+                    event_type: "agent.session.started.v1".to_owned(),
+                    payload: json!({
+                        "agent_session_id": session_id,
+                        "task_spec_revision": null,
+                        "scope": {
+                            "kind": "CONVERSATION",
+                            "conversation_id": conversation_id,
+                            "conversation_turn_id": turn_id,
+                        },
+                        "agent_binding_id": agent_binding_id,
+                        "endpoint_id": endpoint_id,
+                        "runtime_id": host_runtime_id,
+                        "runtime_incarnation_id": host_runtime_incarnation_id,
+                        "session_state": "ACTIVE",
+                        "reported_at": now,
+                    }),
+                    recorded_at: now.clone(),
+                },
+                turn_event: EventDraft {
+                    event_id: generate_id("ev"),
+                    workspace_id: workspace_id.to_owned(),
+                    entity_type: "ConversationTurn".to_owned(),
+                    entity_id: turn_id.to_owned(),
+                    origin_runtime_id: runtime_id.to_owned(),
+                    entity_revision: turn_version + 1,
+                    hlc_timestamp: now.clone(),
+                    correlation_id: correlation_id.to_owned(),
+                    causation_id: None,
+                    schema_version: 1,
+                    event_type: "conversation.turn.status.changed.v1".to_owned(),
+                    payload: json!({
+                        "turn_id": turn_id,
+                        "from": "OPEN",
+                        "to": "RUNNING",
+                        "reason_code": "SESSION_READY",
+                        "agent_session_id": session_id,
+                        "aggregate_version": turn_version + 1,
+                    }),
+                    recorded_at: now.clone(),
+                },
+            };
+            let activated = store
+                .activate_conversation_agent_session(activation)
+                .map_err(|e| format!("Activate ACP session error: {e:?}"))?;
 
             let context = conv_store
                 .load_conversation_context_for_turn(
@@ -3212,6 +3346,7 @@ fn execute_agent_turn(
             let prompt_text =
                 super::conversation_prompt::encode_conversation_context_prompt(&context)
                     .map_err(|e| format!("Encode prompt error: {e:?}"))?;
+            let prompt_bytes = prompt_text.len();
 
             let mut handler =
                 crate::agents::acp_subprocess::BoundedAcpClientHandler::new(working_dir, |_| {
@@ -3219,12 +3354,23 @@ fn execute_agent_turn(
                 });
             let outcome = host
                 .prompt(&native_session, &prompt_text, &mut handler, Some(&cancel))
-                .map_err(|f| format!("ACP session/prompt failed: {f:?}"))?;
-            let _ = host.stop();
+                .map_err(|f| {
+                    let _ = host.stop();
+                    format!("ACP session/prompt failed: {f:?}")
+                })?;
 
             if outcome.stop_reason == crate::agents::acp_client::AcpStopReason::Cancelled {
+                let exited = host.stop();
+                if exited {
+                    host_state_guard.mark_ready_after_session_close();
+                    let _ = host_state_guard.begin_stopping();
+                    let _ = host_state_guard.finish_stopped();
+                } else {
+                    host_state_guard.retain_stopping_pending();
+                }
                 return Ok(TurnOutcome::Cancelled);
             }
+
             let mut accumulated_text = String::new();
             for update in &outcome.updates {
                 if let crate::agents::adapter::AcpSessionUpdate::AgentMessageChunk { text } =
@@ -3234,9 +3380,126 @@ fn execute_agent_turn(
                 }
             }
             if accumulated_text.trim().is_empty() {
+                let _ = host.stop();
                 return Err("ACP provider completed turn without text output".to_owned());
             }
-            let _ = accumulated_text;
+
+            let final_message_id = format!("msg-agent-{turn_id}-{retry_ordinal}");
+            let provider_response_id =
+                provider_response_commit_identity(turn_id, retry_ordinal, &native_session);
+            let now = now_utc_rfc3339();
+            let commit_resp = CommitConversationAgentResponse {
+                request: WorkspaceCreateRequest {
+                    principal_id: principal_id.to_owned(),
+                    request_id: format!("req-commit-{turn_id}-{retry_ordinal}"),
+                    request_payload: json!({
+                        "turn_id": turn_id,
+                        "retry_ordinal": retry_ordinal,
+                        "provider_response_id": provider_response_id,
+                    }),
+                },
+                principal_id: principal_id.to_owned(),
+                workspace_id: workspace_id.to_owned(),
+                conversation_id: conversation_id.to_owned(),
+                turn_id: turn_id.to_owned(),
+                agent_session_id: session_id.to_owned(),
+                expected_turn_version: activated.turn.version,
+                expected_session_version: activated.session.version,
+                retry_ordinal,
+                provider_response_id,
+                usage: turn_usage(
+                    UsageCollector::default().snapshot(),
+                    prompt_bytes,
+                    accumulated_text.len(),
+                ),
+                turn_status: ConversationTurnStatus::Completed,
+                message: ConversationMessageRecord {
+                    message_id: final_message_id.clone(),
+                    conversation_id: conversation_id.to_owned(),
+                    author: json!({ "kind": "AGENT", "agent_binding_id": agent_binding_id }),
+                    role: "AGENT".to_owned(),
+                    agent_session_id: Some(session_id.to_owned()),
+                    agent_binding_id: Some(agent_binding_id.to_owned()),
+                    turn_id: Some(turn_id.to_owned()),
+                    content: json!([{ "kind": "TEXT", "text": accumulated_text }]),
+                    resource_refs: json!([]),
+                    source_channel_ref: None,
+                    created_at: now.clone(),
+                },
+                message_event: EventDraft {
+                    event_id: generate_id("ev"),
+                    workspace_id: workspace_id.to_owned(),
+                    entity_type: "Conversation".to_owned(),
+                    entity_id: conversation_id.to_owned(),
+                    origin_runtime_id: runtime_id.to_owned(),
+                    entity_revision: 3,
+                    hlc_timestamp: now.clone(),
+                    correlation_id: correlation_id.to_owned(),
+                    causation_id: None,
+                    schema_version: 1,
+                    event_type: "conversation.message.added.v1".to_owned(),
+                    payload: json!({
+                        "conversation_id": conversation_id,
+                        "message_id": final_message_id,
+                        "role": "AGENT",
+                    }),
+                    recorded_at: now.clone(),
+                },
+                turn_event: EventDraft {
+                    event_id: generate_id("ev"),
+                    workspace_id: workspace_id.to_owned(),
+                    entity_type: "ConversationTurn".to_owned(),
+                    entity_id: turn_id.to_owned(),
+                    origin_runtime_id: runtime_id.to_owned(),
+                    entity_revision: activated.turn.version + 1,
+                    hlc_timestamp: now.clone(),
+                    correlation_id: correlation_id.to_owned(),
+                    causation_id: None,
+                    schema_version: 1,
+                    event_type: "conversation.turn.settled.v1".to_owned(),
+                    payload: json!({
+                        "turn_id": turn_id,
+                        "from": "RUNNING",
+                        "to": "COMPLETED",
+                        "aggregate_version": activated.turn.version + 1,
+                    }),
+                    recorded_at: now.clone(),
+                },
+                session_event: EventDraft {
+                    event_id: generate_id("ev"),
+                    workspace_id: workspace_id.to_owned(),
+                    entity_type: "AgentSession".to_owned(),
+                    entity_id: session_id.to_owned(),
+                    origin_runtime_id: runtime_id.to_owned(),
+                    entity_revision: activated.session.version + 1,
+                    hlc_timestamp: now.clone(),
+                    correlation_id: correlation_id.to_owned(),
+                    causation_id: None,
+                    schema_version: 1,
+                    event_type: "agent.session.closed.v1".to_owned(),
+                    payload: json!({
+                        "agent_session_id": session_id,
+                        "from": "ACTIVE",
+                        "to": "CLOSED",
+                        "aggregate_version": activated.session.version + 1,
+                    }),
+                    recorded_at: now.clone(),
+                },
+            };
+            let committed_response =
+                retry_transient_store_commit(3, Duration::from_millis(100), || {
+                    conv_store.commit_conversation_agent_response(commit_resp.clone())
+                })
+                .map_err(|e| format!("Commit ACP response error: {e:?}"))?;
+            let _ = presentation_binder.bind_after_commit(principal_id, &committed_response);
+
+            host_state_guard.mark_ready_after_session_close();
+            if host.stop() {
+                let _ = host_state_guard.begin_stopping();
+                let _ = host_state_guard.finish_stopped();
+            } else {
+                host_state_guard.retain_stopping_pending();
+            }
             Ok(TurnOutcome::Committed)
         }
         _ => Err(format!(

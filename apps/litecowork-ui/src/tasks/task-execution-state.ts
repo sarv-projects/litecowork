@@ -293,9 +293,14 @@ export function isolationEnforcementView(
 export function executionSummaryLabel(input: {
   taskStatus: string;
   attemptStatus: AttemptStateView;
+  /** Raw Attempt status when WAITING_APPROVAL (collapsed to RUNNING in attemptStateView). */
+  attemptWaitingApproval?: boolean;
 }): string {
   if (input.taskStatus === "READY" && (input.attemptStatus === "NONE" || input.attemptStatus === "UNKNOWN")) {
     return "Ready — no Attempt is running.";
+  }
+  if (input.attemptWaitingApproval) {
+    return "Attempt waiting for Needs You Approval. Approving records the exact-action decision only; the Runtime resumes any mediated file write.";
   }
   if (input.attemptStatus === "RUNNING" || input.attemptStatus === "STARTING") {
     return `Attempt ${input.attemptStatus.toLowerCase()}.`;

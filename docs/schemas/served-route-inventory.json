@@ -81,6 +81,13 @@
     },
     {
       "method": "GET",
+      "path": "/v1/artifact-format-capabilities",
+      "openapi_path": "/artifact-format-capabilities",
+      "operation_id": "getArtifactFormatCapabilities",
+      "source": "apps/litecoworkd/src/artifact_operator.rs"
+    },
+    {
+      "method": "GET",
       "path": "/v1/artifacts",
       "openapi_path": "/artifacts",
       "operation_id": "listArtifacts",
@@ -799,6 +806,13 @@
       "openapi_path": "/approvals/{approvalId}/resolve",
       "operation_id": "resolveApproval",
       "source": "apps/litecoworkd/src/approval_operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/artifacts",
+      "openapi_path": "/artifacts",
+      "operation_id": "createArtifact",
+      "source": "apps/litecoworkd/src/artifact_operator.rs"
     },
     {
       "method": "POST",

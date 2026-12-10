@@ -11,6 +11,29 @@ export type ComparableArtifactTextVersion = { version: ArtifactVersion; text: st
 export type ArtifactTextEditHead = components["schemas"]["ArtifactTextEditHead"];
 export type ArtifactTextVersionReceipt = components["schemas"]["ArtifactTextVersionAppendResponse"];
 export type ArtifactTextVersionInput = components["schemas"]["AppendArtifactTextVersionRequest"];
+/** UserAuthored create body for POST /v1/artifacts (007-T07; OpenAPI promotion still PARTIAL). */
+export type ArtifactCreateInput = {
+  kind: string;
+  display_name: string;
+  media_type: "text/plain" | "text/markdown";
+  content: string;
+};
+export type ArtifactCreateReceipt = {
+  artifact: Artifact;
+  version: ArtifactVersion;
+  replayed: boolean;
+};
+export type ArtifactFormatCapabilityMatrix = {
+  revision: string;
+  capabilities: Array<{
+    media_type: string;
+    view: string;
+    edit: string;
+    export: string;
+    compare: string;
+    engine_id?: string;
+  }>;
+};
 export type ArtifactSaveAsRequest = {
   workspace_id: string;
   artifact_id: string;
@@ -176,6 +199,69 @@ export class ArtifactApi {
       throw new Error(`Version ${versionNumber} is not valid UTF-8 text for comparison.`);
     }
     return { version, text };
+  }
+  async create(
+    input: ArtifactCreateInput,
+    requestId: string,
+    signal?: AbortSignal,
+  ): Promise<ArtifactCreateReceipt> {
+    str(input.kind);
+    str(input.display_name);
+    str(requestId);
+    if (input.media_type !== "text/plain" && input.media_type !== "text/markdown") {
+      throw new Error("Only text/plain or text/markdown Artifacts can be created.");
+    }
+    const submittedBytes = new TextEncoder().encode(input.content);
+    if (submittedBytes.byteLength > 1024 * 1024) {
+      throw new Error("Text Artifact versions must not exceed 1 MiB.");
+    }
+    const body = record(await (await this.request("/v1/artifacts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": requestId },
+      body: JSON.stringify({
+        kind: input.kind,
+        display_name: input.display_name,
+        media_type: input.media_type,
+        content: input.content,
+        source: { kind: "USER_AUTHORED" },
+      }),
+      signal,
+    })).json());
+    const artifact = decodeArtifact(body.artifact);
+    const version = decodeArtifactVersion(body.version);
+    if (body.replayed !== true && body.replayed !== false) {
+      throw new Error("Invalid Artifact create receipt.");
+    }
+    if (
+      artifact.current_version !== 1
+      || artifact.version !== 1
+      || artifact.library_status !== "TRANSIENT"
+      || version.version !== 1
+      || version.artifact_id !== artifact.artifact_id
+      || version.content.kind !== "MANAGED_BLOB"
+      || version.content.media_type !== input.media_type
+    ) {
+      throw new Error("Artifact create receipt does not match the submitted create.");
+    }
+    return { artifact, version, replayed: body.replayed };
+  }
+  async formatCapabilities(signal?: AbortSignal): Promise<ArtifactFormatCapabilityMatrix> {
+    const body = record(await (await this.request("/v1/artifact-format-capabilities", { signal })).json());
+    const revision = str(body.revision);
+    if (!Array.isArray(body.capabilities)) throw new Error("Invalid Artifact capability matrix.");
+    const capabilities = body.capabilities.map((row) => {
+      const item = record(row);
+      const capability = {
+        media_type: str(item.media_type),
+        view: str(item.view),
+        edit: str(item.edit),
+        export: str(item.export),
+        compare: str(item.compare),
+        ...(typeof item.engine_id === "string" ? { engine_id: item.engine_id } : {}),
+      };
+      return capability;
+    });
+    return { revision, capabilities };
   }
   async getTextEditHead(id: string, signal?: AbortSignal): Promise<ArtifactTextEditHead> {
     const item = record(await (await this.request(`${this.path(id)}/edit-head`, { signal })).json());

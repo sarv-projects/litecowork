@@ -160,3 +160,7 @@
   .coworker-summary-list > div { grid-template-columns: 1fr; gap: 2px; }
   .coworker-control-row { align-items: flex-start; flex-direction: column; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .coworker-roster-item { transition: none; }
+}

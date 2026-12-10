@@ -28,7 +28,8 @@ fn connection() -> Connection {
                required_outputs_json TEXT, acceptance_criteria_json TEXT, approvals_required_json TEXT,
                budget_json TEXT, delegation_budget_policy_json TEXT, lead_failover_policy_json TEXT,
                deadline TEXT, source_message_refs_json TEXT, placement_preference TEXT,
-               preferred_lead_agent_binding_id TEXT, authored_by_json TEXT, created_at TEXT
+               preferred_lead_agent_binding_id TEXT, authored_by_json TEXT, created_at TEXT,
+               delegation_policy_snapshot_json TEXT
              );
              CREATE TABLE agent_bindings(workspace_id TEXT, agent_binding_id TEXT, enabled INTEGER, lead_eligible INTEGER);
              CREATE TABLE agent_sessions(workspace_id TEXT, task_id TEXT, scope_kind TEXT, status TEXT);
@@ -61,7 +62,7 @@ fn connection() -> Connection {
                'task-handoff','workspace-handoff',1,'[]','Task objective',NULL,'[]','[]','[]',NULL,
                '[]','[]','[]',NULL,NULL,'{\"mode\":\"DISABLED\",\"triggers\":[],\"fallback_agent_binding_ids\":[],\"max_lead_changes\":0}',
                NULL,'[]','\"AUTO\"','binding-from','{\"kind\":\"USER\",\"principal_id\":\"owner-handoff\"}',
-               '2026-10-17T09:00:00Z'
+               '2026-10-17T09:00:00Z',NULL
              );
              INSERT INTO agent_bindings VALUES ('workspace-handoff','binding-from',1,1);
              INSERT INTO agent_bindings VALUES ('workspace-handoff','binding-to',1,1);",

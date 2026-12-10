@@ -341,7 +341,8 @@ mod tests {
                    required_outputs_json TEXT, acceptance_criteria_json TEXT, approvals_required_json TEXT,
                    budget_json TEXT, delegation_budget_policy_json TEXT, lead_failover_policy_json TEXT,
                    deadline TEXT, source_message_refs_json TEXT, placement_preference TEXT,
-                   preferred_lead_agent_binding_id TEXT, authored_by_json TEXT, created_at TEXT
+                   preferred_lead_agent_binding_id TEXT, authored_by_json TEXT, created_at TEXT,
+                   delegation_policy_snapshot_json TEXT
                  );
                  CREATE TABLE agent_bindings(workspace_id TEXT, agent_binding_id TEXT, enabled INTEGER, lead_eligible INTEGER);
                  CREATE TABLE agent_sessions(workspace_id TEXT, task_id TEXT, scope_kind TEXT, status TEXT);
@@ -374,7 +375,7 @@ mod tests {
                    '{TASK}','{WORKSPACE}',1,'[]','Task objective',NULL,'[]','[]','[]',NULL,
                    '[]','[]','[]',NULL,NULL,'{policy}',
                    NULL,'[]','\"AUTO\"','{LEAD}','{{\"kind\":\"USER\",\"principal_id\":\"{OWNER}\"}}',
-                   '2026-10-17T09:00:00Z'
+                   '2026-10-17T09:00:00Z',NULL
                  );
                  INSERT INTO agent_bindings VALUES ('{WORKSPACE}','{LEAD}',1,1);
                  INSERT INTO agent_bindings VALUES ('{WORKSPACE}','{FALLBACK_1}',1,1);
@@ -642,7 +643,7 @@ mod tests {
                    'task-second','{WORKSPACE}',1,'[]','Second objective',NULL,'[]','[]','[]',NULL,
                    '[]','[]','[]',NULL,NULL,'{policy}',
                    NULL,'[]','\"AUTO\"','{LEAD}','{{\"kind\":\"USER\",\"principal_id\":\"{OWNER}\"}}',
-                   '2026-10-17T09:00:00Z');"
+                   '2026-10-17T09:00:00Z',NULL);"
             ))
             .expect("second Task fixture inserts");
         let mut second = commit(

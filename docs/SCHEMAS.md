@@ -393,6 +393,16 @@ ProviderInputDeliveryStatus = AWAITING_RESPONSE | PENDING | DISPATCHED | ACKNOWL
   ACCEPTED | AMBIGUOUS | REJECTED | EXPIRED | CANCELLED
 ActivationHealth = HEALTHY | DEGRADED | UNHEALTHY | UNKNOWN
 ArtifactLibraryStatus = TRANSIENT | SAVED | ARCHIVED
+ArtifactFormatCapabilityLevel = SUPPORTED | READ_ONLY | UNSUPPORTED
+# Daemon-owned V1 matrix row (GET /v1/artifact-format-capabilities). Not persisted per Artifact.
+ArtifactFormatCapability {
+  media_type: string
+  view: ArtifactFormatCapabilityLevel
+  edit: ArtifactFormatCapabilityLevel
+  export: ArtifactFormatCapabilityLevel
+  compare: ArtifactFormatCapabilityLevel
+  engine_id: string?
+}
 ApprovalStatus = PENDING | APPROVED | DENIED | EXPIRED | CANCELLED
 UserRequestStatus = PENDING | ANSWERED | DISMISSED | EXPIRED | CANCELLED
 UserRequestKind = QUESTION | DECISION | RESOURCE_SELECTION | EXTERNAL_AUTHORIZATION

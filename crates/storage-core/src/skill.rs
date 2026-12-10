@@ -1533,8 +1533,13 @@ pub fn build_app_frame(
         csp.push_str(&connect_domains.join(" "));
     }
     if !resource_domains.is_empty() {
-        csp.push_str("; resource-src ");
-        csp.push_str(&resource_domains.join(" "));
+        let joined = resource_domains.join(" ");
+        for directive in ["img-src", "style-src", "font-src", "media-src", "script-src"] {
+            csp.push_str("; ");
+            csp.push_str(directive);
+            csp.push(' ');
+            csp.push_str(&joined);
+        }
     }
     Ok(McpAppFrameDescriptor {
         frame_id: policy.frame_id.clone(),
@@ -2479,7 +2484,12 @@ mod tests {
         let descriptor = build_app_frame(&frame_policy()).expect("a valid frame policy builds");
         assert!(descriptor.csp.starts_with("default-src 'none'"));
         assert!(descriptor.csp.contains("connect-src https://mcp.example"));
-        assert!(descriptor.csp.contains("resource-src https://cdn.example"));
+        assert!(descriptor.csp.contains("img-src https://cdn.example"));
+        assert!(descriptor.csp.contains("style-src https://cdn.example"));
+        assert!(descriptor.csp.contains("font-src https://cdn.example"));
+        assert!(descriptor.csp.contains("media-src https://cdn.example"));
+        assert!(descriptor.csp.contains("script-src https://cdn.example"));
+        assert!(!descriptor.csp.contains("resource-src"));
         assert!(!descriptor.csp.contains("https://other.example"));
     }
 

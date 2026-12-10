@@ -129,6 +129,107 @@ impl StepAttemptStore for SqliteStepAttemptStore {
         })
     }
 
+    fn get_step_attempt(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        attempt_id: &str,
+    ) -> Result<Option<storage_core::AttemptRecord>, StoreError> {
+        if workspace_id.trim().is_empty()
+            || workspace_id.len() > 256
+            || workspace_id.chars().any(char::is_control)
+            || task_id.trim().is_empty()
+            || task_id.len() > 256
+            || task_id.chars().any(char::is_control)
+            || attempt_id.trim().is_empty()
+            || attempt_id.len() > 256
+            || attempt_id.chars().any(char::is_control)
+        {
+            return Err(StoreError::Invalid(
+                "Attempt get query is invalid".to_owned(),
+            ));
+        }
+        let workspace = workspace_id.to_owned();
+        let task = task_id.to_owned();
+        let attempt = attempt_id.to_owned();
+        self.run(move |connection| {
+            let tx = connection.transaction().map_err(map_database_error)?;
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE workspace_id=?1 AND task_id=?2)",
+                    params![workspace, task],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if !exists {
+                return Err(StoreError::NotFound);
+            }
+            // load_attempt is keyed by task_id+attempt_id; Task ownership was checked above.
+            let record = load_attempt(&tx, &task, &attempt)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(record)
+        })
+    }
+
+    fn get_execution_lease(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        lease_id: &str,
+    ) -> Result<Option<storage_core::ExecutionLeaseRecord>, StoreError> {
+        if workspace_id.trim().is_empty()
+            || workspace_id.len() > 256
+            || workspace_id.chars().any(char::is_control)
+            || task_id.trim().is_empty()
+            || task_id.len() > 256
+            || task_id.chars().any(char::is_control)
+            || lease_id.trim().is_empty()
+            || lease_id.len() > 256
+            || lease_id.chars().any(char::is_control)
+        {
+            return Err(StoreError::Invalid(
+                "ExecutionLease get query is invalid".to_owned(),
+            ));
+        }
+        let workspace = workspace_id.to_owned();
+        let task = task_id.to_owned();
+        let lease = lease_id.to_owned();
+        self.run(move |connection| {
+            let tx = connection.transaction().map_err(map_database_error)?;
+            let exists: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tasks WHERE workspace_id=?1 AND task_id=?2)",
+                    params![workspace, task],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if !exists {
+                return Err(StoreError::NotFound);
+            }
+            let record = load_lease(&tx, &lease)?;
+            let Some(lease_row) = record else {
+                tx.commit().map_err(map_database_error)?;
+                return Ok(None);
+            };
+            if lease_row.task_id != task {
+                tx.commit().map_err(map_database_error)?;
+                return Ok(None);
+            }
+            let owned: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM execution_leases l \
+                     JOIN attempts a ON a.attempt_id=l.attempt_id AND a.task_id=l.task_id \
+                     JOIN tasks t ON t.task_id=a.task_id \
+                     WHERE t.workspace_id=?1 AND l.lease_id=?2 AND l.task_id=?3)",
+                    params![workspace, lease, task],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(if owned { Some(lease_row) } else { None })
+        })
+    }
+
     fn admit_step_attempt(
         &self,
         command: AdmitStepAttempt,
@@ -2169,7 +2270,7 @@ fn validate_lease_identity(
     ))
 }
 
-fn load_attempt(
+pub(crate) fn load_attempt(
     connection: &Connection,
     task_id: &str,
     attempt_id: &str,
@@ -2282,6 +2383,7 @@ mod lead_attempt_admission_tests {
     use super::*;
     use std::sync::Arc;
     use std::time::Duration;
+    use storage_core::CapabilityDispatchStore;
 
     const AT: &str = "2026-11-29T12:00:00.000000000Z";
     const FENCE: &str =
@@ -2482,6 +2584,42 @@ mod lead_attempt_admission_tests {
             attempt_store.list_step_attempts("ws", "task-missing", 50),
             Err(StoreError::NotFound)
         ));
+
+        let loaded = attempt_store
+            .get_step_attempt("ws", "task-1", "attempt-1")
+            .expect("get committed Attempt");
+        assert_eq!(
+            loaded.as_ref().map(|row| row.attempt_id.as_str()),
+            Some("attempt-1")
+        );
+        assert_eq!(
+            attempt_store
+                .get_step_attempt("ws", "task-1", "attempt-missing")
+                .expect("missing Attempt is None"),
+            None
+        );
+        assert!(matches!(
+            attempt_store.get_step_attempt("ws", "task-missing", "attempt-1"),
+            Err(StoreError::NotFound)
+        ));
+
+        let lease = attempt_store
+            .get_execution_lease("ws", "task-1", "lease-1")
+            .expect("get committed ExecutionLease");
+        assert_eq!(
+            lease.as_ref().map(|row| row.lease_id.as_str()),
+            Some("lease-1")
+        );
+        assert_eq!(
+            attempt_store
+                .get_execution_lease("ws", "task-1", "lease-missing")
+                .expect("missing lease is None"),
+            None
+        );
+        assert!(matches!(
+            attempt_store.get_execution_lease("ws", "task-missing", "lease-1"),
+            Err(StoreError::NotFound)
+        ));
     }
 
     #[test]
@@ -2663,5 +2801,490 @@ mod lead_attempt_admission_tests {
             )
             .expect("STARTING session");
         assert_eq!(session_status, "STARTING");
+    }
+
+    const FUTURE: &str = "2099-12-31T00:00:00.000000000Z";
+    const HOST_ID: &str = "host-attempt-1";
+
+    fn seed_attempt_execution_host_readiness(directory: &tempfile::TempDir) {
+        let connection =
+            Connection::open(state_database(directory)).expect("open fixture database");
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .expect("relax fixture foreign keys");
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO agent_profiles(agent_profile_id,provider_key,display_name,discovered_at)
+                 VALUES('profile-1','test-provider','Profile','{AT}');
+                 INSERT INTO agent_endpoints(endpoint_id,agent_profile_id,protocol,topology,capabilities_json)
+                 VALUES('endpoint-1','profile-1','ACP','PROCESS_ADAPTER','[]');
+                 INSERT INTO agent_endpoint_bindings(endpoint_id,runtime_id,runtime_incarnation_id,endpoint_ref,observed_at,expires_at)
+                 VALUES('endpoint-1','runtime','incarnation','local://endpoint-1','{AT}',NULL);
+                 INSERT INTO agent_host_instances(
+                    host_instance_id,runtime_id,runtime_incarnation_id,agent_profile_id,endpoint_id,
+                    hosting_mode,state,ownership,started_at,last_used_at
+                 ) VALUES (
+                    '{HOST_ID}','runtime','incarnation','profile-1','endpoint-1',
+                    'LOCAL_PER_SESSION','READY','LITECOWORK','{AT}','{AT}'
+                 );
+                 -- Empty {{}} policy makes json_extract(mode) NULL and fails host-ready EXISTS.
+                 UPDATE agent_bindings
+                    SET endpoint_selection_policy_json =
+                        '{{\"mode\":\"AUTO_COMPATIBLE\",\"required_features\":[],\"preferred_topologies\":[\"PROCESS_ADAPTER\"]}}'
+                  WHERE agent_binding_id='binding-1';"
+            ))
+            .expect("seed Attempt-execution host readiness");
+    }
+
+    fn seed_attempt_grant_and_activation(directory: &tempfile::TempDir, attempt_id: &str) {
+        let capability_ref = serde_json::json!({
+            "capability_id": storage_core::CORE_FILE_REPLACE_CAPABILITY_ID,
+            "identity_kind": "CORE_BUILTIN",
+            "source": storage_core::CORE_FILE_REPLACE_CAPABILITY_SOURCE,
+            "component": storage_core::CORE_FILE_REPLACE_CAPABILITY_ID,
+            "digest": storage_core::CORE_FILE_REPLACE_CAPABILITY_DIGEST,
+        });
+        let capability_ref_json =
+            serde_json::to_string(&capability_ref).expect("encode capability ref");
+        let operation = storage_core::CORE_FILE_REPLACE_CAPABILITY_ID;
+        let allowed = serde_json::to_string(&serde_json::json!([operation])).expect("ops");
+        let resource_scope = serde_json::to_string(&serde_json::json!({
+            "resource_refs": [],
+            "operation_ids": [operation],
+            "constraints": {}
+        }))
+        .expect("scope");
+        let granted_by = serde_json::to_string(&serde_json::json!({
+            "kind": "CORE_TRUST",
+            "policy_id": "litecowork.standard",
+            "policy_revision": 1,
+        }))
+        .expect("granted_by");
+        let connection =
+            Connection::open(state_database(directory)).expect("open fixture database");
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .expect("relax fixture foreign keys");
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO capability_grants(
+                    capability_grant_id,scope_kind,task_id,attempt_id,capability_ref_json,
+                    allowed_operations_json,resource_scope_json,secret_refs_json,granted_by_json,
+                    expires_at,status,created_at,version
+                 ) VALUES (
+                    'grant-1','ATTEMPT_EXECUTION','task-1','{attempt_id}','{capability_ref_json}',
+                    '{allowed}','{resource_scope}','[]','{granted_by}',
+                    '{FUTURE}','ACTIVE','{AT}',1
+                 );
+                 INSERT INTO capability_activations(
+                    activation_id,workspace_id,scope_kind,task_id,attempt_id,capability_ref_json,
+                    runtime_id,runtime_incarnation_id,mode,status,health,created_at,updated_at,version
+                 ) VALUES (
+                    'activation-1','ws','ATTEMPT_EXECUTION','task-1','{attempt_id}','{capability_ref_json}',
+                    'runtime','incarnation','{mode}','ACTIVE','HEALTHY','{AT}','{AT}',1
+                 );",
+                mode = storage_core::CORE_FILE_REPLACE_ACTIVATION_MODE
+            ))
+            .expect("seed Attempt grant and activation");
+    }
+
+    fn session_bound_admit_command(plan_digest: String, request_id: &str) -> AdmitStepAttempt {
+        AdmitStepAttempt {
+            workspace_id: "ws".to_owned(),
+            owner_principal_id: "owner".to_owned(),
+            request_id: request_id.to_owned(),
+            task_id: "task-1".to_owned(),
+            step_id: "step-1".to_owned(),
+            expected_task_version: 1,
+            expected_step_version: 1,
+            expected_plan_revision: 1,
+            expected_task_spec_revision: 1,
+            expected_previous_epoch: 0,
+            attempt_id: "attempt-session-1".to_owned(),
+            lease_id: "lease-session-1".to_owned(),
+            parent_attempt_id: None,
+            delegation_profile_id: None,
+            delegation_profile_revision: None,
+            capability_grant_ids: vec![],
+            failover_class: "SAFE_PORTABLE".to_owned(),
+            agent_binding_id: "binding-1".to_owned(),
+            runtime_id: "runtime".to_owned(),
+            runtime_incarnation_id: "incarnation".to_owned(),
+            environment_id: "environment-attempt-1".to_owned(),
+            agent_session_id: Some("session-attempt-1".to_owned()),
+            endpoint_id: Some("endpoint-1".to_owned()),
+            dependency_plan_digest: plan_digest,
+            fencing_token_digest: FENCE.to_owned(),
+            issuer_key_version: 1,
+            // Keep the lease live against wall-clock `now` for Invocation create.
+            lease_duration_ms: 31_536_000_000,
+            budget_admission_decision_ref: "budget-unsupported".to_owned(),
+            expected_budget_reservation_ids: vec![],
+            events: storage_core::AttemptAdmissionEvents {
+                attempt: event(&format!("{request_id}-attempt")),
+                lease: event(&format!("{request_id}-lease")),
+                step: event(&format!("{request_id}-step")),
+                task_status: Some(event(&format!("{request_id}-task"))),
+                budget: vec![],
+            },
+        }
+    }
+
+    fn clear_shared_environment(directory: &tempfile::TempDir) {
+        let connection =
+            Connection::open(state_database(directory)).expect("open fixture database");
+        connection
+            .execute(
+                "DELETE FROM environments WHERE environment_id = 'environment-1'",
+                [],
+            )
+            .expect("remove seeded TASK_SHARED Environment");
+    }
+
+    fn activate_attempt_execution(
+        store: &SqliteWorkspaceStore,
+        environment_id: &str,
+    ) -> storage_core::CommittedAttemptExecutionActivation {
+        let activation = storage_core::ActivateAttemptExecutionSession {
+            workspace_id: "ws".to_owned(),
+            agent_session_id: "session-attempt-1".to_owned(),
+            expected_session_version: 1,
+            expected_attempt_version: 1,
+            occurred_at: AT.to_owned(),
+            host_instance_id: HOST_ID.to_owned(),
+            native_session_ref: Some("native-attempt-1".to_owned()),
+            session_event: storage_core::EventDraft {
+                event_id: "event-session-started-1".to_owned(),
+                workspace_id: "ws".to_owned(),
+                entity_type: "AgentSession".to_owned(),
+                entity_id: "session-attempt-1".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                entity_revision: 2,
+                hlc_timestamp: AT.to_owned(),
+                correlation_id: "corr-activate".to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "agent.session.started.v1".to_owned(),
+                payload: json!({
+                    "agent_session_id": "session-attempt-1",
+                    "scope": {
+                        "kind": "ATTEMPT_EXECUTION",
+                        "task_id": "task-1",
+                        "attempt_id": "attempt-session-1",
+                    },
+                    "environment_id": environment_id,
+                    "agent_binding_id": "binding-1",
+                    "endpoint_id": "endpoint-1",
+                    "runtime_id": "runtime",
+                    "runtime_incarnation_id": "incarnation",
+                    "task_spec_revision": 1,
+                    "session_state": "ACTIVE",
+                    "reported_at": AT,
+                }),
+                recorded_at: AT.to_owned(),
+            },
+            attempt_status_event: storage_core::EventDraft {
+                event_id: "event-attempt-running-1".to_owned(),
+                workspace_id: "ws".to_owned(),
+                entity_type: "Attempt".to_owned(),
+                entity_id: "attempt-session-1".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                entity_revision: 2,
+                hlc_timestamp: AT.to_owned(),
+                correlation_id: "corr-activate".to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "attempt.status.changed.v1".to_owned(),
+                payload: json!({
+                    "attempt_id": "attempt-session-1",
+                    "from": "PREPARING",
+                    "to": "RUNNING",
+                    "reason_code": "SESSION_READY",
+                    "aggregate_version": 2,
+                }),
+                recorded_at: AT.to_owned(),
+            },
+        };
+        storage_core::AgentSessionStore::activate_attempt_execution_session(store, activation)
+            .expect("Attempt-execution activation commits")
+    }
+
+    #[test]
+    fn attempt_execution_activation_commits_session_active_and_attempt_running() {
+        let directory = tempfile::tempdir().expect("temporary store");
+        let store = test_store(&directory);
+        let plan_digest = seed_ready_task(&directory);
+        clear_shared_environment(&directory);
+        seed_attempt_execution_host_readiness(&directory);
+        let attempt_store = SqliteStepAttemptStore::new(store.clone());
+        attempt_store
+            .admit_step_attempt(session_bound_admit_command(plan_digest, "admit-activate-1"))
+            .expect("session-bound admit");
+
+        let activated = activate_attempt_execution(&store, "environment-attempt-1");
+        assert_eq!(activated.session.status, "ACTIVE");
+        assert_eq!(activated.session.version, 2);
+        assert_eq!(activated.attempt_id, "attempt-session-1");
+        assert_eq!(activated.attempt_status, "RUNNING");
+        assert_eq!(activated.attempt_version, 2);
+        assert_eq!(
+            activated.session_event.event_type,
+            "agent.session.started.v1"
+        );
+        assert_eq!(
+            activated.attempt_status_event.event_type,
+            "attempt.status.changed.v1"
+        );
+
+        let connection =
+            Connection::open(state_database(&directory)).expect("reopen fixture database");
+        let session_status: String = connection
+            .query_row(
+                "SELECT status FROM agent_sessions WHERE agent_session_id='session-attempt-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("session row");
+        let attempt_status: String = connection
+            .query_row(
+                "SELECT status FROM attempts WHERE attempt_id='attempt-session-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("attempt row");
+        let host_state: String = connection
+            .query_row(
+                "SELECT state FROM agent_host_instances WHERE host_instance_id=?1",
+                [HOST_ID],
+                |row| row.get(0),
+            )
+            .expect("host row");
+        let binding_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM agent_session_host_bindings WHERE agent_session_id='session-attempt-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("host binding count");
+        assert_eq!(session_status, "ACTIVE");
+        assert_eq!(attempt_status, "RUNNING");
+        assert_eq!(host_state, "BUSY");
+        assert_eq!(binding_count, 1);
+    }
+
+    #[test]
+    fn attempt_execution_activation_refuses_expired_or_inactive_lease() {
+        let directory = tempfile::tempdir().expect("temporary store");
+        let store = test_store(&directory);
+        let plan_digest = seed_ready_task(&directory);
+        clear_shared_environment(&directory);
+        seed_attempt_execution_host_readiness(&directory);
+        let attempt_store = SqliteStepAttemptStore::new(store.clone());
+        attempt_store
+            .admit_step_attempt(session_bound_admit_command(plan_digest, "admit-activate-expired"))
+            .expect("session-bound admit");
+        let connection =
+            Connection::open(state_database(&directory)).expect("open fixture database");
+        connection
+            .execute(
+                "UPDATE execution_leases SET expires_at='2020-01-01T00:00:00.000000000Z'
+                 WHERE lease_id='lease-session-1'",
+                [],
+            )
+            .expect("expire lease");
+        drop(connection);
+
+        let activation = storage_core::ActivateAttemptExecutionSession {
+            workspace_id: "ws".to_owned(),
+            agent_session_id: "session-attempt-1".to_owned(),
+            expected_session_version: 1,
+            expected_attempt_version: 1,
+            occurred_at: AT.to_owned(),
+            host_instance_id: HOST_ID.to_owned(),
+            native_session_ref: None,
+            session_event: storage_core::EventDraft {
+                event_id: "event-session-started-expired".to_owned(),
+                workspace_id: "ws".to_owned(),
+                entity_type: "AgentSession".to_owned(),
+                entity_id: "session-attempt-1".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                entity_revision: 2,
+                hlc_timestamp: AT.to_owned(),
+                correlation_id: "corr-expired".to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "agent.session.started.v1".to_owned(),
+                payload: json!({
+                    "agent_session_id": "session-attempt-1",
+                    "scope": {
+                        "kind": "ATTEMPT_EXECUTION",
+                        "task_id": "task-1",
+                        "attempt_id": "attempt-session-1",
+                    },
+                    "environment_id": "environment-attempt-1",
+                    "agent_binding_id": "binding-1",
+                    "endpoint_id": "endpoint-1",
+                    "runtime_id": "runtime",
+                    "runtime_incarnation_id": "incarnation",
+                    "task_spec_revision": 1,
+                    "session_state": "ACTIVE",
+                    "reported_at": AT,
+                }),
+                recorded_at: AT.to_owned(),
+            },
+            attempt_status_event: storage_core::EventDraft {
+                event_id: "event-attempt-running-expired".to_owned(),
+                workspace_id: "ws".to_owned(),
+                entity_type: "Attempt".to_owned(),
+                entity_id: "attempt-session-1".to_owned(),
+                origin_runtime_id: "runtime".to_owned(),
+                entity_revision: 2,
+                hlc_timestamp: AT.to_owned(),
+                correlation_id: "corr-expired".to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "attempt.status.changed.v1".to_owned(),
+                payload: json!({
+                    "attempt_id": "attempt-session-1",
+                    "from": "PREPARING",
+                    "to": "RUNNING",
+                    "reason_code": "SESSION_READY",
+                    "aggregate_version": 2,
+                }),
+                recorded_at: AT.to_owned(),
+            },
+        };
+        let result =
+            storage_core::AgentSessionStore::activate_attempt_execution_session(&store, activation);
+        assert!(matches!(result, Err(StoreError::Invalid(_))));
+
+        let connection =
+            Connection::open(state_database(&directory)).expect("reopen fixture database");
+        let session_status: String = connection
+            .query_row(
+                "SELECT status FROM agent_sessions WHERE agent_session_id='session-attempt-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("session row");
+        let attempt_status: String = connection
+            .query_row(
+                "SELECT status FROM attempts WHERE attempt_id='attempt-session-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("attempt row");
+        assert_eq!(session_status, "STARTING");
+        assert_eq!(attempt_status, "PREPARING");
+    }
+
+    #[test]
+    fn attempt_invocation_create_refuses_while_session_starting() {
+        let directory = tempfile::tempdir().expect("temporary store");
+        let store = test_store(&directory);
+        let plan_digest = seed_ready_task(&directory);
+        clear_shared_environment(&directory);
+        let attempt_store = SqliteStepAttemptStore::new(store.clone());
+        attempt_store
+            .admit_step_attempt(session_bound_admit_command(plan_digest, "admit-create-starting"))
+            .expect("session-bound admit leaves STARTING");
+        seed_attempt_grant_and_activation(&directory, "attempt-session-1");
+        let dispatch = crate::SqliteCapabilityDispatchStore::new(store);
+        let result = dispatch.create_attempt_capability_invocation(
+            storage_core::CreateAttemptCapabilityInvocationCommit {
+                workspace_id: "ws".to_owned(),
+                runtime_id: "runtime".to_owned(),
+                runtime_incarnation_id: "incarnation".to_owned(),
+                request_id: "request-create-while-starting".to_owned(),
+                invocation_id: "inv-while-starting".to_owned(),
+                capability_grant_id: "grant-1".to_owned(),
+                task_id: "task-1".to_owned(),
+                attempt_id: "attempt-session-1".to_owned(),
+                capability_ref: json!({
+                    "capability_id": storage_core::CORE_FILE_REPLACE_CAPABILITY_ID,
+                    "identity_kind": "CORE_BUILTIN",
+                    "source": storage_core::CORE_FILE_REPLACE_CAPABILITY_SOURCE,
+                    "component": storage_core::CORE_FILE_REPLACE_CAPABILITY_ID,
+                    "digest": storage_core::CORE_FILE_REPLACE_CAPABILITY_DIGEST,
+                }),
+                operation: storage_core::CORE_FILE_REPLACE_CAPABILITY_ID.to_owned(),
+                request_digest: format!("sha256:{}", "d".repeat(64)),
+                execution_method: "DETERMINISTIC_LOCAL".to_owned(),
+                event: storage_core::CapabilityInvocationEventContext {
+                    event_id: "event-create-while-starting".to_owned(),
+                    origin_runtime_id: "runtime".to_owned(),
+                    origin_runtime_incarnation_id: "incarnation".to_owned(),
+                    hlc_timestamp: AT.to_owned(),
+                    correlation_id: "corr-create-starting".to_owned(),
+                    causation_id: None,
+                    recorded_at: AT.to_owned(),
+                },
+            },
+        );
+        assert!(matches!(result, Err(StoreError::Invalid(message)) if message.contains(
+            "ATTEMPT_INVOCATION_CREATE_AUTHORITY_UNAVAILABLE"
+        )));
+    }
+
+    #[test]
+    fn attempt_execution_activation_then_create_attempt_capability_invocation_succeeds() {
+        let directory = tempfile::tempdir().expect("temporary store");
+        let store = test_store(&directory);
+        let plan_digest = seed_ready_task(&directory);
+        clear_shared_environment(&directory);
+        seed_attempt_execution_host_readiness(&directory);
+        let attempt_store = SqliteStepAttemptStore::new(store.clone());
+        attempt_store
+            .admit_step_attempt(session_bound_admit_command(
+                plan_digest,
+                "admit-activate-then-create",
+            ))
+            .expect("session-bound admit");
+        let activated = activate_attempt_execution(&store, "environment-attempt-1");
+        assert_eq!(activated.session.status, "ACTIVE");
+        assert_eq!(activated.attempt_status, "RUNNING");
+        seed_attempt_grant_and_activation(&directory, "attempt-session-1");
+
+        let dispatch = crate::SqliteCapabilityDispatchStore::new(store);
+        let committed = dispatch
+            .create_attempt_capability_invocation(
+                storage_core::CreateAttemptCapabilityInvocationCommit {
+                    workspace_id: "ws".to_owned(),
+                    runtime_id: "runtime".to_owned(),
+                    runtime_incarnation_id: "incarnation".to_owned(),
+                    request_id: "request-create-after-activate".to_owned(),
+                    invocation_id: "inv-after-activate".to_owned(),
+                    capability_grant_id: "grant-1".to_owned(),
+                    task_id: "task-1".to_owned(),
+                    attempt_id: "attempt-session-1".to_owned(),
+                    capability_ref: json!({
+                        "capability_id": storage_core::CORE_FILE_REPLACE_CAPABILITY_ID,
+                        "identity_kind": "CORE_BUILTIN",
+                        "source": storage_core::CORE_FILE_REPLACE_CAPABILITY_SOURCE,
+                        "component": storage_core::CORE_FILE_REPLACE_CAPABILITY_ID,
+                        "digest": storage_core::CORE_FILE_REPLACE_CAPABILITY_DIGEST,
+                    }),
+                    operation: storage_core::CORE_FILE_REPLACE_CAPABILITY_ID.to_owned(),
+                    request_digest: format!("sha256:{}", "d".repeat(64)),
+                    execution_method: "DETERMINISTIC_LOCAL".to_owned(),
+                    event: storage_core::CapabilityInvocationEventContext {
+                        event_id: "event-create-after-activate".to_owned(),
+                        origin_runtime_id: "runtime".to_owned(),
+                        origin_runtime_incarnation_id: "incarnation".to_owned(),
+                        hlc_timestamp: AT.to_owned(),
+                        correlation_id: "corr-create-after".to_owned(),
+                        causation_id: None,
+                        recorded_at: AT.to_owned(),
+                    },
+                },
+            )
+            .expect("Invocation create after activation");
+        assert!(!committed.replayed);
+        assert_eq!(committed.invocation.invocation_id, "inv-after-activate");
+        assert_eq!(
+            committed.invocation.agent_session_id,
+            "session-attempt-1"
+        );
+        assert_eq!(committed.invocation.status, storage_core::InvocationStatus::Created);
     }
 }

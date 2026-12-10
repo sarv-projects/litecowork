@@ -90,7 +90,7 @@ test("New Chat creates an explicit blank-chat intent and preserves the Library n
   assert.match(sidebar, /requestConversationNavigation\(\{ kind: "NEW_CHAT" \}/);
   assert.match(app, /pendingConversationNavigationIntent/);
   assert.match(app, /pendingLibraryNavigation === null/);
-  assert.match(conversationPage, /shouldAutoSelectFirstConversation\(externalSelectedId, suppressAutoSelectFirstConversation\.current\)/);
+  assert.match(conversationPage, /shouldAutoSelectFirstConversation\(currentExternalSelectedId, suppressAutoSelectFirstConversation\.current\)/);
 });
 
 test("narrow Conversation has a menu trigger wired to the shared drawer and focus-return ref", () => {

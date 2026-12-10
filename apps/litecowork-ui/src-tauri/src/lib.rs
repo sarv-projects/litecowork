@@ -15,7 +15,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Manager};
+use tauri::{
+    AppHandle, Emitter, Manager,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
 
 mod agent_binding_bridge;
 mod agent_control_bridge;
@@ -5549,9 +5553,193 @@ fn daemon_executable(app: &AppHandle) -> Result<PathBuf, String> {
         .ok_or_else(|| "LiteCowork Runtime executable was not found".to_owned())
 }
 
+fn prepare_desktop_shell_runtime_isolation() -> Option<std::fs::File> {
+    use fs2::FileExt;
+
+    let base_dir = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("XDG_STATE_HOME"))
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| std::path::PathBuf::from(home).join(".local").join("state"))
+        })
+        .map(|root| root.join("app.litecowork.desktop"))?;
+
+    if std::fs::create_dir_all(&base_dir).is_err() {
+        return None;
+    }
+
+    // Isolate WebView2 user-data directory on Windows when not explicitly overridden
+    // so stale or locked default EBWebView profiles do not trigger 0x8000FFFF crashes.
+    #[cfg(windows)]
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+        let profile_dir = base_dir.join("webview2-profile");
+        if std::fs::create_dir_all(&profile_dir).is_ok() {
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &profile_dir);
+        }
+    }
+
+    // Enforce single-instance desktop shell ownership so a second launch does not
+    // contend on the WebView2 user-data folder.
+    let lock_path = base_dir.join("desktop-shell.lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()?;
+    if lock_file.try_lock_exclusive().is_err() {
+        eprintln!(
+            "Another LiteCowork desktop instance is already running; exiting cleanly to protect WebView2 profile state."
+        );
+        std::process::exit(0);
+    }
+    Some(lock_file)
+}
+
+const TRAY_ID: &str = "litecowork-tray";
+const TRAY_TOOLTIP: &str = "LiteCowork";
+const TRAY_MAIN_WINDOW_LABEL: &str = "main";
+const TRAY_MENU_SHOW_ID: &str = "tray_show_focus";
+const TRAY_MENU_NEW_CHAT_ID: &str = "tray_new_chat";
+const TRAY_MENU_QUIT_ID: &str = "tray_quit";
+const TRAY_NEW_CHAT_EVENT: &str = "litecowork://tray-new-chat";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TrayMenuAction {
+    ShowMain,
+    NewChat,
+    Quit,
+}
+
+fn resolve_tray_menu_action(menu_id: &str) -> Option<TrayMenuAction> {
+    match menu_id {
+        TRAY_MENU_SHOW_ID => Some(TrayMenuAction::ShowMain),
+        TRAY_MENU_NEW_CHAT_ID => Some(TrayMenuAction::NewChat),
+        TRAY_MENU_QUIT_ID => Some(TrayMenuAction::Quit),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TrayLeftClickAction {
+    RestoreAndFocus,
+    Hide,
+}
+
+fn resolve_tray_left_click_action(
+    is_visible: bool,
+    is_minimized: bool,
+    is_focused: bool,
+) -> TrayLeftClickAction {
+    if is_visible && !is_minimized && is_focused {
+        TrayLeftClickAction::Hide
+    } else {
+        TrayLeftClickAction::RestoreAndFocus
+    }
+}
+
+fn restore_and_focus_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(TRAY_MAIN_WINDOW_LABEL) {
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn toggle_or_restore_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(TRAY_MAIN_WINDOW_LABEL) {
+        let is_visible = window.is_visible().unwrap_or(false);
+        let is_minimized = window.is_minimized().unwrap_or(false);
+        let is_focused = window.is_focused().unwrap_or(false);
+        match resolve_tray_left_click_action(is_visible, is_minimized, is_focused) {
+            TrayLeftClickAction::Hide => {
+                let _ = window.hide();
+            }
+            TrayLeftClickAction::RestoreAndFocus => {
+                if is_minimized {
+                    let _ = window.unminimize();
+                }
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+    }
+}
+
+fn setup_system_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(icon) = app.default_window_icon().cloned() else {
+        eprintln!("LiteCowork system tray skipped: default window icon is unavailable");
+        return Ok(());
+    };
+
+    let show_item = MenuItem::with_id(
+        app,
+        TRAY_MENU_SHOW_ID,
+        "Show / Focus LiteCowork",
+        true,
+        None::<&str>,
+    )?;
+    let new_chat_item =
+        MenuItem::with_id(app, TRAY_MENU_NEW_CHAT_ID, "New Chat", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(
+        app,
+        TRAY_MENU_QUIT_ID,
+        "Quit LiteCowork",
+        true,
+        None::<&str>,
+    )?;
+
+    let menu = Menu::with_items(app, &[&show_item, &new_chat_item, &quit_item])?;
+
+    TrayIconBuilder::with_id(TRAY_ID)
+        .icon(icon)
+        .tooltip(TRAY_TOOLTIP)
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match resolve_tray_menu_action(event.id().as_ref()) {
+            Some(TrayMenuAction::ShowMain) => {
+                restore_and_focus_main_window(app);
+            }
+            Some(TrayMenuAction::NewChat) => {
+                restore_and_focus_main_window(app);
+                if let Err(error) = app.emit(TRAY_NEW_CHAT_EVENT, ()) {
+                    eprintln!("LiteCowork tray failed to emit {TRAY_NEW_CHAT_EVENT}: {error}");
+                }
+            }
+            Some(TrayMenuAction::Quit) => {
+                app.exit(0);
+            }
+            None => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                toggle_or_restore_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let _single_instance_lock = prepare_desktop_shell_runtime_isolation();
+    if let Err(error) = tauri::Builder::default()
+        .setup(|app| {
+            if let Err(tray_error) = setup_system_tray(app) {
+                eprintln!("LiteCowork system tray initialization skipped: {tray_error}");
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_runtime_status,
             runtime_lifecycle_bridge::get_runtime_lifecycle,
@@ -5668,6 +5856,8 @@ pub fn run() {
             resource_save_bridge::resource_save_as,
             artifact_bridge::artifact_edit_head,
             artifact_bridge::artifact_append_text_version,
+            artifact_bridge::artifact_create,
+            artifact_bridge::artifact_capabilities,
             automation_bridge::automation_request,
             coworker_bridge::coworker_request,
             delegation_profile_bridge::list_delegation_profiles,
@@ -5692,7 +5882,10 @@ pub fn run() {
             start_local_runtime
         ])
         .run(tauri::generate_context!())
-        .expect("failed to start LiteCowork desktop shell");
+    {
+        eprintln!("LiteCowork desktop shell failed to start: {error}");
+        std::process::exit(1);
+    }
 }
 
 #[cfg(test)]
@@ -6600,5 +6793,64 @@ mod task_create_request_payload_tests {
         assert!(value["conversation_id"].is_null());
         assert_eq!(value["source_message_refs"], json!([]));
         assert_eq!(value["input_refs"][0]["revision_id"], "revision-1");
+    }
+}
+
+#[cfg(test)]
+mod system_tray_tests {
+    use super::{
+        TRAY_ID, TRAY_MAIN_WINDOW_LABEL, TRAY_MENU_NEW_CHAT_ID, TRAY_MENU_QUIT_ID,
+        TRAY_MENU_SHOW_ID, TRAY_NEW_CHAT_EVENT, TRAY_TOOLTIP, TrayLeftClickAction, TrayMenuAction,
+        resolve_tray_left_click_action, resolve_tray_menu_action,
+    };
+
+    #[test]
+    fn tray_menu_constants_are_distinct_and_resolve_to_expected_actions() {
+        assert_eq!(TRAY_ID, "litecowork-tray");
+        assert_eq!(TRAY_TOOLTIP, "LiteCowork");
+        assert_eq!(TRAY_MAIN_WINDOW_LABEL, "main");
+        assert_eq!(TRAY_NEW_CHAT_EVENT, "litecowork://tray-new-chat");
+
+        assert_ne!(TRAY_MENU_SHOW_ID, TRAY_MENU_NEW_CHAT_ID);
+        assert_ne!(TRAY_MENU_SHOW_ID, TRAY_MENU_QUIT_ID);
+        assert_ne!(TRAY_MENU_NEW_CHAT_ID, TRAY_MENU_QUIT_ID);
+
+        assert_eq!(
+            resolve_tray_menu_action(TRAY_MENU_SHOW_ID),
+            Some(TrayMenuAction::ShowMain)
+        );
+        assert_eq!(
+            resolve_tray_menu_action(TRAY_MENU_NEW_CHAT_ID),
+            Some(TrayMenuAction::NewChat)
+        );
+        assert_eq!(
+            resolve_tray_menu_action(TRAY_MENU_QUIT_ID),
+            Some(TrayMenuAction::Quit)
+        );
+        assert_eq!(resolve_tray_menu_action("unknown_item"), None);
+    }
+
+    #[test]
+    fn tray_left_click_restores_unless_visible_unminimized_and_focused() {
+        assert_eq!(
+            resolve_tray_left_click_action(true, false, true),
+            TrayLeftClickAction::Hide
+        );
+        assert_eq!(
+            resolve_tray_left_click_action(false, false, false),
+            TrayLeftClickAction::RestoreAndFocus
+        );
+        assert_eq!(
+            resolve_tray_left_click_action(true, true, false),
+            TrayLeftClickAction::RestoreAndFocus
+        );
+        assert_eq!(
+            resolve_tray_left_click_action(true, false, false),
+            TrayLeftClickAction::RestoreAndFocus
+        );
+        assert_eq!(
+            resolve_tray_left_click_action(true, true, true),
+            TrayLeftClickAction::RestoreAndFocus
+        );
     }
 }

@@ -37,6 +37,7 @@ fn router_for(store: SqliteWorkspaceStore, principal_id: &str) -> axum::Router {
         isolation_store: None,
         preparation_journal: None,
         plan_proposal_store: None,
+        file_write_handoff_park: None,
         store,
         principal_id: principal_id.to_owned(),
         runtime_id: RUNTIME.to_owned(),

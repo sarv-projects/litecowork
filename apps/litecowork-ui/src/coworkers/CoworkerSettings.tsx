@@ -105,7 +105,12 @@ function triggerLabel(trigger: LeadFailoverPolicy["triggers"][number]): string {
       : "Runtime unavailable";
 }
 function initial(name: string): string {
-  return [...name.trim()][0]?.toLocaleUpperCase() ?? "·";
+  const words = name.trim().split(/[\s·\-_/]+/).filter(Boolean);
+  if (words.length === 0) return "·";
+  if (words.length === 1) return [...words[0]].slice(0, 2).join("").toLocaleUpperCase();
+  const first = [...words[0]][0] ?? "";
+  const second = [...words[1]][0] ?? "";
+  return `${first}${second}`.toLocaleUpperCase() || "·";
 }
 
 /** Workspace-scoped Coworker settings. All writes create revisions or explicit status commands. */
@@ -501,9 +506,20 @@ export function CoworkerSettings({ api, workspaceId, workspaceVersion, leadBindi
         {!listLoading && !listFailure && items.length === 0 && <div className="coworker-roster-empty"><p>No Coworkers yet.</p><button type="button" onClick={startCreate}>Create the first one</button></div>}
         <ul>{items.map(item => <li key={item.coworker_id}>
           <button type="button" ref={node => { if (node) rosterItemRefs.current.set(item.coworker_id, node); else rosterItemRefs.current.delete(item.coworker_id); }} className={`coworker-roster-item${selectedId === item.coworker_id && mode !== "create" ? " is-selected" : ""}`} aria-current={selectedId === item.coworker_id && mode !== "create" ? "page" : undefined} onClick={() => { if (operation !== "primary") setOperation(null); setMode("view"); setForm(null); setFormMessage(null); setDetailFailure(null); setArchiveConfirm(false); editingCoworkerId.current = null; editorBaseline.current = null; activeCoworker.current = item.coworker_id; setSelectedId(item.coworker_id); moveFocus({ type: "roster-item-selected", coworkerId: item.coworker_id }); }}>
-            <span className="coworker-roster-avatar" aria-hidden="true">{initial(item.revision.name)}</span>
-            <span className="coworker-roster-copy"><strong>{item.revision.name}</strong><small>{coworkerStatusText(item.status, item.is_primary)}</small></span>
-            <span className={`coworker-status-dot status-${item.status.toLowerCase()}`} aria-hidden="true" />
+            <span className="coworker-roster-card-top">
+              <span className={`coworker-roster-avatar status-${item.status.toLowerCase()}`} aria-hidden="true">{initial(item.revision.name)}</span>
+              <span className="coworker-roster-copy">
+                <strong>{item.revision.name}</strong>
+                <span className="coworker-roster-badges" title={coworkerStatusText(item.status, item.is_primary)}>
+                  <span className={`coworker-status-badge status-${item.status.toLowerCase()}`}>
+                    <span className={`coworker-status-dot status-${item.status.toLowerCase()}`} aria-hidden="true" />
+                    {labelStatus(item.status)}
+                  </span>
+                  {item.is_primary && <span className="coworker-primary-pill">Primary</span>}
+                </span>
+              </span>
+            </span>
+            <span className="coworker-roster-preview">{item.revision.role_description.trim() || "No role description yet."}</span>
           </button>
         </li>)}</ul>
         {cursor && <button className="coworker-load-more" type="button" disabled={listLoading} onClick={() => void loadMore()}>{listLoading ? "Loading…" : "Load more"}</button>}

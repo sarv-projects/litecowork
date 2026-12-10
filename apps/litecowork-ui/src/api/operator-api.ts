@@ -1003,6 +1003,30 @@ export type paths = {
         };
         get: operations["listArtifacts"];
         put?: never;
+        /**
+         * Create a UserAuthored managed text Artifact (007-T07 create slice)
+         * @description Stages verified first-version bytes outside SQLite, then atomically commits Artifact + ARTIFACT Resource + revision 1 + version 1 + events + receipt. V1 Operator admits UserAuthored text/plain|text/markdown only (≤1 MiB). Markdown is canonicalized by the pinned B-21 adapter before staging. Other create sources and ConversationOrigin remain refuse-closed.
+         */
+        post: operations["createArtifact"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/artifact-format-capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Declared V1 Artifact format capability matrix (007-T05)
+         * @description Daemon-owned static table keyed by exact media type. Clients must not infer edit/export support from previews or file extensions. Write routes still refuse unsupported types server-side with UNSUPPORTED_MEDIA_TYPE.
+         */
+        get: operations["getArtifactFormatCapabilities"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -6033,6 +6057,20 @@ export type components = {
             execution_method: "STRUCTURED_API" | "STRUCTURED_BROWSER" | "ACCESSIBILITY_BROWSER" | "SCREEN_COMPUTER_USE" | "DETERMINISTIC_LOCAL" | "NATIVE_AGENT_TOOL" | "UNKNOWN" | null;
             effect_id: string | null;
         };
+        /** @enum {string} */
+        ArtifactFormatCapabilityLevel: "SUPPORTED" | "READ_ONLY" | "UNSUPPORTED";
+        ArtifactFormatCapability: {
+            media_type: string;
+            view: components["schemas"]["ArtifactFormatCapabilityLevel"];
+            edit: components["schemas"]["ArtifactFormatCapabilityLevel"];
+            export: components["schemas"]["ArtifactFormatCapabilityLevel"];
+            compare: components["schemas"]["ArtifactFormatCapabilityLevel"];
+            engine_id?: string | null;
+        };
+        ArtifactFormatCapabilityMatrix: {
+            revision: string;
+            capabilities: components["schemas"]["ArtifactFormatCapability"][];
+        };
         Artifact: {
             artifact_id: string;
             workspace_id: string;
@@ -6123,6 +6161,26 @@ export type components = {
             content_version: number;
             resource_version: number;
             parent_resource_revision_id: string;
+        };
+        CreateArtifactRequest: {
+            kind: string;
+            display_name: string;
+            /** @enum {string} */
+            media_type: "text/plain" | "text/markdown";
+            /** @description UTF-8 text; server enforces a 1 MiB encoded byte limit */
+            content: string;
+            /** @description V1 Operator create admits USER_AUTHORED only; other source kinds return 501 */
+            source?: {
+                /** @enum {string} */
+                kind: "USER_AUTHORED";
+            };
+        };
+        CreateArtifactResponse: {
+            artifact: components["schemas"]["Artifact"];
+            version: components["schemas"]["ArtifactVersion"];
+            resource: components["schemas"]["Resource"];
+            resource_revision: components["schemas"]["ResourceRevision"];
+            replayed: boolean;
         };
         AppendArtifactTextVersionRequest: {
             expected_content_version: number;
@@ -10128,6 +10186,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ArtifactPage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    createArtifact: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                workspaceId: components["parameters"]["WorkspaceId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateArtifactRequest"];
+            };
+        };
+        responses: {
+            /** @description Idempotent replay of a prior create receipt; response is no-store */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Correlation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateArtifactResponse"];
+                };
+            };
+            /** @description Artifact created; response is no-store */
+            201: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    "X-Correlation-Id"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateArtifactResponse"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    getArtifactFormatCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Versioned format capability matrix; response is no-store */
+            200: {
+                headers: {
+                    "Cache-Control": "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactFormatCapabilityMatrix"];
                 };
             };
             default: components["responses"]["Error"];

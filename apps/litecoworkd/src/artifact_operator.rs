@@ -11,6 +11,75 @@ use storage_core::{
 
 const MAX_USER_TEXT_BYTES: usize = 1_048_576;
 
+pub(super) fn editable_text_media_type(media_type: &str) -> bool {
+    matches!(media_type, "text/plain" | "text/markdown")
+}
+
+pub(super) fn prepare_append_text_bytes(
+    media_type: &str,
+    content: &str,
+) -> Result<Vec<u8>, Response> {
+    if super::artifact_capabilities::require_edit_supported(media_type).is_err()
+        || !editable_text_media_type(media_type)
+    {
+        return Err(operator_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "INVALID_ARGUMENT",
+            "Only managed text/plain or text/markdown Artifacts up to 1 MiB can be edited",
+        ));
+    }
+    if content.len() > MAX_USER_TEXT_BYTES {
+        return Err(operator_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "INVALID_ARGUMENT",
+            "Text Artifact versions must not exceed 1 MiB",
+        ));
+    }
+    match media_type {
+        "text/plain" => {
+            if content
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+            {
+                return Err(operator_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_ARGUMENT",
+                    "Artifact text cannot contain control characters other than line breaks and tabs",
+                ));
+            }
+            Ok(content.as_bytes().to_vec())
+        }
+        "text/markdown" => {
+            use super::artifact_format::{ArtifactFormatAdapter, MarkdownFormatAdapter};
+            let canonical = MarkdownFormatAdapter
+                .round_trip(content.as_bytes())
+                .map_err(|error| match error {
+                    super::artifact_format::FormatError::TooLarge => operator_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "INVALID_ARGUMENT",
+                        "Text Artifact versions must not exceed 1 MiB",
+                    ),
+                    super::artifact_format::FormatError::Unsupported => operator_error(
+                        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                        "INVALID_ARGUMENT",
+                        "Only managed text/plain or text/markdown Artifacts up to 1 MiB can be edited",
+                    ),
+                    _ => operator_error(
+                        StatusCode::BAD_REQUEST,
+                        "INVALID_ARGUMENT",
+                        "Markdown Artifact content failed format validation",
+                    ),
+                })?;
+            Ok(canonical.bytes)
+        }
+        _ => Err(operator_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "INVALID_ARGUMENT",
+            "Only managed text/plain or text/markdown Artifacts up to 1 MiB can be edited",
+        )),
+    }
+}
+
 async fn promote_artifact(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -130,8 +199,17 @@ async fn library_command(
 
 pub(super) fn routes() -> Router<ApiState> {
     Router::new()
-        .route("/v1/artifacts", get(list_artifacts))
+        .route(
+            "/v1/artifacts",
+            get(list_artifacts)
+                .post(super::artifact_create_operator::create_user_authored_artifact)
+                .layer(DefaultBodyLimit::max(7 * 1024 * 1024)),
+        )
         .route("/v1/library", get(list_library))
+        .route(
+            "/v1/artifact-format-capabilities",
+            get(super::artifact_capabilities::get_artifact_format_capabilities),
+        )
         .route("/v1/artifacts/{artifact_id}", get(get_artifact))
         .route(
             "/v1/artifacts/{artifact_id}/versions/{version}",
@@ -176,7 +254,7 @@ struct ArtifactCursor {
     artifact_id: String,
 }
 
-fn artifact_error(error: StoreError) -> Response {
+pub(super) fn artifact_error(error: StoreError) -> Response {
     match error {
         StoreError::Invalid(ref message) if message == "INVALID_ARTIFACT_TRANSITION" => {
             operator_error(
@@ -286,13 +364,35 @@ async fn get_text_edit_head(
             "Artifact and backing Resource heads do not match".to_owned(),
         )));
     }
-    if heads.artifact.library_status == "ARCHIVED"
-        || !matches!(version.content, ArtifactContentRecord::ManagedBlob { ref media_type, size_bytes, .. } if media_type == "text/plain" && size_bytes <= MAX_USER_TEXT_BYTES as u64)
+    if heads.artifact.library_status == "ARCHIVED" {
+        return Err(operator_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "INVALID_ARGUMENT",
+            "Only managed text/plain or text/markdown Artifacts up to 1 MiB can be edited",
+        ));
+    }
+    let (media_type, size_bytes) = match &version.content {
+        ArtifactContentRecord::ManagedBlob {
+            media_type,
+            size_bytes,
+            ..
+        } => (media_type.as_str(), *size_bytes),
+        _ => {
+            return Err(operator_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "INVALID_ARGUMENT",
+                "Only managed text/plain or text/markdown Artifacts up to 1 MiB can be edited",
+            ));
+        }
+    };
+    if super::artifact_capabilities::require_edit_supported(media_type).is_err()
+        || !editable_text_media_type(media_type)
+        || size_bytes > MAX_USER_TEXT_BYTES as u64
     {
         return Err(operator_error(
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "INVALID_ARGUMENT",
-            "Only managed text/plain Artifacts up to 1 MiB can be edited",
+            "Only managed text/plain or text/markdown Artifacts up to 1 MiB can be edited",
         ));
     }
     Ok(no_store(
@@ -333,25 +433,41 @@ async fn append_text_version(
         ));
     }
     let request_id = idempotency_key(&headers)?;
-    if body.content.len() > MAX_USER_TEXT_BYTES {
-        return Err(operator_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "INVALID_ARGUMENT",
-            "Text Artifact versions must not exceed 1 MiB",
-        ));
-    }
-    if body
-        .content
-        .chars()
-        .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-    {
-        return Err(operator_error(
-            StatusCode::BAD_REQUEST,
-            "INVALID_ARGUMENT",
-            "Artifact text cannot contain control characters other than line breaks and tabs",
-        ));
-    }
     let expected_parent = parent_revision_id;
+    // Resolve current media type before building the idempotency payload so Markdown
+    // canonical bytes (adapter outside SQLite) fingerprint the request correctly.
+    let heads = state
+        .store
+        .get_artifact_append_heads(&workspace_id, &artifact_id)
+        .map_err(artifact_error)?
+        .ok_or_else(|| artifact_error(StoreError::NotFound))?;
+    let current = state
+        .store
+        .get_artifact_version(&workspace_id, &artifact_id, heads.artifact.current_version)
+        .map_err(artifact_error)?
+        .ok_or_else(|| artifact_error(StoreError::NotFound))?;
+    let (media_type, size_bytes) = match &current.content {
+        ArtifactContentRecord::ManagedBlob {
+            media_type,
+            size_bytes,
+            ..
+        } => (media_type.clone(), *size_bytes),
+        _ => {
+            return Err(operator_error(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "INVALID_ARGUMENT",
+                "Only managed text/plain or text/markdown Artifacts up to 1 MiB can be edited",
+            ));
+        }
+    };
+    if size_bytes > MAX_USER_TEXT_BYTES as u64 {
+        return Err(operator_error(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "INVALID_ARGUMENT",
+            "Only managed text/plain or text/markdown Artifacts up to 1 MiB can be edited",
+        ));
+    }
+    let content_bytes = prepare_append_text_bytes(&media_type, &body.content)?;
     let revision_id = idempotent_id(
         "rrev",
         &state.principal_id,
@@ -370,8 +486,8 @@ async fn append_text_version(
         "workspace_id":workspace_id.clone(), "artifact_id":artifact_id.clone(),
         "expected_artifact_version":expected_artifact_version, "expected_content_version":expected_content_version,
         "expected_resource_version":expected_resource_version, "expected_parent_resource_revision_id":expected_parent.clone(),
-        "resource_revision_id":revision_id.clone(), "content_digest":sha256_digest(body.content.as_bytes()),
-        "content_media_type":"text/plain", "content_size_bytes":body.content.len(),
+        "resource_revision_id":revision_id.clone(), "content_digest":sha256_digest(&content_bytes),
+        "content_media_type":media_type.clone(), "content_size_bytes":content_bytes.len(),
         "input_refs":[], "provenance":provenance.clone(), "verification_refs":[], "created_by_attempt":null,
         "authored_by":authored_by.clone(),
     });
@@ -387,24 +503,6 @@ async fn append_text_version(
     {
         return Ok(append_response(replayed, StatusCode::OK));
     }
-    let heads = state
-        .store
-        .get_artifact_append_heads(&workspace_id, &artifact_id)
-        .map_err(artifact_error)?
-        .ok_or_else(|| artifact_error(StoreError::NotFound))?;
-    let current = state
-        .store
-        .get_artifact_version(&workspace_id, &artifact_id, heads.artifact.current_version)
-        .map_err(artifact_error)?
-        .ok_or_else(|| artifact_error(StoreError::NotFound))?;
-    if !matches!(current.content, ArtifactContentRecord::ManagedBlob { ref media_type, size_bytes, .. } if media_type == "text/plain" && size_bytes <= MAX_USER_TEXT_BYTES as u64)
-    {
-        return Err(operator_error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "INVALID_ARGUMENT",
-            "Only managed text/plain Artifacts up to 1 MiB can be edited",
-        ));
-    }
     // Storage staging rechecks owner/workspace/artifact eligibility. Exact head freshness
     // is deliberately checked by append inside its publication transaction, after replay
     // lookup, so an identical retry can return its original committed receipt.
@@ -414,7 +512,7 @@ async fn append_text_version(
             &state.principal_id,
             &workspace_id,
             &artifact_id,
-            body.content.as_bytes(),
+            &content_bytes,
         )
         .map_err(artifact_error)?;
     let now = operator_now().map_err(|_| {
@@ -443,7 +541,7 @@ async fn append_text_version(
         provider_revision: None,
         content_digest: Some(content.digest.clone()),
         size_bytes: Some(content.size_bytes),
-        media_type: Some("text/plain".to_owned()),
+        media_type: Some(media_type.clone()),
         observed_at: now.clone(),
         created_by: authored_by.clone(),
     };
@@ -474,7 +572,7 @@ async fn append_text_version(
         content: ArtifactContentRecord::ManagedBlob {
             storage_ref: content.clone(),
             content_digest: content.digest.clone(),
-            media_type: "text/plain".to_owned(),
+            media_type: media_type.clone(),
             size_bytes: content.size_bytes,
         },
         provenance: provenance.clone(),
@@ -798,4 +896,41 @@ async fn list_task_artifacts(
         ));
     }
     Ok(no_store(Json(items).into_response()))
+}
+
+#[cfg(test)]
+mod artifact_markdown_publish_tests {
+    use super::{editable_text_media_type, prepare_append_text_bytes};
+
+    #[test]
+    fn artifact_markdown_publish_prepare_canonicalizes_markdown_outside_sqlite() {
+        let bytes = prepare_append_text_bytes("text/markdown", "| a | b |\n| - | - |\n| 1 | 2 |\n")
+            .expect("markdown prepare");
+        let text = String::from_utf8(bytes).expect("utf8");
+        assert!(text.contains("| a | b |"));
+        // Comrak canonical form widens table rules; second prepare is byte-stable.
+        let again = prepare_append_text_bytes("text/markdown", &text).expect("second prepare");
+        assert_eq!(again, text.as_bytes());
+    }
+
+    #[test]
+    fn artifact_markdown_publish_keeps_plain_text_bytes_unchanged() {
+        let sample = "hello\tworld\n";
+        let bytes = prepare_append_text_bytes("text/plain", sample).expect("plain prepare");
+        assert_eq!(bytes, sample.as_bytes());
+    }
+
+    #[test]
+    fn artifact_markdown_publish_refuses_unsupported_media_types() {
+        assert!(!editable_text_media_type("application/pdf"));
+        assert!(prepare_append_text_bytes("application/pdf", "%PDF").is_err());
+        assert!(prepare_append_text_bytes("application/json", "{}").is_err());
+    }
+
+    #[test]
+    fn artifact_markdown_publish_refuses_invalid_markdown_utf8_via_adapter() {
+        // NUL is rejected by the Markdown adapter before any store write.
+        let err = prepare_append_text_bytes("text/markdown", "ok\0bad");
+        assert!(err.is_err());
+    }
 }

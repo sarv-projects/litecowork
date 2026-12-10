@@ -98,10 +98,11 @@ pub use skill::{
 
 mod artifact;
 pub use artifact::{
-    ArtifactAppendHeads, ArtifactContentRecord, ArtifactLibraryAction, ArtifactLibraryCommand,
-    ArtifactLibraryWriteStore, ArtifactReadStore, ArtifactRecord, ArtifactVersionAppendCommit,
-    ArtifactVersionRecord, ArtifactVersionWriteStore, CommittedArtifactLibraryCommand,
-    CommittedArtifactVersionAppend, DependencyInvalidationPageRequest, InvalidationRecord,
+    ArtifactAppendHeads, ArtifactContentRecord, ArtifactCreateStore, ArtifactLibraryAction,
+    ArtifactLibraryCommand, ArtifactLibraryWriteStore, ArtifactReadStore, ArtifactRecord,
+    ArtifactSource, ArtifactVersionAppendCommit, ArtifactVersionRecord, ArtifactVersionWriteStore,
+    CommittedArtifactCreate, CommittedArtifactLibraryCommand, CommittedArtifactVersionAppend,
+    ConversationOrigin, CreateArtifact, DependencyInvalidationPageRequest, InvalidationRecord,
 };
 mod dependency;
 pub use dependency::{
@@ -132,13 +133,14 @@ pub use effect_evidence::{
 mod capability_invocation;
 pub use capability_invocation::{
     AdmitCapabilityDispatchCommit, AdmitEffectFreeInvocationDispatchCommit,
+    CORE_FILE_REPLACE_ACTIVATION_MODE, CreateAttemptCapabilityInvocationCommit,
     CapabilityDispatchEvents, CapabilityDispatchStore,
     CapabilityInvocationEventContext, CapabilityInvocationPageRequest,
     CapabilityInvocationProviderObservation, CapabilityInvocationReconciliationCommit,
     CapabilityInvocationRecord, CapabilityInvocationStore, CapabilityInvocationTransitionCommit,
-    CommittedCapabilityDispatch, CommittedCapabilityInvocation,
-    CreateEffectFreeCapabilityInvocationCommit, InvocationProviderObservationSource,
-    InvocationStatus, TrustDispatchDecision,
+    CommittedCapabilityActivation, CommittedCapabilityDispatch, CommittedCapabilityInvocation,
+    CreateEffectFreeCapabilityInvocationCommit, EnsureCoreBuiltinAttemptActivationCommit,
+    InvocationProviderObservationSource, InvocationStatus, TrustDispatchDecision,
 };
 mod verification_run;
 pub use verification_run::{
@@ -1817,6 +1819,35 @@ pub struct CommittedPlanningActivation {
     pub task_status_event: Option<DomainEvent>,
 }
 
+/// Commits ATTEMPT_EXECUTION AgentSession STARTING→ACTIVE with Attempt PREPARING→RUNNING.
+/// No IsolationAttestation proof is required at this boundary (admit already gated isolation).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActivateAttemptExecutionSession {
+    pub workspace_id: String,
+    pub agent_session_id: String,
+    pub expected_session_version: u64,
+    pub expected_attempt_version: u64,
+    pub occurred_at: String,
+    pub host_instance_id: String,
+    /// Runtime-local native handle. Never serialized into an event or response.
+    pub native_session_ref: Option<String>,
+    pub session_event: EventDraft,
+    /// Required: Attempt PREPARING → RUNNING when the adapter confirms readiness.
+    pub attempt_status_event: EventDraft,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommittedAttemptExecutionActivation {
+    pub session: AgentSessionRecord,
+    pub session_event: DomainEvent,
+    pub attempt_id: String,
+    pub attempt_status: String,
+    pub attempt_version: u64,
+    pub attempt_status_event: DomainEvent,
+}
+
 /// Storage boundary for durable agent-session identity and lifecycle. Starting a
 /// Conversation session reserves its exact turn; starting a planning session claims the
 /// unique Task planner slot. Neither operation means the native harness is ready.
@@ -1880,6 +1911,14 @@ pub trait AgentSessionStore: Send + Sync {
         &self,
         activation: ActivateTaskPlanningSession,
     ) -> Result<CommittedPlanningActivation, StoreError>;
+
+    /// Commits ATTEMPT_EXECUTION adapter readiness, local host binding, and Attempt
+    /// PREPARING → RUNNING as one Immediate transaction. Rechecks live lease, Step,
+    /// Task plan-revision pin, and host readiness before mutation.
+    fn activate_attempt_execution_session(
+        &self,
+        activation: ActivateAttemptExecutionSession,
+    ) -> Result<CommittedAttemptExecutionActivation, StoreError>;
 
     /// Returns only durable STARTING planning sessions, used after daemon recovery to
     /// reconcile sessions whose native startup may have been interrupted.

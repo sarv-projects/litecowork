@@ -283,6 +283,7 @@ export function WorkbenchPanel({
   const [startError, setStartError] = useState<string | null>(null);
   const [fileFilter, setFileFilter] = useState("");
   const [copiedPreview, setCopiedPreview] = useState(false);
+  const copyPreviewTimerRef = useRef<number | null>(null);
   const viewChooserRef = useRef<HTMLDetailsElement>(null);
   const viewSearchRef = useRef<HTMLInputElement>(null);
 
@@ -485,11 +486,26 @@ export function WorkbenchPanel({
     });
   };
 
+  useEffect(() => {
+    return () => {
+      if (copyPreviewTimerRef.current !== null) {
+        window.clearTimeout(copyPreviewTimerRef.current);
+        copyPreviewTimerRef.current = null;
+      }
+    };
+  }, []);
+
   const handleCopyPreview = () => {
     if (preview) {
       navigator.clipboard.writeText(preview).then(() => {
         setCopiedPreview(true);
-        setTimeout(() => setCopiedPreview(false), 2000);
+        if (copyPreviewTimerRef.current !== null) {
+          window.clearTimeout(copyPreviewTimerRef.current);
+        }
+        copyPreviewTimerRef.current = window.setTimeout(() => {
+          copyPreviewTimerRef.current = null;
+          setCopiedPreview(false);
+        }, 2000);
       });
     }
   };

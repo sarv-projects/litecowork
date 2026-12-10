@@ -1,0 +1,52 @@
+# LiteCowork Master Upgrade Blueprint & Contract Amendments (2026-12-06)
+
+**Status:** `PROPOSED / TARGET AMENDMENT` — reconciled from the 2026-12-06 read-only live-tree audit of `LiteCowork`, the SupraOS 14-rival forensic teardown, the Unified Personal AI Operating Environment proposal, and the Complete Application UI Direction.
+**Authority rule:** This document does **not** silently override locked V1 domain contracts (`ARCHITECTURE.md`, `PRODUCT.md`, `specs/001`–`012`). Items marked *Contract Amendment Required* require explicit owner ratification before implementation.
+
+## 1. Canonical Terminology Preservation
+
+Do not introduce duplicate domain owners when absorbing external proposals:
+- **Mission** -> keep LiteCowork `Task` (`specs/005`, `specs/015`, `crates/domain-task`)
+- **Assistant** -> keep LiteCowork `Coworker` (`specs/009`, `crates/domain-responsibility`)
+- **Space** -> keep LiteCowork `Workspace` (`specs/003`, `crates/domain-workspace`)
+- **Deliverable** -> keep LiteCowork `Artifact` (`specs/007`)
+- **Decision Inbox** -> keep LiteCowork `Needs You` (`specs/011`, `NeedsYouWorkspace`)
+- **Transaction Ledger** -> extend LiteCowork `Effect` (`crates/domain-effects`)
+
+## 2. Live-Tree Baseline (2026-12-06)
+
+- **Wired & verified in code:** `SCHEMA_VERSION = 40` wired (`v37` connections/`auth_attempts`, `v38` Effect-free read dispatch, `v39` Feature `003` `retrieval_receipts` + `context_attachments`, `v40` Feature `007` `artifact_export_receipts` + `Artifact` source Conversation columns); `204` OpenAPI-served / `4` local / `43` target-only routes across `247` OpenAPI operations; `21` spec packages (`001`–`020` + `023`); Wave 0–5 fixes (`TokenUser` Windows credential binding, read-only `litecoworkd status`, atomic `claim_approved_golden_write`, `trust.rs::PolicyEngine::core_v1()` wired into `connection_operator.rs`, `workbench_providers.rs` git Workspace confinement, `mcp_bridge.rs` OS-authenticated Operator IPC, restart-durable `RuntimeLocalFileWriteHandoffPark`, W3C CSP in `storage-core/src/skill.rs`, `AcpSubprocessHost` + `ChannelLineReader`, `POST /v1/artifacts` Markdown, Windows handle-relative no-reparse root scan + B-35 user-mode primitives, `conversation-model-picker.ts` composer pills, pinnable `More` grid in `NavigationDirectory.tsx`, Tauri v2 System Tray, packaged Windows MSI/NSIS smoke, **805/805** `pnpm test`, **142/142** `check-rendered-ui.mjs`, **149/149** Tauri tests, **42/42** `windows-local-security` tests).
+- **Primary unwired / blocked seams (`0 / 16 QUALIFIED`):**
+  1. `apps/litecoworkd/src/agents/provider_conformance.rs` blocks `CLAUDE_ACP` and `CODEX_ACP` (`production_dispatchable: false`) even though `agents/supervisor.rs:3209-3460` implements full ACP turn execution.
+  2. `apps/litecoworkd/src/mcp_bridge.rs` still fails closed on mutating/unwired tools outside the 8 read-only IPC-wired tools.
+  3. Remaining compiled-but-dead modules (`#[allow(dead_code)]`): `browser_consent.rs`, `browser_control_service.rs`, `environment_computer_use.rs`, and `agents/codex_app_server.rs`.
+  4. Safe Task Path blockers: `submit_task_plan` returns `503`; Windows `prepare-isolation` returns `503` (`B-35` daemon wiring); Linux hardcodes `/usr/bin/true`; `Effect::Started` fails closed in `storage-sqlite`.
+  5. UI & Ambient gaps: `App.tsx` defaults to `Conversations`; `HomePage` is a `"Save Task"` form; `ConversationsPage.tsx` hardcodes `nativeTokens: []` and filters agents to `OPENCODE` only; `src-tauri/Cargo.toml` still lacks global-shortcut and clipboard plugins.
+
+## 3. Complete Application UI Direction Amendments (Wave 4 Target)
+
+1. **Three-pane layout:** Collapsible left sidebar (`220–260px` <-> `52px` rail); flexible centered conversation (`760–900px` content max); resizable right universal tabbed Workspace (`360–720px` default, auto-hidden when no artifact/tool is active, hosting `Report / Artifact`, `Sources`, `Browser`, `Code / Diffs`, `Terminal`, `Computer`, `Activity`).
+2. **Consumer-first Home screen:** Promote `Home` to top-level navigation (`"What shall we do today?"`, centered Auto-agent composer, 2x3 adaptive starter cards — Research, Create, Learn, Build, Get things done, Daily coworker — and unified mixed Recents).
+3. **Dynamic capability-driven BYOA composer:** Expand the wired `conversation-model-picker.ts` and live `AgentControlDescriptor` into a nested `"Choose intelligence"` Agent->Model popover (`Auto` + connected native harnesses), `Ask / Delegate` toggle, multi-action `+` menu, `@` mentions, and `/` commands. Align `docs/AGENT-FABRIC.md` if Gemini CLI is admitted to the roster.
+4. **Compact sidebar & 2x4 pinnable `More` grid:** Top-level `+ New chat`, `Search (Ctrl+K)` modal, `Home`, `Projects`, `Activity`, `Coworkers`, `Needs You` (with live open badge), `More` (2x4 pinnable grid: `Library`, `Automations`, `Discover`, `Connections`, `Dashboards`, `Devices`, `Usage`, `Developer Studio`), `PINNED`, `RECENTS`, and bottom Workspace/Settings footer.
+5. **Attribution, Agent Relay & Ambient Shell:** Show agent avatar + model/role on replies; add `"Continue with another agent"` relay UX; replace `CoworkerSettings` split-form with visual Coworker cards; add `tauri-plugin-global-shortcut` and explain-selection overlay in `src-tauri/` alongside the landed Tauri v2 System Tray.
+
+## 4. Candidate Next-Generation Subsystems (`021`–`027`, Post-V1 / Waves 6–7)
+
+| Candidate | Existing Crate / Spec Hook | Contract Amendment Required? | Reconciled Engineering Scope |
+|---|---|---|---|
+| **021 Hybrid Execution Continuity** | `BlobPurpose::Checkpoint`, `domain-environment`, `execution_leases` | Post-V1 (amends local-only V1 scope) | Portable `TaskCheckpoint` + `CheckpointStore` + exclusive `ExecutionLease` + explicit transfer policy (not arbitrary cross-OS live VM teleportation or LLM-only PII scrubbing). |
+| **022 Typed Reversibility & Undo** | `crates/domain-effects`, `local-environment-staging` | Additive to `005` / `domain-effects` | Add `ReversibilityClass::{ReadOnly, Atomic, Compensatable, Conditional, Irreversible, Unknown}`, `COMPENSATING`/`COMPENSATED` states, CoW pre-image snapshots, and Shadow Dry-Run previews. |
+| **024 Deterministic Workflow Compiler** | `demonstration_sessions`, `skill_proposals`, `domain-responsibility` | **Yes** — amends V1 "no in-Core workflow graph" exclusion | Add `crates/domain-workflow` typed DAG IR compiling approved demonstrations/Tasks into deterministic zero-LLM replay Routines with bounded LLM exception healing. |
+| **025 Living Artifacts & Publishing** | `domain-presentation`, `specs/007`, `INTERACTIVE-ARTIFACT-RUNTIME.md` | **Yes** — unfreezes `PREVIEW_ONLY` (`B-40`) | Isolate executable Living Artifacts in dedicated OS WebView; bind source lineage, refresh policies, atomic code+DB rollback, and "Fork & Run" share links. |
+| **026 Optional Direct-Model / Local SLM / Managed** | `agents/matchmaker.rs`, `rag_local_model_operator.rs` | **Yes** — extends strict BYOA-only V1 exclusion | Preserve BYOA as first-class while adding optional Direct Model (BYOK), Local SLM (triage/search), and Managed Intelligence engine classes behind `AgentAdapter`. |
+| **027 Selective Sync, CRDTs & Omnichannel** | `sqlite-v1.sql` `domain_events` & `replication_*` tables | Post-V1 | CRDTs strictly for collaborative documents/Workspaces; exclusive leases for Tasks; transactional ledgers for Effects/Approvals/Usage; WebSocket/AG-UI + WebRTC Voice-Compute Bridge for Mobile/Web/Slack/Teams/WhatsApp. |
+| **Hardened Zero-Trust Policy Plane** | `trust.rs`, `windows-local-security`, `linux-process-scope` | Aligns with `TRUST.md` / `B-35` | Wire `trust.rs` into all mutations; unify `CapabilityLease`; add deferred-DNS proxy + surrogate credential vault behind platform-specific OS backends (Win AppContainer+WFP, Linux bwrap+cgroup+seccomp, macOS `VZVirtualMachine`). |
+
+## 5. Master Execution Waves (Waves 3 -> 7)
+
+- **Wave 3 (Immediate V1 Qualification — remaining):** Flip `CLAUDE_ACP`/`CODEX_ACP` conformance after live capture; wire `submit_task_plan`, real Linux Bubblewrap workload (remove `/usr/bin/true`), `Effect::Started`, and Windows `B-35` daemon `prepare-isolation`; qualify `E2E-01`..`E2E-08`. (Completed 2026-12-06: `check-rendered-ui.mjs` 142/142, `sqlite-v39.sql` + `v40` wired, `mcp_bridge.rs` read-only IPC, `RuntimeLocalFileWriteHandoffPark` disk persistence, `trust.rs` wired into `connection_operator.rs`, `workbench_providers.rs` confinement, Windows handle-relative no-reparse scan, `storage-core/src/skill.rs` W3C CSP.)
+- **Wave 4 (Consumer-First UI & Ambient Shell — remaining):** Refactor `App.tsx`; complete §3 UI Direction (consumer Home promotion, nested BYOA composer popover, universal right Workspace, Agent Relay, `src-tauri` global hotkey and explain-selection overlay). (Completed 2026-12-06: collapsible rail, `conversation-model-picker.ts` pills, 2x3 starter cards, visual Coworker cards, pinnable `More` grid, Tauri v2 System Tray.)
+- **Wave 5 (2026 Competitive Parity & LiteSPM — remaining):** Un-defer Feature `013` LiteSPM MCP stdio bridge (reconcile `A-77`); add lazy Meta-Tool discovery (`023`); mount managed Chromium CDP + WebMCP + Computer Observation (`008` rev 1.1); wire `018` Usage/Cost meter + hard budget caps, `014` search/delete, `016` A2UI ingress (`A-85`), `017` UI Backup, and `020` Quiet Learning. (Completed 2026-12-06: client-side Migration Importer, Candidate `021` `TaskCheckpoint`, Candidate `022` `ReversibilityClass`.)
+- **Wave 6 (Strict-Superset Differentiation):** Ship Candidates `021`, `022`, `024`, `025`, `015` Task Control + Parallel Multi-Model Shootouts, and deferred-DNS + surrogate credential vault.
+- **Wave 7 (Platform Scale & Broad Market):** Ship Candidates `026`, `027`, and Signed Verified LiteSPM Skill Marketplace.

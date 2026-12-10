@@ -400,6 +400,10 @@ impl LocalBackupService {
         // before the destination is replaced.
         verify_restored_blobs(keys, staging, manifest)?;
 
+        let restored_at = time::OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_else(|_| manifest.verified_at.clone());
+
         Ok(BackupRestoreOutcome {
             backup_id: manifest.backup_id.clone(),
             workspace_id: manifest.workspace_id.clone(),
@@ -407,7 +411,7 @@ impl LocalBackupService {
             restored_blob_count: manifest.blobs.len(),
             revoked_grant_count,
             dropped_lease_count,
-            restored_at: manifest.verified_at.clone(),
+            restored_at,
             new_runtime_identity_required: true,
         })
     }

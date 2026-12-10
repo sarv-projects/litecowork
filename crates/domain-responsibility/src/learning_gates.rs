@@ -890,7 +890,9 @@ pub fn evaluate_learning_candidate(
 pub fn redact_sensitive_content(body: &str) -> RedactionReport {
     let mut findings = Vec::new();
     let bytes = body.as_bytes();
-    let lower = body.to_lowercase();
+    // Use ASCII-only lowercasing so byte offsets in `lower` map 1:1 to UTF-8
+    // char boundaries in `body` even for case-expanding Unicode characters.
+    let lower = body.to_ascii_lowercase();
 
     // Private key blocks.
     let mut search_from = 0usize;
@@ -970,6 +972,7 @@ pub fn redact_sensitive_content(body: &str) -> RedactionReport {
             let start = from + found;
             let tail = &body[start + marker.len()..];
             if tail.len() >= 16
+                && tail.is_char_boundary(16)
                 && tail[..16]
                     .chars()
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
@@ -1085,7 +1088,7 @@ pub fn redact_sensitive_content(body: &str) -> RedactionReport {
     let mut index = 0usize;
     while index + 12 < digits.len() {
         let mut length = 12usize;
-        while index + length <= digits.len() {
+        while length <= 19 && index + length <= digits.len() {
             let separator_free: String = digits[index..index + length]
                 .iter()
                 .map(|(_, character)| *character)
@@ -1147,7 +1150,11 @@ fn apply_redactions(body: &str, findings: &[SensitiveFinding]) -> String {
     let mut output = String::with_capacity(body.len());
     let mut cursor = 0usize;
     for finding in findings {
-        if finding.start < cursor || finding.end > body.len() {
+        if finding.start < cursor
+            || finding.end > body.len()
+            || !body.is_char_boundary(finding.start)
+            || !body.is_char_boundary(finding.end)
+        {
             continue;
         }
         output.push_str(&body[cursor..finding.start]);
@@ -1788,5 +1795,14 @@ mod tests {
         assert!(LearningCandidateState::Superseded.is_terminal());
         assert!(!LearningCandidateState::NeedsReview.is_terminal());
         assert!(!LearningCandidateState::AutoCommitEligible.is_terminal());
+    }
+
+    #[test]
+    fn redaction_handles_case_expanding_unicode_and_multibyte_boundaries_without_panicking() {
+        let input = "İstanbul note: password = supersecretvalue and AKIAéééééééééééé";
+        let report = redact_sensitive_content(input);
+        assert!(report.has_forbidden_content());
+        assert!(report.redacted_text.contains("İstanbul note: [redacted]"));
+        assert!(!report.redacted_text.contains("supersecretvalue"));
     }
 }

@@ -438,6 +438,7 @@ pub(super) async fn subscribe_stream(
     };
     let first_catch_up = resume_cursor.is_some() || should_resync;
     let initial = initial.into_iter();
+    let next_poll_deadline = tokio::time::Instant::now() + STREAM_POLL_INTERVAL;
     let output = stream::unfold(
         (
             stream_permit,
@@ -451,6 +452,7 @@ pub(super) async fn subscribe_stream(
             first_message_cursor,
             first_catch_up,
             initial,
+            next_poll_deadline,
         ),
         move |(
             mut permit,
@@ -464,6 +466,7 @@ pub(super) async fn subscribe_stream(
             mut message_cursor,
             mut catch_up,
             mut initial,
+            mut next_poll_deadline,
         )| async move {
             if let Some(frame) = initial.next() {
                 return Some((
@@ -480,6 +483,7 @@ pub(super) async fn subscribe_stream(
                         message_cursor,
                         catch_up,
                         initial,
+                        next_poll_deadline,
                     ),
                 ));
             }
@@ -573,6 +577,7 @@ pub(super) async fn subscribe_stream(
                             message_cursor,
                             catch_up,
                             initial,
+                            next_poll_deadline,
                         ),
                     ));
                 }
@@ -627,15 +632,16 @@ pub(super) async fn subscribe_stream(
                         message_cursor,
                         catch_up,
                         initial,
+                        next_poll_deadline,
                     ),
                 ));
             }
             loop {
-                // Wait for the next poll tick, forwarding matching transient frames
-                // (`turn.delta`, `turn.settled`) as they arrive. The ring is bounded,
-                // so a slow reader loses old frames and sees a sequence gap instead
-                // of blocking the producer.
-                let tick = tokio::time::sleep(STREAM_POLL_INTERVAL);
+                // Wait until the persistent poll deadline, forwarding matching transient
+                // frames (`turn.delta`, `turn.activity`, `turn.settled`) without resetting
+                // the deadline so continuous transient traffic cannot starve durable SQLite
+                // polling. On broadcast lag, force immediate SQLite reconciliation.
+                let tick = tokio::time::sleep_until(next_poll_deadline);
                 tokio::pin!(tick);
                 loop {
                     tokio::select! {
@@ -659,8 +665,13 @@ pub(super) async fn subscribe_stream(
                                         message_cursor,
                                         catch_up,
                                         initial,
+                                        next_poll_deadline,
                                     ),
                                 ));
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                next_poll_deadline = tokio::time::Instant::now();
+                                break;
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => {
                                 (&mut tick).await;
@@ -669,6 +680,9 @@ pub(super) async fn subscribe_stream(
                             _ => {}
                         },
                     }
+                }
+                if tokio::time::Instant::now() >= next_poll_deadline {
+                    next_poll_deadline = tokio::time::Instant::now() + STREAM_POLL_INTERVAL;
                 }
                 let store_for_page = store.clone();
                 let workspace_for_page = workspace_id.clone();
@@ -758,6 +772,7 @@ pub(super) async fn subscribe_stream(
                                 message_cursor,
                                 catch_up,
                                 initial,
+                                next_poll_deadline,
                             ),
                         ));
                     }
@@ -815,6 +830,7 @@ pub(super) async fn subscribe_stream(
                             message_cursor,
                             catch_up,
                             initial,
+                            next_poll_deadline,
                         ),
                     ));
                 }

@@ -372,7 +372,7 @@ fn publish_fixture(
     version: u64,
     text: &[u8],
 ) -> BlobRef {
-    publish_fixture_with_inputs(store, directory, version, text, &[])
+    publish_fixture_with_media(store, directory, version, text, "text/plain", &[])
 }
 
 fn publish_fixture_with_inputs(
@@ -382,6 +382,17 @@ fn publish_fixture_with_inputs(
     text: &[u8],
     input_refs: &[serde_json::Value],
 ) -> BlobRef {
+    publish_fixture_with_media(store, directory, version, text, "text/plain", input_refs)
+}
+
+fn publish_fixture_with_media(
+    store: &SqliteWorkspaceStore,
+    directory: &tempfile::TempDir,
+    version: u64,
+    text: &[u8],
+    media_type: &str,
+    input_refs: &[serde_json::Value],
+) -> BlobRef {
     let blob = store
         .inner
         .blobs
@@ -389,7 +400,7 @@ fn publish_fixture_with_inputs(
             "workspace-artifact",
             BlobPurpose::Artifact,
             text,
-            "text/plain",
+            media_type,
         )
         .expect("commit fixture blob");
     let mut connection = Connection::open(state_database(directory)).expect("fixture connection");
@@ -403,11 +414,11 @@ fn publish_fixture_with_inputs(
         transaction.execute("INSERT INTO resources(resource_id, workspace_id, kind, provider_identity_json, display_name, current_revision_id, sensitivity, provenance_json, created_at, updated_at, version) VALUES ('artifact-resource', 'workspace-artifact', 'ARTIFACT', '{}', 'Report', ?1, 'PERSONAL', ?2, '2026-10-08T00:00:00Z', '2026-10-08T00:00:00Z', 1)", params![revision, provenance]).expect("fixture Resource");
         transaction.execute("INSERT INTO artifacts(artifact_id, workspace_id, resource_id, kind, display_name, current_version, library_status, created_at, version) VALUES ('artifact-report', 'workspace-artifact', 'artifact-resource', 'document', 'Report', 1, 'TRANSIENT', '2026-10-08T00:00:00Z', 1)", []).expect("fixture Artifact");
     }
-    transaction.execute("INSERT INTO resource_revisions(resource_revision_id, resource_id, content_digest, size_bytes, media_type, observed_at, created_by_json) VALUES (?1, 'artifact-resource', ?2, ?3, 'text/plain', '2026-10-08T00:00:00Z', '{}')", params![revision, blob.digest, text.len() as i64]).expect("fixture revision");
+    transaction.execute("INSERT INTO resource_revisions(resource_revision_id, resource_id, content_digest, size_bytes, media_type, observed_at, created_by_json) VALUES (?1, 'artifact-resource', ?2, ?3, ?4, '2026-10-08T00:00:00Z', '{}')", params![revision, blob.digest, text.len() as i64, media_type]).expect("fixture revision");
     if version > 1 {
         transaction.execute("UPDATE resources SET current_revision_id = ?1, version = version + 1 WHERE resource_id = 'artifact-resource'", [&revision]).expect("advance Resource head first");
     }
-    transaction.execute("INSERT INTO artifact_versions(artifact_id, resource_id, version, resource_revision_id, content_kind, content_digest, storage_ref_json, content_media_type, content_size_bytes, provenance_json, created_at, input_refs_json) VALUES ('artifact-report', 'artifact-resource', ?1, ?2, 'MANAGED_BLOB', ?3, ?4, 'text/plain', ?5, ?6, '2026-10-08T00:00:00Z', ?7)", params![version as i64, revision, blob.digest, serde_json::to_string(&blob).expect("blob JSON"), text.len() as i64, provenance, serde_json::to_string(input_refs).expect("fixture input refs")]).expect("fixture immutable version");
+    transaction.execute("INSERT INTO artifact_versions(artifact_id, resource_id, version, resource_revision_id, content_kind, content_digest, storage_ref_json, content_media_type, content_size_bytes, provenance_json, created_at, input_refs_json) VALUES ('artifact-report', 'artifact-resource', ?1, ?2, 'MANAGED_BLOB', ?3, ?4, ?5, ?6, ?7, '2026-10-08T00:00:00Z', ?8)", params![version as i64, revision, blob.digest, serde_json::to_string(&blob).expect("blob JSON"), media_type, text.len() as i64, provenance, serde_json::to_string(input_refs).expect("fixture input refs")]).expect("fixture immutable version");
     if version > 1 {
         transaction.execute("UPDATE artifacts SET current_version = ?1, version = version + 1 WHERE artifact_id = 'artifact-report'", [version as i64]).expect("advance Artifact pointer last");
     }
@@ -422,7 +433,7 @@ fn user_text_append_commit(
     content: &[u8],
     request_id: &str,
 ) -> ArtifactVersionAppendCommit {
-    use storage_core::{ArtifactContentRecord, ArtifactVersionWriteStore};
+    use storage_core::{ArtifactContentRecord, ArtifactReadStore, ArtifactVersionWriteStore};
 
     let heads = store
         .get_artifact_append_heads("workspace-artifact", "artifact-report")
@@ -433,6 +444,18 @@ fn user_text_append_commit(
         .current_revision_id
         .clone()
         .expect("current Resource head");
+    let current = store
+        .get_artifact_version(
+            "workspace-artifact",
+            "artifact-report",
+            heads.artifact.current_version,
+        )
+        .expect("read current version")
+        .expect("current version exists");
+    let media_type = match &current.content {
+        ArtifactContentRecord::ManagedBlob { media_type, .. } => media_type.clone(),
+        _ => panic!("fixture Artifact must be managed text"),
+    };
     let blob = store
         .stage_text_content(
             "owner-local",
@@ -470,7 +493,7 @@ fn user_text_append_commit(
         provider_revision: None,
         content_digest: Some(blob.digest.clone()),
         size_bytes: Some(blob.size_bytes),
-        media_type: Some("text/plain".to_owned()),
+        media_type: Some(media_type.clone()),
         observed_at: now.clone(),
         created_by: authored_by.clone(),
     };
@@ -482,7 +505,7 @@ fn user_text_append_commit(
         content: ArtifactContentRecord::ManagedBlob {
             storage_ref: blob.clone(),
             content_digest: blob.digest.clone(),
-            media_type: "text/plain".to_owned(),
+            media_type: media_type.clone(),
             size_bytes: blob.size_bytes,
         },
         provenance: provenance.clone(),
@@ -499,7 +522,7 @@ fn user_text_append_commit(
         "expected_parent_resource_revision_id":parent_revision_id,
         "resource_revision_id":revision_id,
         "content_digest":blob.digest,
-        "content_media_type":"text/plain",
+        "content_media_type":media_type,
         "content_size_bytes":blob.size_bytes,
         "input_refs":[],
         "provenance":provenance,
@@ -628,6 +651,116 @@ fn artifact_append_commits_resource_then_artifact_and_replays_exact_receipt() {
         )
         .expect("count durable append side effects");
     assert_eq!(counts, (1, 1, 2, 1));
+}
+
+#[test]
+fn artifact_versions_markdown_archive_blocks_staging() {
+    use storage_core::ArtifactVersionWriteStore;
+
+    let directory = tempfile::tempdir().expect("temporary store directory");
+    let store = test_store(&directory, Duration::from_secs(1));
+    create_workspace(&store, "workspace-artifact");
+    publish_fixture_with_media(
+        &store,
+        &directory,
+        1,
+        b"# Archived\n",
+        "text/markdown",
+        &[],
+    );
+    store
+        .change_artifact_library(library_request(ArtifactLibraryAction::Promote, 1, "md-save"))
+        .expect("promote");
+    store
+        .change_artifact_library(library_request(
+            ArtifactLibraryAction::Archive,
+            2,
+            "md-archive",
+        ))
+        .expect("archive");
+    assert!(
+        matches!(
+            store.stage_text_content(
+                "owner-local",
+                "workspace-artifact",
+                "artifact-report",
+                b"# nope\n"
+            ),
+            Err(StoreError::Invalid(ref code)) if code == "ARTIFACT_ARCHIVED"
+        ),
+        "archived Markdown Artifact must refuse staging"
+    );
+}
+
+#[test]
+fn artifact_versions_markdown_append_commits_immutable_head_and_refuses_stale() {
+    use storage_core::{ArtifactContentRecord, ArtifactReadStore, ArtifactVersionWriteStore};
+
+    let directory = tempfile::tempdir().expect("temporary store directory");
+    let store = test_store(&directory, Duration::from_secs(1));
+    create_workspace(&store, "workspace-artifact");
+    publish_fixture_with_media(
+        &store,
+        &directory,
+        1,
+        b"# First\n",
+        "text/markdown",
+        &[],
+    );
+    let commit = user_text_append_commit(&store, b"# Second\n\nbody\n", "md-append-v2");
+    match &commit.version.content {
+        ArtifactContentRecord::ManagedBlob { media_type, .. } => {
+            assert_eq!(media_type, "text/markdown");
+        }
+        other => panic!("expected managed markdown blob, got {other:?}"),
+    }
+    let appended = store
+        .append_artifact_version(commit.clone())
+        .expect("markdown append");
+    assert!(!appended.replayed);
+    assert_eq!(appended.artifact.current_version, 2);
+    assert_eq!(
+        store
+            .read_artifact_content_bounded("workspace-artifact", "artifact-report", 2, 100)
+            .expect("read")
+            .expect("v2"),
+        b"# Second\n\nbody\n"
+    );
+
+    // Two publishers against the same pinned heads: exactly one wins (AC-013).
+    let first = user_text_append_commit(&store, b"# Race A\n", "md-race-a");
+    let second = user_text_append_commit(&store, b"# Race B\n", "md-race-b");
+    // Force both commits to target the same expected heads (version 2).
+    let expected_artifact = first.expected_artifact_version;
+    let expected_content = first.expected_content_version;
+    let expected_resource = first.expected_resource_version;
+    let expected_parent = first.expected_parent_resource_revision_id.clone();
+    assert_eq!(second.expected_artifact_version, expected_artifact);
+    assert_eq!(second.expected_content_version, expected_content);
+    assert_eq!(second.expected_resource_version, expected_resource);
+    assert_eq!(second.expected_parent_resource_revision_id, expected_parent);
+
+    let result_a = store.append_artifact_version(first);
+    let result_b = store.append_artifact_version(second);
+    let wins = [result_a.is_ok(), result_b.is_ok()]
+        .into_iter()
+        .filter(|ok| *ok)
+        .count();
+    let conflicts = [
+        matches!(result_a, Err(StoreError::Conflict { .. })),
+        matches!(result_b, Err(StoreError::Conflict { .. })),
+    ]
+    .into_iter()
+    .filter(|ok| *ok)
+    .count();
+    assert_eq!(wins, 1, "exactly one markdown publisher must win");
+    assert_eq!(conflicts, 1, "loser must see Conflict/STALE_VERSION");
+    let heads = store
+        .get_artifact_append_heads("workspace-artifact", "artifact-report")
+        .expect("heads")
+        .expect("exists");
+    assert_eq!(heads.artifact.current_version, 3);
+    assert_eq!(heads.artifact.version, 3);
 }
 
 #[test]

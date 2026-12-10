@@ -691,7 +691,7 @@ mod tests {
                         authored_by_json, created_at, delegation_policy_snapshot_json)
                      VALUES ('task-ask', 'workspace-ask', 1, 'Ask objective', '{}', '\"AUTO\"', 'binding-lead',
                         '{{\"kind\":\"USER\",\"principal_id\":\"owner-ask\"}}', '2026-10-20T09:00:00Z',
-                        '{{\"source\":\"WORKSPACE_DEFAULT\",\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"workspace_settings_revision\":1}}');
+                        '{{\"source\":\"WORKSPACE_DEFAULT\",\"workspace_settings_revision\":1,\"coworker_id\":null,\"coworker_revision\":null,\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"resolved_at\":\"2026-10-20T09:00:00Z\"}}');
                      COMMIT;",
                     policy
                 ))
@@ -736,7 +736,7 @@ mod tests {
                      VALUES ('task-ask-2', 'workspace-ask', 1, 'Second Ask objective', '{}', '\"AUTO\"',
                         'binding-lead', '{{\"kind\":\"USER\",\"principal_id\":\"owner-ask\"}}',
                         '2026-10-20T09:00:00Z',
-                        '{{\"source\":\"WORKSPACE_DEFAULT\",\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"workspace_settings_revision\":1}}');
+                        '{{\"source\":\"WORKSPACE_DEFAULT\",\"workspace_settings_revision\":1,\"coworker_id\":null,\"coworker_revision\":null,\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"resolved_at\":\"2026-10-20T09:00:00Z\"}}');
                      COMMIT;",
                     policy
                 ))

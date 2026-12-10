@@ -431,6 +431,25 @@ pub trait StepAttemptStore: Send + Sync {
     ) -> Result<Vec<AttemptRecord>, StoreError> {
         Err(unsupported())
     }
+    /// Exact Attempt by Task id under a Workspace. Missing → Ok(None); never invents.
+    fn get_step_attempt(
+        &self,
+        _workspace_id: &str,
+        _task_id: &str,
+        _attempt_id: &str,
+    ) -> Result<Option<AttemptRecord>, StoreError> {
+        Err(unsupported())
+    }
+    /// Exact ExecutionLease by id, scoped through its Attempt's Workspace/Task.
+    /// Missing → Ok(None); never invents.
+    fn get_execution_lease(
+        &self,
+        _workspace_id: &str,
+        _task_id: &str,
+        _lease_id: &str,
+    ) -> Result<Option<ExecutionLeaseRecord>, StoreError> {
+        Err(unsupported())
+    }
     fn execution_lease_mutation_snapshot(
         &self,
         _command: &ExecutionLeaseCommand,

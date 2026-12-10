@@ -67,7 +67,7 @@
 .automation-empty p { max-width: 510px; margin: 0; color: var(--ink-muted, #73808d); font-size: 13px; line-height: 1.55; }
 .automation-empty-icon { display: grid; width: 44px; height: 44px; place-items: center; border-radius: 13px; color: #536a7a; background: #edf2f5; font-size: 23px; }
 .automation-error { border-color: #e8c9c5; }
-.automation-spinner { width: 20px; height: 20px; border: 2px solid #d9e0e5; border-top-color: #536a7a; border-radius: 50%; animation: automation-spin 900ms linear infinite; }
+.automation-spinner { width: 20px; height: 20px; border: 2px solid #536a7a; border-radius: 50%; opacity: 0.7; }
 .automation-editor { margin: 0 0 20px; padding: 21px; border: 1px solid var(--line, #e4e8ec); border-radius: 14px; background: var(--surface, #fff); }
 .automation-editor-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 17px; border-bottom: 1px solid var(--line, #e4e8ec); }
 .automation-editor-header h2 { margin: 6px 0; color: var(--ink-strong, #202a35); font-size: 21px; }
@@ -95,7 +95,6 @@
 .automation-editor-footer { display: flex; justify-content: flex-end; gap: 9px; padding-top: 16px; border-top: 1px solid var(--line, #e4e8ec); }
 .automation-editor-footer .primary-button { min-height: 38px; padding: 8px 13px; border: 1px solid #385b72; border-radius: 8px; background: #385b72; color: #fff; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
 .automation-editor-footer .primary-button:disabled { opacity: .55; cursor: not-allowed; }
-@keyframes automation-spin { to { transform: rotate(360deg); } }
 @media (max-width: 760px) {
   .automations-heading { align-items: stretch; flex-direction: column; }
   .automations-heading .quiet-button { align-self: flex-start; }

@@ -15,6 +15,7 @@ import {
   WORKBENCH_WIDTH_STORAGE_KEY,
 } from "./workbench/workbench-layout.ts";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import type { components } from "./api/operator-api";
 import { TaskArtifactOutputs } from "./artifacts/TaskArtifactOutputs";
 import { desktopArtifactApi } from "./artifacts/desktop-artifact-api";
@@ -138,6 +139,7 @@ import {
 } from "./settings/local-preferences.ts";
 import { matchShortcut, shortcutKeys, type ShortcutId } from "./shell/shortcut-registry.ts";
 import { MoreNavigation, NewActionMenu } from "./shell/NavigationDirectory";
+import { loadPinnedNavItems, savePinnedNavItems, togglePinnedNavItem } from "./shell/NavigationDirectory";
 import { isMorePage, togglePinnedHub, type NavigationHubId, type Page } from "./shell/navigation-registry";
 import {
   classifyRenameFailure,
@@ -565,7 +567,11 @@ function App() {
     draftCommitted: onLibraryDraftCommitted,
   } = libraryNavigation;
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [sidebarMoreOpen, setSidebarMoreOpen] = useState(false);
+  const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
+  const searchPaletteTriggerRef = useRef<HTMLButtonElement>(null);
+  const searchPaletteReturnFocusRef = useRef<HTMLElement | null>(null);
   const navigationTriggerRef = useRef<HTMLButtonElement>(null);
   const navigationDrawerRef = useRef<HTMLElement>(null);
   const workbenchTriggerRef = useRef<HTMLButtonElement>(null);
@@ -627,6 +633,17 @@ function App() {
     const persisted = changeLocalPreferences({ ...localPreferences, pinnedMoreGroups: result.pinned });
     setNavigationNotice(persisted ? null : "This group is pinned for this session only because local preferences could not be saved.");
   }, [changeLocalPreferences, localPreferences]);
+  const [pinnedNavItems, setPinnedNavItems] = useState<Page[]>(() => loadPinnedNavItems(browserPreferenceStorage()));
+  const togglePinnedNavDestination = useCallback((destination: Page) => {
+    setPinnedNavItems(current => {
+      const next = togglePinnedNavItem(current, destination);
+      const persisted = savePinnedNavItems(next, browserPreferenceStorage());
+      if (!persisted) {
+        setNavigationNotice("Pinned shortcut is active for this session only because local storage could not be saved.");
+      }
+      return next;
+    });
+  }, []);
   const consumeSettingsCategoryRequest = useCallback((nonce: number) => {
     setSettingsCategoryRequest(current => current?.nonce === nonce ? null : current);
   }, []);
@@ -905,6 +922,35 @@ function App() {
   });
   const [needsYouTab, setNeedsYouTab] = useState<NeedsYouWorkspaceTab>("DECISIONS");
   const [needsYouTaskFilter, setNeedsYouTaskFilter] = useState<string | null>(null);
+  const [needsYouOpenCount, setNeedsYouOpenCount] = useState(0);
+  const [needsYouOpenHasMore, setNeedsYouOpenHasMore] = useState(false);
+  const onNeedsYouRoute = page === "Needs You" || page === "Notifications";
+  useEffect(() => {
+    if (!selectedWorkspaceId || runtime?.operatorReady !== true) {
+      setNeedsYouOpenCount(0);
+      setNeedsYouOpenHasMore(false);
+      return;
+    }
+    let active = true;
+    void invoke<{ items?: unknown[]; nextCursor?: string | null }>("list_needs_you", {
+      workspaceId: selectedWorkspaceId,
+      status: "OPEN",
+      cursor: null,
+      limit: 100,
+      kind: null,
+      taskId: null,
+    }).then((result) => {
+      if (!active) return;
+      const openItems = Array.isArray(result?.items) ? result.items : [];
+      setNeedsYouOpenCount(openItems.length);
+      setNeedsYouOpenHasMore(typeof result?.nextCursor === "string" && result.nextCursor.length > 0);
+    }).catch(() => {
+      if (!active) return;
+      setNeedsYouOpenCount(0);
+      setNeedsYouOpenHasMore(false);
+    });
+    return () => { active = false; };
+  }, [selectedWorkspaceId, runtime?.operatorReady, onNeedsYouRoute]);
   const [conversationDrafts, setConversationDrafts] = useState<Record<string, string>>({});
   const [pendingConversationNavigationIntent, setPendingConversationNavigationIntent] = useState<ConversationNavigationIntent | null>(null);
   const [automationTemplateFlow, setAutomationTemplateFlow] = useState<AutomationTemplateFlow | null>(null);
@@ -980,6 +1026,27 @@ function App() {
     else setPendingConversationNavigationIntent(intent);
     return navigated;
   }, [applyConversationNavigationIntent, requestPageNavigation]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void Promise.resolve()
+      .then(() => listen("litecowork://tray-new-chat", () => {
+        if (!disposed) requestConversationNavigation({ kind: "NEW_CHAT" });
+      }))
+      .then(stop => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch(() => {
+        // Ignore when running outside the Tauri event bridge (e.g. browser test harness).
+      });
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [requestConversationNavigation]);
   useEffect(() => {
     if (!pendingConversationNavigationIntent) return;
     if (page === "Conversations") {
@@ -1921,6 +1988,22 @@ function App() {
     }
   };
 
+  const openSearchPalette = useCallback(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      searchPaletteReturnFocusRef.current = document.activeElement;
+    }
+    setSearchPaletteOpen(true);
+  }, []);
+  const closeSearchPalette = useCallback((restoreFocus = true) => {
+    setSearchPaletteOpen(false);
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => {
+        const target = searchPaletteReturnFocusRef.current;
+        if (target && target.isConnected) target.focus();
+        else searchPaletteTriggerRef.current?.focus();
+      });
+    }
+  }, []);
   const shortcutHandlers: Record<ShortcutId, () => void> = {
     "new-chat": () => {
       if (taskSaving) return;
@@ -1929,13 +2012,20 @@ function App() {
     "open-library": () => {
       requestPageNavigation("Library");
     },
+    "quick-search": () => {
+      if (searchPaletteOpen) closeSearchPalette(true);
+      else openSearchPalette();
+    },
   };
   const shortcutHandlersRef = useRef(shortcutHandlers);
   shortcutHandlersRef.current = shortcutHandlers;
+  const searchPaletteOpenRef = useRef(searchPaletteOpen);
+  searchPaletteOpenRef.current = searchPaletteOpen;
   useEffect(() => {
     const onShortcut = (event: KeyboardEvent) => {
       const id = matchShortcut(event);
       if (!id) return;
+      if (searchPaletteOpenRef.current && id !== "quick-search") return;
       event.preventDefault();
       shortcutHandlersRef.current[id]();
     };
@@ -2563,7 +2653,7 @@ function App() {
     setTaskSaveError("Original retry cleared after your review. The next save uses the current Coworker and lead settings.");
   };
 
-  const mainAreaInert = libraryNavigationMainIsInert(navigationOpen, pendingLibraryNavigation !== null);
+  const mainAreaInert = libraryNavigationMainIsInert(navigationOpen, pendingLibraryNavigation !== null) || searchPaletteOpen;
   const routeContentInert = mainAreaInert || (workbenchNarrow && workbenchOpen);
   const workbenchLayoutKey = selectedWorkspaceId || "__no_workspace__";
   const hasCompanionContext = hasCompanionWorkbenchContext({
@@ -2597,7 +2687,7 @@ function App() {
   );
 
   return (
-    <div className={`app-shell ${navigationOpen ? "navigation-open" : ""}`}>
+    <div className={`app-shell ${navigationOpen ? "navigation-open" : ""} ${sidebarCollapsed && !navigationOpen ? "sidebar-collapsed" : ""}`}>
       <a
         className="skip-link"
         href="#main-content"
@@ -2610,11 +2700,11 @@ function App() {
       <aside
         id="main-navigation"
         ref={navigationDrawerRef}
-        className={`sidebar ${navigationOpen ? "is-open" : ""}`}
+        className={`sidebar ${navigationOpen ? "is-open" : ""} ${sidebarCollapsed && !navigationOpen ? "is-collapsed" : ""}`}
         aria-label="Main navigation"
         role={navigationOpen ? "dialog" : undefined}
         aria-modal={navigationOpen ? true : undefined}
-        inert={pendingLibraryNavigation !== null}
+        inert={pendingLibraryNavigation !== null || searchPaletteOpen}
       >
         <div className="sidebar-top-bar">
           <div className="sidebar-brand-wrap" title="LiteCowork Workspace">
@@ -2623,13 +2713,30 @@ function App() {
           </div>
           <div className="sidebar-top-nav-group">
             <button
-              className="sidebar-icon-btn sidebar-close"
+              ref={searchPaletteTriggerRef}
+              className="sidebar-icon-btn sidebar-search-trigger"
               type="button"
-              aria-label="Close navigation"
-              title="Collapse sidebar"
-              onClick={() => closeNavigation()}
+              aria-label="Quick search"
+              title="Quick search (Ctrl+Shift+K)"
+              onClick={openSearchPalette}
             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </button>
+            <button
+              className="sidebar-icon-btn sidebar-close sidebar-collapse-toggle"
+              type="button"
+              aria-label={navigationOpen ? "Close navigation" : sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-expanded={navigationOpen ? true : !sidebarCollapsed}
+              title={navigationOpen ? "Close navigation" : sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              onClick={() => {
+                if (navigationOpen) closeNavigation();
+                else setSidebarCollapsed(current => !current);
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                 <rect x="3" y="3" width="18" height="18" rx="2" />
                 <path d="M9 3v18" />
               </svg>
@@ -2700,6 +2807,7 @@ function App() {
           <button
             className={`sidebar-nav-btn ${page === "Projects" ? "selected" : ""}`}
             type="button"
+            title="Projects"
             aria-current={page === "Projects" ? "page" : undefined}
             onClick={() => {
               const navigated = requestPageNavigation("Projects", navigationGuardFocusTarget());
@@ -2710,24 +2818,34 @@ function App() {
             <span className="sidebar-nav-text">Projects</span>
           </button>
 
-          {/* Needs You: Decision inbox for pending user approvals, credential prompts, blockers */}
+          {/* Needs You: pending user approvals, credential prompts, and blockers */}
           <button
             className={`sidebar-nav-btn ${page === "Needs You" || page === "Notifications" ? "selected" : ""}`}
             type="button"
+            title="Needs You"
             aria-current={page === "Needs You" || page === "Notifications" ? "page" : undefined}
             onClick={() => {
               const navigated = requestPageNavigation("Needs You", navigationGuardFocusTarget());
               if (navigationOpen) closeNavigation(navigated);
             }}
           >
-            <span className="sidebar-nav-icon">◇</span>
+            <span className="sidebar-nav-icon" aria-hidden="true">◇</span>
             <span className="sidebar-nav-text">Needs You</span>
+            {needsYouOpenCount > 0 && (
+              <span
+                className="sidebar-needs-you-badge"
+                aria-label={`${needsYouOpenCount}${needsYouOpenHasMore ? " or more" : ""} open items`}
+              >
+                {needsYouOpenCount}{needsYouOpenHasMore ? "+" : ""}
+              </span>
+            )}
           </button>
 
           <MoreNavigation
             page={page}
             open={sidebarMoreOpen}
             pinned={localPreferences.pinnedMoreGroups}
+            pinnedItems={pinnedNavItems}
             onOpenChange={setSidebarMoreOpen}
             onNavigate={destination => {
               const navigated = requestPageNavigation(destination, navigationGuardFocusTarget());
@@ -2737,6 +2855,7 @@ function App() {
             }}
             onAgentSettings={openAgentSettings}
             onTogglePin={toggleNavigationHubPin}
+            onTogglePinItem={togglePinnedNavDestination}
           />
         </nav>
         {navigationNotice && <p className="sidebar-navigation-notice" role="status">{navigationNotice}</p>}
@@ -2746,12 +2865,13 @@ function App() {
           <button
             className={`sidebar-settings-btn ${page === "Settings" ? "selected" : ""}`}
             type="button"
+            title="Settings"
             onClick={() => {
               const navigated = requestPageNavigation("Settings", navigationGuardFocusTarget());
               if (navigationOpen) closeNavigation(navigated);
             }}
           >
-            <span className="sidebar-nav-icon">⚙</span>
+            <span className="sidebar-nav-icon" aria-hidden="true">⚙</span>
             <span className="sidebar-nav-text">Settings</span>
             <span
               className={`sidebar-runtime-indicator ${runtime?.state === "READY" ? "online" : runtime?.state === "DEGRADED" ? "warning" : ""}`}
@@ -3068,6 +3188,31 @@ function App() {
         onSave={saveLibraryDraftBeforeNavigation}
         onDiscard={discardLibraryDraftAndNavigate}
       />
+      {searchPaletteOpen && (
+        <SearchPalette
+          recentChats={recents.sources.chats.items}
+          workspaces={workspaces}
+          selectedWorkspaceId={selectedWorkspaceId}
+          needsYouOpenCount={needsYouOpenCount}
+          needsYouOpenHasMore={needsYouOpenHasMore}
+          onClose={closeSearchPalette}
+          onOpenRecentChat={item => {
+            closeSearchPalette(false);
+            if (navigationOpen) closeNavigation(false);
+            void openRecentItem(item);
+          }}
+          onSelectWorkspace={workspaceId => {
+            closeSearchPalette(false);
+            const navigated = requestConversationNavigation({ kind: "OPEN_WORKSPACE", workspaceId });
+            if (navigationOpen) closeNavigation(navigated);
+          }}
+          onNavigatePage={destination => {
+            closeSearchPalette(false);
+            const navigated = requestPageNavigation(destination);
+            if (navigationOpen) closeNavigation(navigated);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -3814,7 +3959,7 @@ function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, 
               taskSpecRevision={visibleTask.currentSpecRevision}
               currentPlanRevision={visibleTask.currentPlanRevision}
               plannedStepIds={visibleTask.plannedSteps.map(step => step.stepId)}
-              proposedPlanSteps={[]}
+              proposedPlanSteps={EMPTY_PROPOSED_PLAN_STEPS}
               windowsProviderUnavailable={windowsProviderUnavailable}
               onTaskMutated={() => void reloadTask()}
               onOpenNeedsYou={() => onOpenNeedsYou(taskId)}
@@ -3828,6 +3973,8 @@ function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, 
     </section>
   );
 }
+
+const EMPTY_PROPOSED_PLAN_STEPS: never[] = [];
 
 function profileHasFreshAdmissionOffer(profile: AgentProfileView): boolean {
   const latest = [...profile.observations].sort((left, right) => Date.parse(right.observedAt) - Date.parse(left.observedAt))[0];
@@ -3867,6 +4014,211 @@ function PlaceholderPage({ page, onSettings }: { page: Page; onSettings: () => v
         <h2>Nothing in {page.toLowerCase()} yet</h2>
         <p>{item.description}</p>
         <button className="text-button" type="button" onClick={onSettings}>View Runtime status <span aria-hidden="true">→</span></button>
+      </div>
+    </div>
+  );
+}
+
+type SearchPaletteEntry = {
+  id: string;
+  group: "Recent conversation" | "Workspace" | "Destination";
+  label: string;
+  subtitle?: string;
+  keywords: string;
+  onSelect: () => void;
+};
+
+function SearchPalette({
+  recentChats,
+  workspaces,
+  selectedWorkspaceId,
+  needsYouOpenCount,
+  needsYouOpenHasMore,
+  onClose,
+  onOpenRecentChat,
+  onSelectWorkspace,
+  onNavigatePage,
+}: {
+  recentChats: readonly RecentItem[];
+  workspaces: readonly WorkspaceView[];
+  selectedWorkspaceId: string;
+  needsYouOpenCount: number;
+  needsYouOpenHasMore: boolean;
+  onClose: (restoreFocus?: boolean) => void;
+  onOpenRecentChat: (item: RecentItem) => void;
+  onSelectWorkspace: (workspaceId: string) => void;
+  onNavigatePage: (destination: Page) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const entries = useMemo<SearchPaletteEntry[]>(() => {
+    const destinations: SearchPaletteEntry[] = [
+      { id: "dest:Projects", group: "Destination", label: "Projects", subtitle: "Browse Workspaces on this device", keywords: "projects workspaces", onSelect: () => onNavigatePage("Projects") },
+      {
+        id: "dest:Needs You",
+        group: "Destination",
+        label: "Needs You",
+        subtitle: needsYouOpenCount > 0 ? `${needsYouOpenCount}${needsYouOpenHasMore ? "+" : ""} open items` : "Approvals and decisions inbox",
+        keywords: "needs you approvals decisions inbox notifications",
+        onSelect: () => onNavigatePage("Needs You"),
+      },
+      { id: "dest:Coworkers", group: "Destination", label: "Coworkers", subtitle: "Workspace assistants and settings", keywords: "coworkers assistants agents", onSelect: () => onNavigatePage("Coworkers") },
+      { id: "dest:Library", group: "Destination", label: "Library", subtitle: "Saved files and committed Artifacts", keywords: "library files resources artifacts documents", onSelect: () => onNavigatePage("Library") },
+      { id: "dest:Automations", group: "Destination", label: "Automations", subtitle: "Saved trigger definitions", keywords: "automations triggers schedules workflows", onSelect: () => onNavigatePage("Automations") },
+      { id: "dest:Discover", group: "Destination", label: "Discover", subtitle: "Local skills and capability hosts", keywords: "discover skills capabilities connections", onSelect: () => onNavigatePage("Discover") },
+      { id: "dest:Settings", group: "Destination", label: "Settings", subtitle: "Local Runtime, agents, and preferences", keywords: "settings runtime agents preferences", onSelect: () => onNavigatePage("Settings") },
+    ];
+    const chatEntries: SearchPaletteEntry[] = recentChats.map(item => ({
+      id: `chat:${item.id}`,
+      group: "Recent conversation",
+      label: item.label,
+      subtitle: "Open conversation",
+      keywords: `recent conversation chat ${item.label}`,
+      onSelect: () => onOpenRecentChat(item),
+    }));
+    const workspaceEntries: SearchPaletteEntry[] = workspaces.map(ws => ({
+      id: `workspace:${ws.workspaceId}`,
+      group: "Workspace",
+      label: ws.name,
+      subtitle: ws.workspaceId === selectedWorkspaceId ? "Current Workspace" : "Switch Workspace",
+      keywords: `workspace project ${ws.name}`,
+      onSelect: () => onSelectWorkspace(ws.workspaceId),
+    }));
+    return [...chatEntries, ...workspaceEntries, ...destinations];
+  }, [needsYouOpenCount, needsYouOpenHasMore, onNavigatePage, onOpenRecentChat, onSelectWorkspace, recentChats, selectedWorkspaceId, workspaces]);
+
+  const filtered = useMemo(() => {
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) return entries;
+    const tokens = normalized.split(/\s+/).filter(Boolean);
+    return entries.filter(entry => {
+      const haystack = `${entry.label} ${entry.group} ${entry.subtitle ?? ""} ${entry.keywords}`.toLowerCase();
+      return tokens.every(token => haystack.includes(token));
+    });
+  }, [entries, query]);
+
+  const clampedIndex = filtered.length === 0 ? -1 : Math.min(activeIndex, filtered.length - 1);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  useEffect(() => {
+    if (clampedIndex >= 0) {
+      itemRefs.current[clampedIndex]?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [clampedIndex]);
+
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose(true);
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      inputRef.current?.focus();
+      return;
+    }
+    if (filtered.length === 0) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActiveIndex(current => (current + 1) % filtered.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActiveIndex(current => (current - 1 + filtered.length) % filtered.length);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      setActiveIndex(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      setActiveIndex(filtered.length - 1);
+    } else if (event.key === "Enter" && clampedIndex >= 0) {
+      event.preventDefault();
+      filtered[clampedIndex]?.onSelect();
+    }
+  };
+
+  return (
+    <div
+      className="search-palette-backdrop"
+      onMouseDown={event => {
+        if (event.target === event.currentTarget) onClose(true);
+      }}
+    >
+      <div
+        className="search-palette-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Quick search"
+        onKeyDown={handleKeyDown}
+      >
+        <div className="search-palette-header">
+          <span className="search-palette-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
+            </svg>
+          </span>
+          <input
+            ref={inputRef}
+            type="search"
+            className="search-palette-input"
+            role="combobox"
+            aria-label="Filter conversations, workspaces, and destinations"
+            aria-expanded={filtered.length > 0}
+            aria-controls={filtered.length > 0 ? "search-palette-list" : undefined}
+            aria-activedescendant={clampedIndex >= 0 ? `search-palette-option-${clampedIndex}` : undefined}
+            placeholder="Jump to a conversation, Workspace, or destination…"
+            value={query}
+            onChange={event => setQuery(event.target.value)}
+          />
+          <kbd className="search-palette-kbd">Esc</kbd>
+        </div>
+        {filtered.length === 0 ? (
+          <div className="search-palette-empty" role="status">
+            No matching conversations, Workspaces, or destinations.
+          </div>
+        ) : (
+          <ul id="search-palette-list" className="search-palette-list" role="listbox" aria-label="Quick search results">
+            {filtered.map((entry, index) => {
+              const active = index === clampedIndex;
+              return (
+                <li key={entry.id} role="presentation">
+                  <button
+                    ref={element => { itemRefs.current[index] = element; }}
+                    id={`search-palette-option-${index}`}
+                    type="button"
+                    role="option"
+                    tabIndex={-1}
+                    aria-selected={active}
+                    className={`search-palette-item${active ? " is-active" : ""}`}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => entry.onSelect()}
+                  >
+                    <span className="search-palette-item-main">
+                      <span className="search-palette-item-label">{entry.label}</span>
+                      {entry.subtitle && <span className="search-palette-item-subtitle">{entry.subtitle}</span>}
+                    </span>
+                    <span className="search-palette-item-group">{entry.group}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="search-palette-footer">
+          <span>↑↓ Navigate · Enter Open · Esc Close</span>
+          <span>Ctrl+Shift+K</span>
+        </div>
       </div>
     </div>
   );

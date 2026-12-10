@@ -23,7 +23,37 @@ export function desktopArtifactApi(workspaceId: string): ArtifactApi {
     const task = /^\/v1\/tasks\/([^/]+)\/artifacts$/.exec(url.pathname);
     const method = (init.method ?? "GET").toUpperCase();
     let response: { status: number; contentType: string; bodyBase64: string };
-    if (libraryCommand && method === "POST") {
+    if (url.pathname === "/v1/artifact-format-capabilities" && method === "GET") {
+      response = await invoke<typeof response>("artifact_capabilities", { workspaceId });
+    } else if (url.pathname === "/v1/artifacts" && method === "POST") {
+      let input: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error();
+        input = parsed as Record<string, unknown>;
+      } catch {
+        throw new Error("Artifact create request is invalid.");
+      }
+      const headers = new Headers(init.headers);
+      const requestId = headers.get("Idempotency-Key");
+      if (
+        !requestId
+        || typeof input.kind !== "string"
+        || typeof input.display_name !== "string"
+        || typeof input.media_type !== "string"
+        || typeof input.content !== "string"
+      ) {
+        throw new Error("Artifact create request is invalid.");
+      }
+      response = await invoke<typeof response>("artifact_create", {
+        workspaceId,
+        kind: input.kind,
+        displayName: input.display_name,
+        mediaType: input.media_type,
+        content: input.content,
+        idempotencyKey: requestId,
+      });
+    } else if (libraryCommand && method === "POST") {
       const headers = new Headers(init.headers);
       const matchVersion = /^"([1-9][0-9]*)"$/.exec(headers.get("If-Match") ?? "");
       const requestId = headers.get("Idempotency-Key");
@@ -68,9 +98,12 @@ export function desktopArtifactApi(workspaceId: string): ArtifactApi {
         content: input.content,
       });
     } else {
-      if (method !== "GET") throw new Error("Artifact Library mutations are not available on this Runtime.");
+      if (method !== "GET") throw new Error("Artifact mutations are not available on this Runtime.");
       const operation = match ? match[2] ? match[3] ? "content" : "version" : "get"
-        : task ? "task" : url.pathname === "/v1/artifacts" ? "list" : url.pathname === "/v1/library" ? "library" : null;
+        : task ? "task"
+        : url.pathname === "/v1/artifacts" ? "list"
+        : url.pathname === "/v1/library" ? "library"
+        : null;
       if (!operation) throw new Error("Unsupported Artifact read path.");
       response = await invoke<typeof response>("artifact_read", {
         workspaceId, operation, artifactId: match ? decodeURIComponent(match[1]) : null,

@@ -186,18 +186,60 @@ pub(crate) fn provider_scope_id_from_launch(plan: &CandidateLaunchPlan) -> Strin
     hex::encode(plan.launch.process.attempt_id)
 }
 
-/// Compare Runtime and held-leader network namespace inodes.
+/// Compare Runtime and held-worker network namespace inodes.
 ///
-/// Distinct `/proc/.../ns/net` targets are positive evidence the held leader is not
-/// sharing the Runtime network namespace. Missing or unreadable links stay denied=false.
+/// Bubblewrap keeps its outer supervisor PID in the host netns after `--unshare-net`;
+/// the distinct guest netns appears on a descendant (the `--as-pid-1` held runner).
+/// Observing only `leader_pid` therefore falsely reports UNKNOWN on correct launches.
+/// Missing or unreadable `/proc` links stay denied=false (fail closed / no invention).
 #[cfg(target_os = "linux")]
 pub(crate) fn observe_network_namespace_denied(leader_pid: u32) -> bool {
-    let host = std::fs::read_link("/proc/self/ns/net").ok();
-    let guest = std::fs::read_link(format!("/proc/{leader_pid}/ns/net")).ok();
-    match (host, guest) {
-        (Some(host), Some(guest)) => host != guest,
-        _ => false,
+    let Ok(host) = std::fs::read_link("/proc/self/ns/net") else {
+        return false;
+    };
+    if network_ns_differs_from_host(leader_pid, &host) {
+        return true;
     }
+    // Bounded BFS under the launcher: outer bwrap → guest PID 1 is typically depth 1.
+    let mut frontier = vec![leader_pid];
+    let mut visited = std::collections::BTreeSet::from([leader_pid]);
+    for _depth in 0..3 {
+        let mut next = Vec::new();
+        for pid in frontier {
+            for child in read_proc_children(pid) {
+                if !visited.insert(child) {
+                    continue;
+                }
+                if network_ns_differs_from_host(child, &host) {
+                    return true;
+                }
+                next.push(child);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn network_ns_differs_from_host(pid: u32, host: &std::path::Path) -> bool {
+    match std::fs::read_link(format!("/proc/{pid}/ns/net")) {
+        Ok(guest) => guest != host,
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_proc_children(pid: u32) -> Vec<u32> {
+    let Ok(raw) = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) else {
+        return Vec::new();
+    };
+    raw.split_whitespace()
+        .filter_map(|token| token.parse::<u32>().ok())
+        .collect()
 }
 
 /// Observe held-scope dimensions that the Runtime can assert after held readiness.
@@ -2190,5 +2232,86 @@ mod tests {
             .expect("lookup")
             .expect("attestation present");
         assert_eq!(found, attestation);
+    }
+
+    /// Bubblewrap's outer supervisor stays in the host netns; the guest child holds the
+    /// distinct ns. Observing only the launcher PID would false-negative as UNKNOWN.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn observe_network_namespace_denied_sees_bubblewrap_guest_descendant() {
+        use std::process::{Command, Stdio};
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        let uid = rustix::process::getuid().as_raw().to_string();
+        let gid = rustix::process::getgid().as_raw().to_string();
+        let mut child = Command::new("/usr/bin/bwrap")
+            .args([
+                "--unshare-user",
+                "--uid",
+                &uid,
+                "--gid",
+                &gid,
+                "--unshare-pid",
+                "--unshare-net",
+                "--as-pid-1",
+                "--die-with-parent",
+                "--proc",
+                "/proc",
+                "--dev",
+                "/dev",
+                "--tmpfs",
+                "/tmp",
+                "--ro-bind",
+                "/usr/bin",
+                "/usr/bin",
+                "--ro-bind",
+                "/usr/lib",
+                "/usr/lib",
+                "--ro-bind",
+                "/lib",
+                "/lib",
+                "--ro-bind",
+                "/lib64",
+                "/lib64",
+                "--symlink",
+                "/usr/bin",
+                "/bin",
+                "--",
+                "/usr/bin/sleep",
+                "20",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn bubblewrap");
+        let leader = child.id();
+        let host = std::fs::read_link("/proc/self/ns/net").expect("host netns");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut denied = false;
+        let mut leader_matched_host = false;
+        while Instant::now() < deadline {
+            if let Ok(leader_ns) = std::fs::read_link(format!("/proc/{leader}/ns/net")) {
+                if leader_ns == host {
+                    leader_matched_host = true;
+                }
+            }
+            if observe_network_namespace_denied(leader) {
+                denied = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            denied,
+            "guest netns under Bubblewrap leader {leader} must be observable as denied"
+        );
+        assert!(
+            leader_matched_host,
+            "regression guard: outer Bubblewrap leader {leader} stayed in host netns"
+        );
     }
 }

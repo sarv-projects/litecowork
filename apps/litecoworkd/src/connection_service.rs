@@ -218,6 +218,10 @@ pub(crate) fn parse_device_token_response(body: &[u8]) -> Result<DeviceTokenPoll
     })
 }
 
+fn lock_error(name: &'static str) -> ConnectError {
+    ConnectError::Storage(format!("{name} lock poisoned"))
+}
+
 fn allocate_opaque_secret_ref_id() -> Result<String, ConnectError> {
     let mut bytes = [0_u8; 32];
     getrandom::fill(&mut bytes).map_err(|_| ConnectError::Storage("entropy unavailable".to_owned()))?;
@@ -547,19 +551,21 @@ impl ConnectionService {
             .ok_or(ConnectError::MissingAppClientId)?
             .clone();
         let device_code = {
-            let codes = self.live_device_codes.lock().expect("device code map");
+            let codes = self
+                .live_device_codes
+                .lock()
+                .map_err(|_| lock_error("device code map"))?;
             codes
                 .get(auth_attempt_id)
                 .map(|live| live.device_code.clone())
                 .ok_or(ConnectError::AuthAttemptNotFound)?
         };
-        // Cancel/version fence before any provider call.
-        if let Some(store) = &self.connection_store {
-            // Re-read via a no-op cancel conflict check: wrong version → conflict.
-            // Load is implicit in stage/commit; here refuse missing live code after cancel.
-            let _ = (store, expected_version, workspace_id);
-        } else {
-            let attempts = self.attempts.lock().expect("auth attempt map");
+        // Cancel/version/workspace fence before any provider call.
+        {
+            let attempts = self
+                .attempts
+                .lock()
+                .map_err(|_| lock_error("auth attempt map"))?;
             let attempt = attempts
                 .get(auth_attempt_id)
                 .ok_or(ConnectError::AuthAttemptNotFound)?;
@@ -612,8 +618,36 @@ impl ConnectionService {
             DeviceTokenPollOutcome::AuthorizationPending | DeviceTokenPollOutcome::SlowDown => {
                 Ok(DeviceAuthorizationState::Pending)
             }
-            DeviceTokenPollOutcome::Denied => Err(ConnectError::Denied),
-            DeviceTokenPollOutcome::Expired => Err(ConnectError::Expired),
+            DeviceTokenPollOutcome::Denied => {
+                self.live_device_codes
+                    .lock()
+                    .map_err(|_| lock_error("device code map"))?
+                    .remove(auth_attempt_id);
+                if let Some(attempt) = self
+                    .attempts
+                    .lock()
+                    .map_err(|_| lock_error("auth attempt map"))?
+                    .get_mut(auth_attempt_id)
+                {
+                    attempt.state = DeviceAuthorizationState::Denied;
+                }
+                Err(ConnectError::Denied)
+            }
+            DeviceTokenPollOutcome::Expired => {
+                self.live_device_codes
+                    .lock()
+                    .map_err(|_| lock_error("device code map"))?
+                    .remove(auth_attempt_id);
+                if let Some(attempt) = self
+                    .attempts
+                    .lock()
+                    .map_err(|_| lock_error("auth attempt map"))?
+                    .get_mut(auth_attempt_id)
+                {
+                    attempt.state = DeviceAuthorizationState::Expired;
+                }
+                Err(ConnectError::Expired)
+            }
             DeviceTokenPollOutcome::Authorized {
                 access_token,
                 refresh_token,
@@ -654,13 +688,16 @@ impl ConnectionService {
             request_id,
             &expires_at,
         )?;
-        self.live_device_codes.lock().expect("device code map").insert(
-            auth_attempt_id.to_owned(),
-            LiveDeviceCode {
-                device_code: parsed.device_code,
-                interval_seconds: parsed.interval_seconds,
-            },
-        );
+        self.live_device_codes
+            .lock()
+            .map_err(|_| lock_error("device code map"))?
+            .insert(
+                auth_attempt_id.to_owned(),
+                LiveDeviceCode {
+                    device_code: parsed.device_code,
+                    interval_seconds: parsed.interval_seconds,
+                },
+            );
         Ok(DeviceAuthorizationBeginView {
             auth_attempt_id: auth_attempt_id.to_owned(),
             version,
@@ -699,9 +736,24 @@ impl ConnectionService {
             store
                 .insert_pending_device_auth(record)
                 .map_err(map_store_error)?;
+            let mut attempts = self
+                .attempts
+                .lock()
+                .map_err(|_| lock_error("auth attempt map"))?;
+            attempts.insert(
+                auth_attempt_id.to_owned(),
+                InMemoryAuthAttempt {
+                    workspace_id: workspace_id.to_owned(),
+                    version: 1,
+                    state: DeviceAuthorizationState::Pending,
+                },
+            );
             return Ok(1);
         }
-        let mut attempts = self.attempts.lock().expect("auth attempt map");
+        let mut attempts = self
+            .attempts
+            .lock()
+            .map_err(|_| lock_error("auth attempt map"))?;
         attempts.insert(
             auth_attempt_id.to_owned(),
             InMemoryAuthAttempt {
@@ -726,12 +778,23 @@ impl ConnectionService {
                 .map_err(map_store_error)?;
             self.live_device_codes
                 .lock()
-                .expect("device code map")
+                .map_err(|_| lock_error("device code map"))?
                 .remove(auth_attempt_id);
+            let mut attempts = self
+                .attempts
+                .lock()
+                .map_err(|_| lock_error("auth attempt map"))?;
+            if let Some(attempt) = attempts.get_mut(auth_attempt_id) {
+                attempt.state = DeviceAuthorizationState::Cancelled;
+                attempt.version = cancelled.version;
+            }
             debug_assert_eq!(cancelled.state, AuthAttemptState::Cancelled);
             return Ok(DeviceAuthorizationState::Cancelled);
         }
-        let mut attempts = self.attempts.lock().expect("auth attempt map");
+        let mut attempts = self
+            .attempts
+            .lock()
+            .map_err(|_| lock_error("auth attempt map"))?;
         let attempt = attempts
             .get_mut(auth_attempt_id)
             .ok_or(ConnectError::AuthAttemptNotFound)?;
@@ -748,7 +811,7 @@ impl ConnectionService {
             .ok_or_else(|| ConnectError::Storage("AuthAttempt version overflow".to_owned()))?;
         self.live_device_codes
             .lock()
-            .expect("device code map")
+            .map_err(|_| lock_error("device code map"))?
             .remove(auth_attempt_id);
         Ok(DeviceAuthorizationState::Cancelled)
     }
@@ -777,7 +840,9 @@ impl ConnectionService {
     }
 
     pub(crate) fn has_usable_connection_for_test(&self, auth_attempt_id: &str) -> bool {
-        let attempts = self.attempts.lock().expect("auth attempt map");
+        let Ok(attempts) = self.attempts.lock() else {
+            return false;
+        };
         matches!(
             attempts.get(auth_attempt_id).map(|attempt| &attempt.state),
             Some(DeviceAuthorizationState::Authorized { .. })
@@ -869,9 +934,12 @@ impl ConnectionService {
             Ok(_) => {
                 self.live_device_codes
                     .lock()
-                    .expect("device code map")
+                    .map_err(|_| lock_error("device code map"))?
                     .remove(auth_attempt_id);
-                let mut attempts = self.attempts.lock().expect("auth attempt map");
+                let mut attempts = self
+                    .attempts
+                    .lock()
+                    .map_err(|_| lock_error("auth attempt map"))?;
                 if let Some(attempt) = attempts.get_mut(auth_attempt_id) {
                     attempt.state = DeviceAuthorizationState::Authorized {
                         connection_id: connection_id.to_owned(),

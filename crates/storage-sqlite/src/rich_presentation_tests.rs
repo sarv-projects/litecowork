@@ -919,10 +919,27 @@ fn rich_presentation_document_cap_agrees_with_the_desktop_and_the_wire_schema() 
     let schema =
         std::fs::read_to_string(format!("{root}/docs/schemas/operator-stream.schema.json"))
             .expect("the operator stream schema is part of this repository");
-    assert!(
-        schema.contains(
-            "\"document_size_bytes\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 524288}"
-        ),
+    let schema_json: serde_json::Value =
+        serde_json::from_str(&schema).expect("operator-stream.schema.json must be valid JSON");
+    let document_size_bytes = schema_json
+        .pointer("/$defs/rich_presentation_ref/properties/document_size_bytes")
+        .or_else(|| {
+            schema_json.pointer("/definitions/rich_presentation_ref/properties/document_size_bytes")
+        })
+        .expect("operator-stream.schema.json must define rich_presentation_ref.document_size_bytes");
+    assert_eq!(
+        document_size_bytes.get("type").and_then(serde_json::Value::as_str),
+        Some("integer"),
+        "the served wire schema must type document_size_bytes as integer"
+    );
+    assert_eq!(
+        document_size_bytes.get("minimum").and_then(serde_json::Value::as_u64),
+        Some(1),
+        "the served wire schema must require at least 1 byte for presentation documents"
+    );
+    assert_eq!(
+        document_size_bytes.get("maximum").and_then(serde_json::Value::as_u64),
+        Some(524288),
         "the served wire schema must cap the presentation document at the same 512 KiB"
     );
 }

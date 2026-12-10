@@ -225,6 +225,61 @@ pub struct AdmitEffectFreeInvocationDispatchCommit {
     pub event: CapabilityInvocationEventContext,
 }
 
+/// Internal Runtime request to CREATE an Attempt-scoped Effect-bound Invocation.
+///
+/// Inserts `CREATED` with `effect_id IS NULL` under ATTEMPT_EXECUTION so a later
+/// `propose_effect` / `admit_capability_dispatch` can bind the Effect. Resolves a
+/// live Attempt AgentSession + ACTIVE Activation matching the Trust-issued grant.
+/// No Operator route exposes this command.
+#[derive(Clone, Debug)]
+pub struct CreateAttemptCapabilityInvocationCommit {
+    pub workspace_id: String,
+    pub runtime_id: String,
+    pub runtime_incarnation_id: String,
+    pub request_id: String,
+    pub invocation_id: String,
+    pub capability_grant_id: String,
+    pub task_id: String,
+    pub attempt_id: String,
+    pub capability_ref: serde_json::Value,
+    pub operation: String,
+    pub request_digest: String,
+    pub execution_method: String,
+    pub event: CapabilityInvocationEventContext,
+}
+
+/// Mode for Core `workspace.file.replace` activations: no host binding required.
+pub const CORE_FILE_REPLACE_ACTIVATION_MODE: &str = "CORE_DETERMINISTIC_LOCAL";
+
+/// Internal Runtime request to ensure an ACTIVE Core file-replace Activation exists
+/// for an admitted Attempt before Invocation create. Idempotent by exact
+/// workspace/task/attempt/capability_ref/runtime incarnation. No Operator route.
+#[derive(Clone, Debug)]
+pub struct EnsureCoreBuiltinAttemptActivationCommit {
+    pub workspace_id: String,
+    pub runtime_id: String,
+    pub runtime_incarnation_id: String,
+    pub request_id: String,
+    pub activation_id: String,
+    pub task_id: String,
+    pub attempt_id: String,
+    pub capability_ref: serde_json::Value,
+    pub recorded_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommittedCapabilityActivation {
+    pub activation_id: String,
+    pub workspace_id: String,
+    pub scope_kind: String,
+    pub task_id: String,
+    pub attempt_id: String,
+    pub status: String,
+    pub mode: String,
+    pub replayed: bool,
+}
+
 /// The combined Trust + ApprovalUse + Invocation + Effect admission writer.
 ///
 /// One authoritative transaction rechecks the live owner/lease, grant,
@@ -248,6 +303,26 @@ pub trait CapabilityDispatchStore: Send + Sync {
         &self,
         commit: CreateEffectFreeCapabilityInvocationCommit,
     ) -> Result<CommittedCapabilityInvocation, StoreError>;
+
+    /// CREATE an Attempt-scoped Invocation for a later Effect-bound dispatch.
+    ///
+    /// Resolves ACTIVE ATTEMPT_EXECUTION AgentSession + Activation for the grant
+    /// on this Runtime incarnation, then inserts `CREATED` with `effect_id IS NULL`.
+    /// Refuses Conversation/planning scopes and missing live Attempt authority.
+    fn create_attempt_capability_invocation(
+        &self,
+        commit: CreateAttemptCapabilityInvocationCommit,
+    ) -> Result<CommittedCapabilityInvocation, StoreError>;
+
+    /// Ensure an ACTIVE Core `workspace.file.replace` Activation for an Attempt.
+    ///
+    /// Creates no host binding (DETERMINISTIC_LOCAL). Replays an existing ACTIVE
+    /// row with the same Attempt + capability_ref + Runtime incarnation. Must run
+    /// before `create_attempt_capability_invocation` when no Activation exists.
+    fn ensure_core_builtin_attempt_activation(
+        &self,
+        commit: EnsureCoreBuiltinAttemptActivationCommit,
+    ) -> Result<CommittedCapabilityActivation, StoreError>;
 
     /// DISPATCH a connector READ Invocation that stays Effect-free.
     ///

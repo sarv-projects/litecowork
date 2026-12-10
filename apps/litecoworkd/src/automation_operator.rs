@@ -2150,6 +2150,24 @@ fn settle_one_trigger(
                     recorded_at,
                 ) {
                     Ok(materialization) => settlement.materialized.push(materialization),
+                    Err(reason)
+                        if matches!(
+                            reason.as_str(),
+                            "MISSING_REQUIRED_INPUT"
+                                | "COWORKER_PIN_MISSING"
+                                | "INPUT_MATERIALIZATION_FAILED"
+                        ) =>
+                    {
+                        // Permanent slot-ineligible errors cannot succeed on a 30s retry;
+                        // record the occurrence as skipped so the schedule cursor advances.
+                        let recorded = record_skipped_slot(context, host, due, *instant, &reason);
+                        settlement.blockers.push(reason.clone());
+                        settlement.skipped.push(AutomationHostSkip {
+                            scheduled_for: format_slot_instant(*instant),
+                            reason,
+                            occurrence_recorded: recorded,
+                        });
+                    }
                     Err(reason) => {
                         settlement.deferred.push(AutomationHostDeferral {
                             scheduled_for: format_slot_instant(*instant),
@@ -2996,6 +3014,7 @@ mod automation_route_tests {
         isolation_store: None,
         preparation_journal: None,
         plan_proposal_store: None,
+        file_write_handoff_park: None,
             store,
             principal_id: OWNER.to_owned(),
             runtime_id: RUNTIME.to_owned(),

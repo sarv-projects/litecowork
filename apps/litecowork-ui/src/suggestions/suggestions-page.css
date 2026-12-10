@@ -30,7 +30,7 @@
 .suggestions-state h2 { margin: 12px 0 6px; color: var(--color-text); font-size: 18px; }
 .suggestions-state p { max-width: 440px; margin: 0; font-size: 13px; line-height: 1.55; }
 .suggestions-mark { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: var(--color-primary-soft); color: var(--color-primary); font-size: 22px; }
-.suggestions-spinner { width: 20px; height: 20px; margin-bottom: 10px; border: 2px solid var(--lc-neutral-200); border-top-color: var(--color-primary); border-radius: 50%; animation: suggestions-spin .8s linear infinite; }
+.suggestions-spinner { width: 20px; height: 20px; margin-bottom: 10px; border: 2px solid var(--color-primary); border-radius: 50%; opacity: 0.7; }
 .suggestions-error { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; padding: 11px 13px; border: 1px solid #efc8c4; border-radius: 8px; background: #fff8f7; color: #7b3029; font-size: 12px; }
 .suggestions-error button { border: 0; background: transparent; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; font-weight: 600; }
 .suggestions-more { width: 100%; margin-top: 12px; }
@@ -43,7 +43,6 @@
 .suggestion-preference-row small { color: var(--color-text-muted); font-size: 11px; }
 .suggestion-preference-row button { min-height: 34px; padding: 0 12px; border: 1px solid var(--color-border); border-radius: 7px; background: var(--color-surface); color: var(--color-text); cursor: pointer; font: inherit; font-size: 12px; }
 .suggestion-preference-row button:disabled { cursor: progress; opacity: .65; }
-@keyframes suggestions-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .suggestions-spinner { animation: none; border-color: var(--color-primary); } }
 @media (max-width: 860px) { .suggestions-page { padding: 28px 20px 48px; } }
 @media (max-width: 560px) { .suggestions-page { padding: 22px 14px 36px; } .suggestions-heading { flex-direction: column; } .suggestions-tabs { width: 100%; } .suggestions-tabs button { flex: 1; padding-inline: 5px; } .suggestion-card { padding: 16px; } }

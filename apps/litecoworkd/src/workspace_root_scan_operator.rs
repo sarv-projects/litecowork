@@ -10,7 +10,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use domain_workspace::{ScanWorkspaceRoot, WorkspaceRootService};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 use storage_core::{
     LocalFileIdentityBindingRecord, LocalResourceLocationBindingRecord, ResourceLocationRecord,
     ResourceRecord, WorkspaceRootFileMembershipCandidate, WorkspaceRootFileObservation,
@@ -22,7 +22,7 @@ use storage_core::{
     StateStore, WorkspaceRootRevalidationBindings, WorkspaceRootScanResult, WorkspaceRootScanStatus,
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Debug)]
 enum ScanBlockingError {
     Directory(crate::local_filesystem::LocalDirectoryError),
@@ -31,13 +31,13 @@ enum ScanBlockingError {
     RootChanged,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 static WORKSPACE_ROOT_SCAN_ADMISSION: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 const MAX_SCAN_TIME: Duration = Duration::from_secs(8);
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 // Reserve part of the total cooperative limit so TIME_LIMIT partials can still receive
 // the mandatory saved-path identity fence before a summary is prepared.
 const MAX_FINAL_IDENTITY_FENCE_TIME: Duration = Duration::from_secs(1);
@@ -456,7 +456,7 @@ async fn scan_workspace_root(
         return Ok(no_store_json(result));
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let _ = (state, command);
         Err(super::operator_error(
@@ -466,21 +466,26 @@ async fn scan_workspace_root(
         ))
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
-        scan_linux_root(state, command).await
+        scan_local_root(state, command).await
     }
 }
 
-#[cfg(target_os = "linux")]
-async fn scan_linux_root(
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+async fn scan_local_root(
     state: super::ApiState,
     command: ScanWorkspaceRoot,
 ) -> Result<Response, Response> {
     use crate::local_filesystem::{
-        LocalDirectoryError, LocalFileScanError, LocalFileScanLimits, LocalFileScanSummary,
-        RuntimeIdentityKey, reopen_saved_directory_with_cancel, visit_regular_files_with_progress,
+        LocalFileScanError, LocalFileScanLimits, LocalFileScanSummary, RuntimeIdentityKey,
     };
+    #[cfg(target_os = "linux")]
+    use crate::local_filesystem::{
+        LocalDirectoryError, reopen_saved_directory_with_cancel, visit_regular_files_with_progress,
+    };
+    #[cfg(target_os = "windows")]
+    use crate::local_filesystem::{reopen_saved_directory, visit_regular_files};
     use std::time::Instant;
 
     let candidate = {
@@ -596,6 +601,7 @@ async fn scan_linux_root(
     let blocking = run_blocking_filesystem_work(move || {
         let _scan_permit = scan_permit;
         ensure_before_scan_deadline(deadlines.final_identity_fence)?;
+        #[cfg(target_os = "linux")]
         let selection = reopen_saved_directory_with_cancel(&private_locator, &display_name, || {
             std::time::Instant::now() >= deadlines.final_identity_fence
         })
@@ -603,6 +609,10 @@ async fn scan_linux_root(
             LocalDirectoryError::ScanDeadlineExceeded => ScanBlockingError::DeadlineExceeded,
             error => ScanBlockingError::Directory(error),
         })?;
+        #[cfg(target_os = "windows")]
+        let selection = reopen_saved_directory(&private_locator, &display_name)
+            .map_err(ScanBlockingError::Directory)?;
+        ensure_before_scan_deadline(deadlines.final_identity_fence)?;
         let live_identity = selection.identity();
         let (identity_digest, keyed_identity) = live_identity.keyed_projection(&runtime_identity);
         if !live_identity.matches_binding(&file_identity_binding)
@@ -611,6 +621,7 @@ async fn scan_linux_root(
         {
             return Err(ScanBlockingError::IdentityUnavailable);
         }
+        #[cfg(target_os = "linux")]
         match selection
             .revalidate_with_cancel(|| std::time::Instant::now() >= deadlines.final_identity_fence)
         {
@@ -620,137 +631,178 @@ async fn scan_linux_root(
             }
             Err(_) => return Err(ScanBlockingError::IdentityUnavailable),
         }
+        #[cfg(target_os = "windows")]
+        {
+            ensure_before_scan_deadline(deadlines.final_identity_fence)?;
+            if selection.revalidate().is_err() {
+                return Err(ScanBlockingError::IdentityUnavailable);
+            }
+        }
         let mut progress = LocalFileScanSummary::default();
         let mut observations = Vec::new();
         let mut memberships = Vec::new();
+        let mut record_entry = |entry: &crate::local_filesystem::LocalFileScanEntry| {
+            let file_identity = entry.identity();
+            #[cfg(target_os = "linux")]
+            let (file_identity_material, raw_filesystem_instance_id, raw_file_id, platform_kind) = {
+                let mut material = Vec::with_capacity(16);
+                material.extend_from_slice(&file_identity.device_id().to_be_bytes());
+                material.extend_from_slice(&file_identity.file_id().to_be_bytes());
+                (
+                    material,
+                    file_identity.device_id().to_string(),
+                    file_identity.file_id().to_string(),
+                    "LINUX_DEVICE_INODE".to_owned(),
+                )
+            };
+            #[cfg(target_os = "windows")]
+            let (file_identity_material, raw_filesystem_instance_id, raw_file_id, platform_kind) = {
+                let mut material = Vec::with_capacity(24);
+                material.extend_from_slice(&file_identity.volume_serial_number().to_be_bytes());
+                material.extend_from_slice(&file_identity.file_id());
+                (
+                    material,
+                    format!("{:016x}", file_identity.volume_serial_number()),
+                    hex::encode(file_identity.file_id()),
+                    "WINDOWS_VOLUME_FILE_ID_128".to_owned(),
+                )
+            };
+            let file_identity_digest = format!(
+                "sha256:{}",
+                runtime_identity.keyed_pseudonym(
+                    "litecowork.local-filesystem.workspace-root-file.v1",
+                    &file_identity_material,
+                )
+            );
+            let observation_id = format!(
+                "sha256:{}",
+                runtime_identity.keyed_pseudonym(
+                    "litecowork.local-filesystem.workspace-root-path.v1",
+                    entry.relative_locator(),
+                )
+            );
+            let relative_locator = entry.relative_locator().to_vec();
+            let display_basename = entry.display_basename().to_owned();
+            let modified_at = entry.modified_at().map(str::to_owned);
+            let resource_material = format!("{membership_workspace_id}:{file_identity_digest}");
+            let resource_id = format!(
+                "res_file_{}",
+                runtime_identity.keyed_pseudonym(
+                    "litecowork.local-filesystem.workspace-root-resource.v1",
+                    resource_material.as_bytes(),
+                )
+            );
+            let location_pseudonym = root_file_location_pseudonym(
+                &runtime_identity,
+                &membership_workspace_root_id,
+                &file_identity_digest,
+                entry.relative_locator(),
+            );
+            let location_id = format!("loc_{location_pseudonym}");
+            let locator_ref_id = format!("locref_{location_pseudonym}");
+            let observation = WorkspaceRootFileObservation {
+                observation_id: observation_id.clone(),
+                file_identity_digest: file_identity_digest.clone(),
+                resource_id: Some(resource_id.clone()),
+                display_name: entry.display_basename().to_owned(),
+                size_bytes: entry.size_bytes(),
+                modified_at: modified_at.clone(),
+                observed_at: observed_at.clone(),
+                private_relative_locator: relative_locator.clone(),
+            };
+            observations.push(WorkspaceRootFileObservation {
+                observation_id,
+                file_identity_digest: file_identity_digest.clone(),
+                resource_id: None,
+                display_name: display_basename.clone(),
+                size_bytes: entry.size_bytes(),
+                modified_at,
+                observed_at: observed_at.clone(),
+                private_relative_locator: relative_locator.clone(),
+            });
+            let resource = ResourceRecord {
+                resource_id: resource_id.clone(),
+                workspace_id: membership_workspace_id.clone(),
+                kind: "FILE".to_owned(),
+                provider_identity: serde_json::json!({
+                    "provider_instance_id": "litecowork.local_filesystem",
+                    "stable_object_id": file_identity_digest,
+                    "confidence": "FILESYSTEM_ID",
+                }),
+                identity_digest: Some(file_identity_digest.clone()),
+                display_name: display_basename.clone(),
+                current_revision_id: None,
+                sensitivity: "PRIVATE".to_owned(),
+                provenance: serde_json::json!({
+                    "kind": "WORKSPACE_ROOT_SCAN",
+                    "workspace_root_id": membership_workspace_root_id,
+                }),
+                created_at: observed_at.clone(),
+                updated_at: observed_at.clone(),
+                version: 1,
+            };
+            let location = ResourceLocationRecord {
+                location_id: location_id.clone(),
+                resource_id: resource_id.clone(),
+                runtime_id: membership_runtime_id.clone(),
+                locator_ref_id: locator_ref_id.clone(),
+                provider_ref: "litecowork.local_filesystem".to_owned(),
+                availability: "AVAILABLE".to_owned(),
+                writable: false,
+                observed_revision_id: None,
+                observed_digest: None,
+                observed_at: observed_at.clone(),
+            };
+            let locator_binding = LocalResourceLocationBindingRecord {
+                location_id: location_id.clone(),
+                locator_ref_id,
+                runtime_id: membership_runtime_id.clone(),
+                runtime_incarnation_id: membership_runtime_incarnation_id.clone(),
+                private_locator: format!(
+                    "workspace-root-relative-v1:{}:{}",
+                    membership_workspace_root_id,
+                    URL_SAFE_NO_PAD.encode(&relative_locator),
+                ),
+                observed_at: observed_at.clone(),
+            };
+            let file_identity_binding = LocalFileIdentityBindingRecord {
+                location_id,
+                runtime_id: membership_runtime_id.clone(),
+                runtime_incarnation_id: membership_runtime_incarnation_id.clone(),
+                raw_filesystem_instance_id,
+                raw_volume_id: None,
+                raw_file_id,
+                raw_generation: None,
+                platform_kind,
+                observed_at: observed_at.clone(),
+            };
+            memberships.push(WorkspaceRootFileMembershipCandidate {
+                observation,
+                resource,
+                location,
+                locator_binding,
+                file_identity_binding,
+            });
+            Ok(())
+        };
+        #[cfg(target_os = "linux")]
         let result = visit_regular_files_with_progress(
             &selection,
             limits,
             || Instant::now() >= deadlines.traversal,
-            |entry| {
-                let file_identity = entry.identity();
-                let mut file_identity_material = Vec::with_capacity(16);
-                file_identity_material.extend_from_slice(&file_identity.device_id().to_be_bytes());
-                file_identity_material.extend_from_slice(&file_identity.file_id().to_be_bytes());
-                let file_identity_digest = format!(
-                    "sha256:{}",
-                    runtime_identity.keyed_pseudonym(
-                        "litecowork.local-filesystem.workspace-root-file.v1",
-                        &file_identity_material,
-                    )
-                );
-                let observation_id = format!(
-                    "sha256:{}",
-                    runtime_identity.keyed_pseudonym(
-                        "litecowork.local-filesystem.workspace-root-path.v1",
-                        entry.relative_locator(),
-                    )
-                );
-                let relative_locator = entry.relative_locator().to_vec();
-                let display_basename = entry.display_basename().to_owned();
-                let modified_at = entry.modified_at().map(str::to_owned);
-                let resource_material = format!("{membership_workspace_id}:{file_identity_digest}");
-                let resource_id = format!(
-                    "res_file_{}",
-                    runtime_identity.keyed_pseudonym(
-                        "litecowork.local-filesystem.workspace-root-resource.v1",
-                        resource_material.as_bytes(),
-                    )
-                );
-                let location_pseudonym = root_file_location_pseudonym(
-                    &runtime_identity,
-                    &membership_workspace_root_id,
-                    &file_identity_digest,
-                    entry.relative_locator(),
-                );
-                let location_id = format!("loc_{location_pseudonym}");
-                let locator_ref_id = format!("locref_{location_pseudonym}");
-                let observation = WorkspaceRootFileObservation {
-                    observation_id: observation_id.clone(),
-                    file_identity_digest: file_identity_digest.clone(),
-                    resource_id: Some(resource_id.clone()),
-                    display_name: entry.display_basename().to_owned(),
-                    size_bytes: entry.size_bytes(),
-                    modified_at: modified_at.clone(),
-                    observed_at: observed_at.clone(),
-                    private_relative_locator: relative_locator.clone(),
-                };
-                observations.push(WorkspaceRootFileObservation {
-                    observation_id,
-                    file_identity_digest: file_identity_digest.clone(),
-                    resource_id: None,
-                    display_name: display_basename.clone(),
-                    size_bytes: entry.size_bytes(),
-                    modified_at,
-                    observed_at: observed_at.clone(),
-                    private_relative_locator: relative_locator.clone(),
-                });
-                let resource = ResourceRecord {
-                    resource_id: resource_id.clone(),
-                    workspace_id: membership_workspace_id.clone(),
-                    kind: "FILE".to_owned(),
-                    provider_identity: serde_json::json!({
-                        "provider_instance_id": "litecowork.local_filesystem",
-                        "stable_object_id": file_identity_digest,
-                        "confidence": "FILESYSTEM_ID",
-                    }),
-                    identity_digest: Some(file_identity_digest.clone()),
-                    display_name: display_basename.clone(),
-                    current_revision_id: None,
-                    sensitivity: "PRIVATE".to_owned(),
-                    provenance: serde_json::json!({
-                        "kind": "WORKSPACE_ROOT_SCAN",
-                        "workspace_root_id": membership_workspace_root_id,
-                    }),
-                    created_at: observed_at.clone(),
-                    updated_at: observed_at.clone(),
-                    version: 1,
-                };
-                let location = ResourceLocationRecord {
-                    location_id: location_id.clone(),
-                    resource_id: resource_id.clone(),
-                    runtime_id: membership_runtime_id.clone(),
-                    locator_ref_id: locator_ref_id.clone(),
-                    provider_ref: "litecowork.local_filesystem".to_owned(),
-                    availability: "AVAILABLE".to_owned(),
-                    writable: false,
-                    observed_revision_id: None,
-                    observed_digest: None,
-                    observed_at: observed_at.clone(),
-                };
-                let locator_binding = LocalResourceLocationBindingRecord {
-                    location_id: location_id.clone(),
-                    locator_ref_id,
-                    runtime_id: membership_runtime_id.clone(),
-                    runtime_incarnation_id: membership_runtime_incarnation_id.clone(),
-                    private_locator: format!(
-                        "workspace-root-relative-v1:{}:{}",
-                        membership_workspace_root_id,
-                        URL_SAFE_NO_PAD.encode(&relative_locator),
-                    ),
-                    observed_at: observed_at.clone(),
-                };
-                let file_identity_binding = LocalFileIdentityBindingRecord {
-                    location_id,
-                    runtime_id: membership_runtime_id.clone(),
-                    runtime_incarnation_id: membership_runtime_incarnation_id.clone(),
-                    raw_filesystem_instance_id: file_identity.device_id().to_string(),
-                    raw_volume_id: None,
-                    raw_file_id: file_identity.file_id().to_string(),
-                    raw_generation: None,
-                    platform_kind: "LINUX_DEVICE_INODE".to_owned(),
-                    observed_at: observed_at.clone(),
-                };
-                memberships.push(WorkspaceRootFileMembershipCandidate {
-                    observation,
-                    resource,
-                    location,
-                    locator_binding,
-                    file_identity_binding,
-                });
-                Ok(())
-            },
+            |entry| record_entry(&entry),
             |snapshot| progress = snapshot,
+        );
+        #[cfg(target_os = "windows")]
+        let result = visit_regular_files(
+            &selection,
+            limits,
+            || Instant::now() >= deadlines.traversal,
+            |entry| {
+                progress.entries_visited = progress.entries_visited.saturating_add(1);
+                progress.files_visited = progress.files_visited.saturating_add(1);
+                record_entry(entry)
+            },
         );
         let result = finalize_scan_result(&selection, deadlines, result)?;
         Ok((result, progress, observations, memberships))
@@ -870,7 +922,7 @@ async fn scan_linux_root(
     Ok(no_store_json(committed))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn root_file_location_pseudonym(
     runtime_identity: &impl crate::local_filesystem::RuntimeIdentityKey,
     workspace_root_id: &str,
@@ -891,14 +943,14 @@ fn root_file_location_pseudonym(
     )
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Clone, Copy)]
 struct ScanDeadlines {
     traversal: std::time::Instant,
     final_identity_fence: std::time::Instant,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 impl ScanDeadlines {
     fn from_start(started_at: std::time::Instant) -> Self {
         let final_identity_fence = started_at + MAX_SCAN_TIME;
@@ -909,21 +961,31 @@ impl ScanDeadlines {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn revalidate_scan_root_before_commit(
     selection: &crate::local_filesystem::OpenedDirectorySelection,
     deadline: std::time::Instant,
 ) -> Result<(), ScanBlockingError> {
-    match selection.revalidate_with_cancel(|| std::time::Instant::now() >= deadline) {
-        Ok(()) => Ok(()),
-        Err(crate::local_filesystem::LocalDirectoryError::ScanDeadlineExceeded) => {
-            Err(ScanBlockingError::DeadlineExceeded)
+    #[cfg(target_os = "linux")]
+    {
+        match selection.revalidate_with_cancel(|| std::time::Instant::now() >= deadline) {
+            Ok(()) => Ok(()),
+            Err(crate::local_filesystem::LocalDirectoryError::ScanDeadlineExceeded) => {
+                Err(ScanBlockingError::DeadlineExceeded)
+            }
+            Err(_) => Err(ScanBlockingError::RootChanged),
         }
-        Err(_) => Err(ScanBlockingError::RootChanged),
+    }
+    #[cfg(target_os = "windows")]
+    {
+        ensure_before_scan_deadline(deadline)?;
+        selection
+            .revalidate()
+            .map_err(|_| ScanBlockingError::RootChanged)
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn finalize_scan_result(
     selection: &crate::local_filesystem::OpenedDirectorySelection,
     deadlines: ScanDeadlines,
@@ -949,7 +1011,7 @@ fn finalize_scan_result(
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn ensure_before_scan_deadline(deadline: std::time::Instant) -> Result<(), ScanBlockingError> {
     if std::time::Instant::now() >= deadline {
         Err(ScanBlockingError::DeadlineExceeded)
@@ -1585,6 +1647,7 @@ mod route_tests {
             isolation_store: None,
             preparation_journal: None,
             plan_proposal_store: None,
+            file_write_handoff_park: None,
         };
         RouteFixture {
             _directory: directory,
@@ -1608,6 +1671,7 @@ mod route_tests {
             isolation_store: state.isolation_store.clone(),
             preparation_journal: state.preparation_journal.clone(),
             plan_proposal_store: state.plan_proposal_store.clone(),
+            file_write_handoff_park: state.file_write_handoff_park.clone(),
         }
     }
 
@@ -1700,9 +1764,7 @@ mod route_tests {
             .await
             .expect("scan route responds");
 
-        let expected_status = if cfg!(windows) {
-            // The Windows picker/reopen contract is implemented, but folder scanning
-            // remains unavailable on Windows until its provider is qualified.
+        let expected_status = if cfg!(target_os = "macos") {
             StatusCode::NOT_IMPLEMENTED
         } else {
             StatusCode::CONFLICT
@@ -1746,7 +1808,7 @@ mod route_tests {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 fn map_local_directory_error(error: crate::local_filesystem::LocalDirectoryError) -> Response {
     use crate::local_filesystem::LocalDirectoryError;
     match error {
@@ -1755,6 +1817,7 @@ fn map_local_directory_error(error: crate::local_filesystem::LocalDirectoryError
             "SCAN_UNSUPPORTED_PLATFORM",
             "Metadata scanning is not available on this platform",
         ),
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         LocalDirectoryError::ScanDeadlineExceeded => super::operator_error(
             StatusCode::SERVICE_UNAVAILABLE,
             "SCAN_UNAVAILABLE",

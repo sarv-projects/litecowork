@@ -123,6 +123,192 @@ impl CapabilityRef {
     }
 }
 
+/// Closed Core identity for `workspace.file.replace` Approval / Trust evaluation.
+pub(crate) fn core_file_replace_capability_ref() -> CapabilityRef {
+    CapabilityRef {
+        capability_id: CORE_FILE_REPLACE_CAPABILITY_ID.to_owned(),
+        identity_kind: CapabilityIdentityKind::CoreBuiltin,
+        source: CORE_FILE_REPLACE_CAPABILITY_SOURCE.to_owned(),
+        package_version: None,
+        digest: CORE_FILE_REPLACE_CAPABILITY_DIGEST.to_owned(),
+        component: Some(CORE_FILE_REPLACE_CAPABILITY_ID.to_owned()),
+    }
+}
+
+/// Digest of a closed FILE_REPLACEMENT Effect target for AuthorizationRequest binding.
+pub(crate) fn file_replacement_target_digest(target: &serde_json::Value) -> String {
+    digest_serializable(target)
+}
+
+/// Bind a live Attempt evaluation context to Core `workspace.file.replace`.
+/// Updates grant/activation/capability/operation/target/effect fields and returns
+/// a digest-aligned `AuthorizationRequest` for `request_approval`.
+pub(crate) fn bind_core_file_replace_authorization(
+    current: &mut StoredEvaluationContext,
+    target: &serde_json::Value,
+    effect_id: &str,
+) -> AuthorizationRequest {
+    let capability = core_file_replace_capability_ref();
+    let operation = OperationId::from(CORE_FILE_REPLACE_CAPABILITY_ID);
+    let target_digest = file_replacement_target_digest(target);
+    current.grant_capability_ref = capability.clone();
+    current.activation_capability_ref = capability.clone();
+    current.capability_ref = capability.clone();
+    current.operation = operation.clone();
+    current.grant_allowed_operations = vec![operation.clone()];
+    current.execution_method = ExecutionMethod::DeterministicLocal;
+    current.target_digest = target_digest.clone();
+    current.effect_id = Some(EffectId::from(effect_id));
+    current.effect_proposed = true;
+    current.approval_status = None;
+    current.approval_action_digest = None;
+    let mut request = current.authorization_request();
+    request.capability_ref = capability;
+    request.operation = operation;
+    request.execution_method = ExecutionMethod::DeterministicLocal;
+    request.target_digest = target_digest;
+    request.effect_id = Some(EffectId::from(effect_id));
+    request.request_digest = current.digest_for(&request);
+    current.request_digest = request.request_digest.clone();
+    request
+}
+
+/// Live Attempt pins required to materialize a Trust evaluation context for
+/// Core `workspace.file.replace` Approval. Callers load these from owner
+/// records (session/grant/activation/lease); this builder never invents them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttemptFileWriteEvaluationPins {
+    pub(crate) workspace_id: String,
+    pub(crate) workspace_owner_principal_id: String,
+    pub(crate) agent_principal_id: String,
+    pub(crate) agent_session_id: String,
+    pub(crate) runtime_id: String,
+    pub(crate) runtime_incarnation_id: String,
+    pub(crate) task_id: String,
+    pub(crate) attempt_id: String,
+    pub(crate) invocation_id: String,
+    pub(crate) capability_grant_id: String,
+    pub(crate) activation_id: String,
+    pub(crate) workspace_policy_digest: String,
+    pub(crate) resource_scope_digest: String,
+    pub(crate) capability_manifest_digest: String,
+    pub(crate) activation_manifest_digest: String,
+    pub(crate) input_digest: String,
+    pub(crate) task_spec_revision: u64,
+    pub(crate) task_spec_revision_digest: String,
+    pub(crate) lease_epoch: u64,
+    pub(crate) workspace_active: bool,
+    pub(crate) workspace_policy_allows_operation: bool,
+    pub(crate) session_active: bool,
+    pub(crate) grant_active: bool,
+    pub(crate) activation_active: bool,
+}
+
+/// Build a fail-closed Attempt-scoped evaluation context from live pins.
+/// Refuses inactive workspace/session/grant/activation or non-sha256 digests.
+pub(crate) fn stored_evaluation_context_for_attempt_file_write(
+    pins: &AttemptFileWriteEvaluationPins,
+) -> Result<StoredEvaluationContext, StoreError> {
+    for (label, digest) in [
+        ("workspace policy", pins.workspace_policy_digest.as_str()),
+        ("resource scope", pins.resource_scope_digest.as_str()),
+        ("capability manifest", pins.capability_manifest_digest.as_str()),
+        ("activation manifest", pins.activation_manifest_digest.as_str()),
+        ("input", pins.input_digest.as_str()),
+        ("task spec revision", pins.task_spec_revision_digest.as_str()),
+    ] {
+        if !is_sha256_digest(digest) {
+            return Err(StoreError::Invalid(format!(
+                "Attempt file-write evaluation {label} digest is invalid"
+            )));
+        }
+    }
+    if !pins.workspace_active
+        || !pins.workspace_policy_allows_operation
+        || !pins.session_active
+        || !pins.grant_active
+        || !pins.activation_active
+    {
+        return Err(StoreError::Invalid(
+            "Attempt file-write evaluation requires active workspace, session, grant, and activation"
+                .to_owned(),
+        ));
+    }
+    if pins.workspace_id.is_empty()
+        || pins.workspace_owner_principal_id.is_empty()
+        || pins.agent_principal_id.is_empty()
+        || pins.agent_session_id.is_empty()
+        || pins.runtime_id.is_empty()
+        || pins.runtime_incarnation_id.is_empty()
+        || pins.task_id.is_empty()
+        || pins.attempt_id.is_empty()
+        || pins.invocation_id.is_empty()
+        || pins.capability_grant_id.is_empty()
+        || pins.activation_id.is_empty()
+    {
+        return Err(StoreError::Invalid(
+            "Attempt file-write evaluation pins are incomplete".to_owned(),
+        ));
+    }
+    let scope = AuthorizationScope::AttemptExecution {
+        task_id: pins.task_id.clone(),
+        attempt_id: pins.attempt_id.clone(),
+    };
+    Ok(StoredEvaluationContext {
+        workspace_id: WorkspaceId::from(pins.workspace_id.as_str()),
+        workspace_owner: PrincipalRef {
+            principal_id: PrincipalId::from(pins.workspace_owner_principal_id.as_str()),
+            kind: PrincipalKind::User,
+        },
+        workspace_active: true,
+        workspace_policy_digest: pins.workspace_policy_digest.clone(),
+        workspace_policy_allows_operation: true,
+        principal: PrincipalRef {
+            principal_id: PrincipalId::from(pins.agent_principal_id.as_str()),
+            kind: PrincipalKind::Agent,
+        },
+        agent_session_id: AgentSessionId::from(pins.agent_session_id.as_str()),
+        runtime_id: RuntimeId::from(pins.runtime_id.as_str()),
+        runtime_incarnation_id: RuntimeIncarnationId::from(pins.runtime_incarnation_id.as_str()),
+        scope: scope.clone(),
+        invocation_id: InvocationId::from(pins.invocation_id.as_str()),
+        capability_grant_id: CapabilityGrantId::from(pins.capability_grant_id.as_str()),
+        grant_scope: scope,
+        grant_capability_ref: core_file_replace_capability_ref(),
+        grant_allowed_operations: vec![OperationId::from(CORE_FILE_REPLACE_CAPABILITY_ID)],
+        resource_scope_digest: pins.resource_scope_digest.clone(),
+        target_within_grant_resource_scope: true,
+        activation_id: ActivationId::from(pins.activation_id.as_str()),
+        activation_capability_ref: core_file_replace_capability_ref(),
+        activation_manifest_digest: pins.activation_manifest_digest.clone(),
+        capability_ref: core_file_replace_capability_ref(),
+        capability_manifest_digest: pins.capability_manifest_digest.clone(),
+        operation: OperationId::from(CORE_FILE_REPLACE_CAPABILITY_ID),
+        input_digest: pins.input_digest.clone(),
+        request_digest: String::new(),
+        target_digest: digest_bytes(b"unset-file-replace-target"),
+        execution_method: ExecutionMethod::DeterministicLocal,
+        effect_id: None,
+        workspace_policy_revision: 1,
+        coworker_revision: None,
+        task_spec_revision: Some(pins.task_spec_revision),
+        lease_epoch: Some(pins.lease_epoch),
+        session_active: true,
+        scope_active: true,
+        grant_active: true,
+        activation_active: true,
+        effect_proposed: false,
+        secret_lease_state: SecretLeaseState::NotRequired,
+        secret_lease_digest: None,
+        coworker_policy_requires_approval: false,
+        scope_version: 1,
+        coworker_revision_digest: None,
+        task_spec_revision_digest: Some(pins.task_spec_revision_digest.clone()),
+        approval_status: None,
+        approval_action_digest: None,
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
 pub(crate) enum AuthorizationScope {
@@ -595,6 +781,131 @@ impl PolicyEngine {
     }
 }
 
+/// Live pins for evaluating Trust policy before connector golden-write dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct GoldenWritePolicyInput {
+    pub(crate) workspace_id: String,
+    pub(crate) owner_principal_id: String,
+    pub(crate) runtime_id: String,
+    pub(crate) runtime_incarnation_id: String,
+    pub(crate) connection_id: String,
+    pub(crate) connection_status: String,
+    pub(crate) invocation_id: String,
+    pub(crate) action_digest: String,
+    pub(crate) approval_status: Option<ApprovalStatus>,
+    pub(crate) execution_method: ExecutionMethod,
+}
+
+/// Evaluate `PolicyEngine` for a connector golden-write mediation request.
+/// Maps connector write dispatch to the classified `external.message.send`
+/// operation and fails closed on inactive connections, invalid digests,
+/// disallowed execution methods, or denied/revoked approvals.
+pub(crate) fn evaluate_golden_write_policy(
+    policy: &PolicyEngine,
+    input: &GoldenWritePolicyInput,
+) -> PolicyEvaluation {
+    let connection_active = input.connection_status == "CONNECTED";
+    let connection_id_valid = !input.connection_id.trim().is_empty();
+    let capability_ref = CapabilityRef {
+        capability_id: "connector.github.issue_comment".to_owned(),
+        identity_kind: CapabilityIdentityKind::PackageComponent,
+        source: if connection_id_valid {
+            format!("connector:{}", input.connection_id)
+        } else {
+            String::new()
+        },
+        package_version: Some("1.0.0".to_owned()),
+        digest: digest_bytes(format!("connector:{}", input.connection_id).as_bytes()),
+        component: Some("github.issues.comment.create".to_owned()),
+    };
+    let scope = AuthorizationScope::AttemptExecution {
+        task_id: format!("golden-write:{}", input.connection_id),
+        attempt_id: input.invocation_id.clone(),
+    };
+    let operation = OperationId::from("external.message.send");
+    let effect_id = Some(EffectId::from(
+        format!("effect:{}", input.invocation_id).as_str(),
+    ));
+    let input_digest = digest_bytes(
+        format!("{}:{}", input.connection_id, input.action_digest).as_bytes(),
+    );
+    let mut current = StoredEvaluationContext {
+        workspace_id: WorkspaceId::from(input.workspace_id.as_str()),
+        workspace_owner: PrincipalRef {
+            principal_id: PrincipalId::from(input.owner_principal_id.as_str()),
+            kind: PrincipalKind::User,
+        },
+        workspace_active: !input.workspace_id.trim().is_empty(),
+        workspace_policy_digest: digest_bytes(
+            format!("workspace-policy:{}", input.workspace_id).as_bytes(),
+        ),
+        workspace_policy_allows_operation: true,
+        principal: PrincipalRef {
+            principal_id: PrincipalId::from(input.owner_principal_id.as_str()),
+            kind: PrincipalKind::User,
+        },
+        agent_session_id: AgentSessionId::from(
+            format!("operator-session:{}", input.invocation_id).as_str(),
+        ),
+        runtime_id: RuntimeId::from(input.runtime_id.as_str()),
+        runtime_incarnation_id: RuntimeIncarnationId::from(
+            input.runtime_incarnation_id.as_str(),
+        ),
+        scope: scope.clone(),
+        invocation_id: InvocationId::from(input.invocation_id.as_str()),
+        capability_grant_id: CapabilityGrantId::from(
+            format!("connection-grant:{}", input.connection_id).as_str(),
+        ),
+        grant_scope: scope,
+        grant_capability_ref: capability_ref.clone(),
+        grant_allowed_operations: vec![operation.clone()],
+        resource_scope_digest: digest_bytes(
+            format!("connection-scope:{}", input.connection_id).as_bytes(),
+        ),
+        target_within_grant_resource_scope: true,
+        activation_id: ActivationId::from(
+            format!("connection-activation:{}", input.connection_id).as_str(),
+        ),
+        activation_capability_ref: capability_ref.clone(),
+        activation_manifest_digest: digest_bytes(b"connector-golden-write-activation-v1"),
+        capability_ref,
+        capability_manifest_digest: digest_bytes(b"connector-golden-write-manifest-v1"),
+        operation,
+        input_digest,
+        request_digest: String::new(),
+        target_digest: input.action_digest.clone(),
+        execution_method: input.execution_method,
+        effect_id,
+        workspace_policy_revision: 1,
+        coworker_revision: None,
+        task_spec_revision: Some(1),
+        lease_epoch: Some(1),
+        session_active: true,
+        scope_active: true,
+        grant_active: connection_active,
+        activation_active: connection_active,
+        effect_proposed: true,
+        secret_lease_state: SecretLeaseState::NotRequired,
+        secret_lease_digest: None,
+        coworker_policy_requires_approval: false,
+        scope_version: 1,
+        coworker_revision_digest: None,
+        task_spec_revision_digest: Some(digest_bytes(
+            format!("golden-write-spec:{}", input.connection_id).as_bytes(),
+        )),
+        approval_status: input.approval_status,
+        approval_action_digest: None,
+    };
+    let mut request = current.authorization_request();
+    let request_digest = current.digest_for(&request);
+    request.request_digest = request_digest.clone();
+    current.request_digest = request_digest;
+    if input.approval_status.is_some() {
+        current.approval_action_digest = approval_action_digest(&request);
+    }
+    policy.evaluate(&request, &current)
+}
+
 fn versioned(bundle: &PolicyBundle, details: DecisionDetails) -> PolicyEvaluation {
     PolicyEvaluation::Versioned(VersionedEvaluation {
         policy_version: bundle.version(),
@@ -892,7 +1203,7 @@ pub(crate) enum ApprovalStatus {
 }
 
 impl StoredEvaluationContext {
-    fn authorization_request(&self) -> AuthorizationRequest {
+    pub(crate) fn authorization_request(&self) -> AuthorizationRequest {
         AuthorizationRequest {
             workspace_id: self.workspace_id.clone(),
             principal: self.principal.clone(),
@@ -913,7 +1224,7 @@ impl StoredEvaluationContext {
         }
     }
 
-    fn digest_for(&self, request: &AuthorizationRequest) -> String {
+    pub(crate) fn digest_for(&self, request: &AuthorizationRequest) -> String {
         digest_serializable(&RequestDigestInput {
             invocation_id: request.invocation_id.clone(),
             scope: request.scope.clone(),
@@ -984,7 +1295,9 @@ impl StoredEvaluationContext {
     }
 
     #[cfg(test)]
-    fn test_valid() -> Self {
+    /// Fixture / production-waiter helper: a closed evaluation context with valid digests.
+    /// Callers must still bind Attempt scope, Agent principal, and file-replace fields.
+    pub(crate) fn test_valid() -> Self {
         let mut context = Self {
             workspace_id: WorkspaceId::from("workspace-1"),
             workspace_owner: PrincipalRef {
@@ -1913,18 +2226,105 @@ mod tests {
         assert_eq!(result.reason_code(), ReasonCode::RequestDigestMismatch);
     }
 
+    fn sample_attempt_file_write_pins() -> AttemptFileWriteEvaluationPins {
+        AttemptFileWriteEvaluationPins {
+            workspace_id: "workspace-1".to_owned(),
+            workspace_owner_principal_id: "owner-1".to_owned(),
+            agent_principal_id: "agent-1".to_owned(),
+            agent_session_id: "session-1".to_owned(),
+            runtime_id: "runtime-1".to_owned(),
+            runtime_incarnation_id: "incarnation-1".to_owned(),
+            task_id: "task-1".to_owned(),
+            attempt_id: "attempt-1".to_owned(),
+            invocation_id: "invocation-1".to_owned(),
+            capability_grant_id: "grant-1".to_owned(),
+            activation_id: "activation-1".to_owned(),
+            workspace_policy_digest: digest_bytes(b"workspace policy"),
+            resource_scope_digest: digest_bytes(b"resource scope"),
+            capability_manifest_digest: digest_bytes(b"capability manifest"),
+            activation_manifest_digest: digest_bytes(b"activation manifest"),
+            input_digest: digest_bytes(b"normalized input"),
+            task_spec_revision: 1,
+            task_spec_revision_digest: digest_bytes(b"task spec revision"),
+            lease_epoch: 1,
+            workspace_active: true,
+            workspace_policy_allows_operation: true,
+            session_active: true,
+            grant_active: true,
+            activation_active: true,
+        }
+    }
+
+    #[test]
+    fn stored_evaluation_context_for_attempt_file_write_refuses_inactive_pins() {
+        let mut pins = sample_attempt_file_write_pins();
+        pins.session_active = false;
+        assert!(matches!(
+            stored_evaluation_context_for_attempt_file_write(&pins),
+            Err(StoreError::Invalid(_))
+        ));
+        pins.session_active = true;
+        pins.workspace_policy_digest = "not-a-digest".to_owned();
+        assert!(matches!(
+            stored_evaluation_context_for_attempt_file_write(&pins),
+            Err(StoreError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn stored_evaluation_context_for_attempt_file_write_binds_for_request_approval() {
+        let pins = sample_attempt_file_write_pins();
+        let mut current =
+            stored_evaluation_context_for_attempt_file_write(&pins).expect("pins");
+        let target = serde_json::json!({
+            "kind": "FILE_REPLACEMENT",
+            "workspace_root_id": "root-1",
+            "target_relative_path": "answer.txt",
+            "base_revision_digest": format!("sha256:{}", "a".repeat(64)),
+            "content": {
+                "workspace_id": "workspace-1",
+                "resource_id": "resource-1",
+                "revision_id": "revision-1"
+            },
+            "content_digest": format!("sha256:{}", "b".repeat(64)),
+            "content_bytes": 12,
+            "plan_action_digest": format!("sha256:{}", "c".repeat(64)),
+        });
+        let request = bind_core_file_replace_authorization(&mut current, &target, "effect-1");
+        let policy = PolicyEngine::core_v1();
+        let store = CaptureApprovalStore::default();
+        assert!(matches!(
+            request_approval(
+                &store,
+                &policy,
+                &request,
+                &current,
+                ApprovalRequestEnvelope {
+                    approval_id: "approval-1".to_owned(),
+                    request_id: "approval-request-1".to_owned(),
+                    event_id: "approval-event-1".to_owned(),
+                    hlc_timestamp: "2026-11-29T00:00:00Z".to_owned(),
+                    correlation_id: "corr-1".to_owned(),
+                    causation_id: Some("corr-1".to_owned()),
+                    requested_at: "2026-11-29T00:00:00Z".to_owned(),
+                },
+            ),
+            Err(StoreError::Busy)
+        ));
+        let commit = store.0.lock().expect("capture mutex").take().unwrap();
+        assert_eq!(commit.approval.status, "PENDING");
+        assert_eq!(
+            commit.approval.requested_by_attempt.as_deref(),
+            Some("attempt-1")
+        );
+        assert_eq!(commit.approval.kind, CORE_FILE_REPLACE_CAPABILITY_ID);
+    }
+
     #[test]
     fn core_file_replacement_is_a_deterministic_local_action_requiring_exact_approval() {
         let (engine, mut request, mut context) = task_attempt_fixture();
         let operation = OperationId::from(CORE_FILE_REPLACE_CAPABILITY_ID);
-        let capability = CapabilityRef {
-            capability_id: CORE_FILE_REPLACE_CAPABILITY_ID.into(),
-            identity_kind: CapabilityIdentityKind::CoreBuiltin,
-            source: CORE_FILE_REPLACE_CAPABILITY_SOURCE.into(),
-            package_version: None,
-            digest: CORE_FILE_REPLACE_CAPABILITY_DIGEST.into(),
-            component: Some(CORE_FILE_REPLACE_CAPABILITY_ID.into()),
-        };
+        let capability = core_file_replace_capability_ref();
         assert!(capability.validate());
 
         context.grant_capability_ref = capability.clone();
@@ -1946,5 +2346,210 @@ mod tests {
             evaluation.details().action_digest,
             digest_serializable(&ActionDigestInput::from(&request))
         );
+    }
+
+    #[test]
+    fn request_approval_for_core_file_replace_binds_closed_target_digest() {
+        let (policy, mut request, mut current) = task_attempt_fixture();
+        current.principal.kind = PrincipalKind::Agent;
+        current.principal.principal_id = PrincipalId::from("agent-1");
+        let capability = core_file_replace_capability_ref();
+        let operation = OperationId::from(CORE_FILE_REPLACE_CAPABILITY_ID);
+        let target = serde_json::json!({
+            "kind": "FILE_REPLACEMENT",
+            "workspace_root_id": "root-1",
+            "target_relative_path": "src/main.rs",
+            "base_revision_digest": format!("sha256:{}", "a".repeat(64)),
+            "content": {
+                "workspace_id": "workspace-1",
+                "resource_id": "resource-1",
+                "revision_id": "revision-1"
+            },
+            "content_digest": format!("sha256:{}", "b".repeat(64)),
+            "content_bytes": 12,
+            "plan_action_digest": format!("sha256:{}", "c".repeat(64)),
+        });
+        let target_digest = file_replacement_target_digest(&target);
+        current.grant_capability_ref = capability.clone();
+        current.activation_capability_ref = capability.clone();
+        current.capability_ref = capability.clone();
+        current.operation = operation.clone();
+        current.grant_allowed_operations = vec![operation.clone()];
+        current.execution_method = ExecutionMethod::DeterministicLocal;
+        current.target_digest = target_digest.clone();
+        current.effect_id = Some(EffectId::from("effect-1"));
+        request.principal = current.principal.clone();
+        request.capability_ref = capability;
+        request.operation = operation;
+        request.execution_method = ExecutionMethod::DeterministicLocal;
+        request.target_digest = target_digest.clone();
+        request.effect_id = Some(EffectId::from("effect-1"));
+        request.request_digest = current.digest_for(&request);
+        current.request_digest = request.request_digest.clone();
+
+        let store = CaptureApprovalStore::default();
+        assert!(matches!(
+            request_approval(&store, &policy, &request, &current, approval_envelope()),
+            Err(StoreError::Busy)
+        ));
+        let commit = store.0.lock().expect("capture mutex").take().unwrap();
+        assert_eq!(commit.approval.kind, CORE_FILE_REPLACE_CAPABILITY_ID);
+        assert_eq!(
+            commit.approval.requested_by_attempt.as_deref(),
+            Some("attempt-1")
+        );
+        assert_eq!(commit.approval.target_ref["target_digest"], target_digest);
+        assert_eq!(
+            commit.approval.target_ref["execution_method"],
+            "DETERMINISTIC_LOCAL"
+        );
+        assert_eq!(commit.approval.target_ref["effect_id"], "effect-1");
+        assert_eq!(
+            commit.approval.target_ref["capability_ref"]["identity_kind"],
+            "CORE_BUILTIN"
+        );
+        assert_eq!(
+            commit.approval.action_digest,
+            approval_action_digest(&request).unwrap()
+        );
+    }
+
+    #[test]
+    fn trust_requested_file_replace_approval_binds_for_runtime_require_approved() {
+        use crate::task_attempt_service::{
+            file_write_attempt_scope_digest, require_approved_file_write_approval,
+        };
+        use time::OffsetDateTime;
+        use time::format_description::well_known::Rfc3339;
+
+        let (policy, mut request, mut current) = task_attempt_fixture();
+        current.principal.kind = PrincipalKind::Agent;
+        current.principal.principal_id = PrincipalId::from("agent-1");
+        let capability = core_file_replace_capability_ref();
+        let operation = OperationId::from(CORE_FILE_REPLACE_CAPABILITY_ID);
+        let target = serde_json::json!({
+            "kind": "FILE_REPLACEMENT",
+            "workspace_root_id": "root-1",
+            "target_relative_path": "answer.txt",
+            "base_revision_digest": format!("sha256:{}", "a".repeat(64)),
+            "content": {
+                "workspace_id": "workspace-1",
+                "resource_id": "resource-1",
+                "revision_id": "revision-1"
+            },
+            "content_digest": format!("sha256:{}", "b".repeat(64)),
+            "content_bytes": 12,
+            "plan_action_digest": format!("sha256:{}", "c".repeat(64)),
+        });
+        let target_digest = file_replacement_target_digest(&target);
+        current.grant_capability_ref = capability.clone();
+        current.activation_capability_ref = capability.clone();
+        current.capability_ref = capability.clone();
+        current.operation = operation.clone();
+        current.grant_allowed_operations = vec![operation.clone()];
+        current.execution_method = ExecutionMethod::DeterministicLocal;
+        current.target_digest = target_digest.clone();
+        current.effect_id = Some(EffectId::from("effect-1"));
+        request.principal = current.principal.clone();
+        request.capability_ref = capability;
+        request.operation = operation;
+        request.execution_method = ExecutionMethod::DeterministicLocal;
+        request.target_digest = target_digest;
+        request.effect_id = Some(EffectId::from("effect-1"));
+        request.request_digest = current.digest_for(&request);
+        current.request_digest = request.request_digest.clone();
+
+        let store = CaptureApprovalStore::default();
+        // Envelope clock must be within Approval TTL of the Runtime require_approved `now`.
+        let envelope = ApprovalRequestEnvelope {
+            approval_id: "approval-1".to_owned(),
+            request_id: "approval-request-1".to_owned(),
+            event_id: "approval-event-1".to_owned(),
+            hlc_timestamp: "2026-11-29T00:00:00Z".to_owned(),
+            correlation_id: "corr-1".to_owned(),
+            causation_id: Some("corr-1".to_owned()),
+            requested_at: "2026-11-29T00:00:00Z".to_owned(),
+        };
+        assert!(matches!(
+            request_approval(&store, &policy, &request, &current, envelope),
+            Err(StoreError::Busy)
+        ));
+        let mut approval = store
+            .0
+            .lock()
+            .expect("capture mutex")
+            .take()
+            .unwrap()
+            .approval;
+        approval.status = "APPROVED".to_owned();
+        approval.resolved_at = Some("2026-11-29T00:01:00Z".to_owned());
+        let scope_digest =
+            file_write_attempt_scope_digest("workspace-1", "task-1", "attempt-1").expect("scope");
+        let now = OffsetDateTime::parse("2026-11-29T00:02:00Z", &Rfc3339).expect("now");
+        require_approved_file_write_approval(
+            &approval,
+            "task-1",
+            "attempt-1",
+            &target,
+            &scope_digest,
+            now,
+        )
+        .expect("Trust-produced Approval must bind for Runtime require_approved");
+    }
+
+    fn golden_write_policy_input() -> GoldenWritePolicyInput {
+        GoldenWritePolicyInput {
+            workspace_id: "workspace-1".to_owned(),
+            owner_principal_id: "principal-1".to_owned(),
+            runtime_id: "runtime-1".to_owned(),
+            runtime_incarnation_id: "incarnation-1".to_owned(),
+            connection_id: "connection-1".to_owned(),
+            connection_status: "CONNECTED".to_owned(),
+            invocation_id: "inv_golden_write_1".to_owned(),
+            action_digest: digest_bytes(b"golden-write-action"),
+            approval_status: Some(ApprovalStatus::Approved),
+            execution_method: ExecutionMethod::StructuredApi,
+        }
+    }
+
+    #[test]
+    fn golden_write_policy_requires_approval_when_connected_and_structured_api() {
+        let policy = PolicyEngine::core_v1();
+        let eval = evaluate_golden_write_policy(&policy, &golden_write_policy_input());
+        assert!(matches!(eval, PolicyEvaluation::Versioned(_)));
+        assert_eq!(eval.decision(), DecisionKind::RequireApproval);
+        assert_eq!(eval.reason_code(), ReasonCode::ApprovalRequired);
+    }
+
+    #[test]
+    fn golden_write_policy_fails_closed_on_revoked_connection_bad_method_or_denied_approval() {
+        let policy = PolicyEngine::core_v1();
+
+        let mut revoked = golden_write_policy_input();
+        revoked.connection_status = "REVOKED".to_owned();
+        let eval_revoked = evaluate_golden_write_policy(&policy, &revoked);
+        assert_eq!(eval_revoked.decision(), DecisionKind::Deny);
+        assert_eq!(eval_revoked.reason_code(), ReasonCode::GrantNotActive);
+
+        let mut bad_method = golden_write_policy_input();
+        bad_method.execution_method = ExecutionMethod::ScreenComputerUse;
+        let eval_method = evaluate_golden_write_policy(&policy, &bad_method);
+        assert_eq!(eval_method.decision(), DecisionKind::Deny);
+        assert_eq!(
+            eval_method.reason_code(),
+            ReasonCode::ExecutionMethodNotAllowed
+        );
+
+        let mut denied_approval = golden_write_policy_input();
+        denied_approval.approval_status = Some(ApprovalStatus::Denied);
+        let eval_denied = evaluate_golden_write_policy(&policy, &denied_approval);
+        assert_eq!(eval_denied.decision(), DecisionKind::Deny);
+        assert_eq!(eval_denied.reason_code(), ReasonCode::ApprovalDenied);
+
+        let mut bad_digest = golden_write_policy_input();
+        bad_digest.action_digest = "not-a-sha256-digest".to_owned();
+        let eval_digest = evaluate_golden_write_policy(&policy, &bad_digest);
+        assert_eq!(eval_digest.decision(), DecisionKind::Deny);
+        assert_eq!(eval_digest.reason_code(), ReasonCode::RequestDigestMismatch);
     }
 }

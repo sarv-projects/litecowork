@@ -81,6 +81,28 @@ impl ConversationStore for SqliteConversationStore {
 
         let state_bytes = canonical_json(&commit.conversation)?;
         let request_digest = digest(&canonical_json(&commit.request.request_payload)?);
+        let principal_id = commit.request.principal_id.clone();
+        let request_id = commit.request.request_id.clone();
+        let precheck_digest = request_digest.clone();
+        if let Some(replay) = self.run(move |connection| {
+            let transaction = connection.transaction().map_err(map_database_error)?;
+            let replay = verify_request_receipt::<Value>(
+                &transaction,
+                &principal_id,
+                &request_id,
+                &precheck_digest,
+            )?
+            .map(|value| {
+                serde_json::from_value::<CommittedConversation>(value).map_err(|_| {
+                    StoreError::Integrity("Conversation idempotency receipt is invalid".to_owned())
+                })
+            })
+            .transpose()?;
+            transaction.commit().map_err(map_database_error)?;
+            Ok(replay)
+        })? {
+            return Ok(replay);
+        }
         let blobs = Arc::clone(&self.store.inner.blobs);
         // BlobStore I/O stays outside Immediate so WAL writers are not blocked on disk.
         let blob = blobs.put(

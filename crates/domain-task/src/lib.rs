@@ -105,6 +105,12 @@ pub use lead_handoff_packet::{
     PreparedLeadHandoffPacket, prepare_lead_handoff_packet,
 };
 
+mod checkpoint;
+pub use checkpoint::{
+    CheckpointError, CheckpointKind, CheckpointStatus, TaskCheckpoint, TaskCheckpointSummary,
+    validate_checkpoint_sequence,
+};
+
 use domain_workspace::EventContext;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

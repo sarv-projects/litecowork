@@ -43,21 +43,21 @@ const DIRECTORY_TYPE: u32 = 0o040000;
 #[cfg(target_os = "linux")]
 // The compatibility collector retains one O_PATH descriptor per file and remains capped.
 const MAX_RETAINED_SCAN_ENTRIES: usize = 64;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 // Streaming traversal keeps one directory stream and one directory handle per level.
 // A hard depth limit bounds both descriptor use and recursive stack depth.
 const MAX_SCAN_DEPTH: usize = 64;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 // Server-owned ceiling for streaming callers. Individual routes may choose lower limits,
 // but no caller can turn a metadata traversal into an unbounded directory walk.
 const MAX_SCAN_ENTRIES: usize = 10_000;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 const MAX_SCAN_LOCATOR_BYTES: usize = 16 * 1024 * 1024;
 
 // Windows entries marked as reparse points (symlinks, junctions, mount points, and other
-// providers) are never eligible for traversal. This predicate is intentionally separate
-// from a Windows scanner: traversal remains unsupported until the daemon has a qualified
-// handle-relative open API that can enforce this check without a path-replacement race.
+// providers) are never eligible for traversal. Live Windows traversal is implemented
+// via handle-relative `NtCreateFile(RootDirectory + OBJ_DONT_REPARSE)` inside
+// `windows-local-security` and enforces this invariant without path-replacement races.
 #[cfg(any(target_os = "windows", test))]
 const WINDOWS_FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 
@@ -849,9 +849,27 @@ impl RawLocalFileIdentity {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "windows")]
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) struct RawLocalFileIdentity {
+    volume_serial_number: u64,
+    file_id: [u8; 16],
+}
+
+#[cfg(target_os = "windows")]
+impl RawLocalFileIdentity {
+    pub(crate) const fn volume_serial_number(&self) -> u64 {
+        self.volume_serial_number
+    }
+
+    pub(crate) const fn file_id(&self) -> [u8; 16] {
+        self.file_id
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[cfg_attr(
-    not(test),
+    all(not(test), target_os = "macos"),
     expect(
         dead_code,
         reason = "scanner primitives are intentionally isolated until the durable WorldIndexer port is integrated"
@@ -861,6 +879,7 @@ pub(crate) struct LocalFileScanEntry {
     relative_locator: Vec<u8>,
     display_basename: String,
     identity: RawLocalFileIdentity,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     mount_id: u64,
     size_bytes: u64,
     modified_at: Option<String>,
@@ -868,7 +887,7 @@ pub(crate) struct LocalFileScanEntry {
     file_handle: rustix::fd::OwnedFd,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl LocalFileScanEntry {
     pub(crate) fn relative_locator(&self) -> &[u8] {
         &self.relative_locator
@@ -891,7 +910,7 @@ impl LocalFileScanEntry {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 impl fmt::Debug for LocalFileScanEntry {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -904,12 +923,12 @@ impl fmt::Debug for LocalFileScanEntry {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[cfg_attr(
     all(not(test), target_os = "macos"),
     expect(
         dead_code,
-        reason = "streaming metadata scanning is not qualified on macOS"
+        reason = "scanner primitives are intentionally isolated until the durable WorldIndexer port is integrated"
     )
 )]
 pub(crate) struct LocalFileScanLimits {
@@ -918,12 +937,12 @@ pub(crate) struct LocalFileScanLimits {
     max_locator_bytes: usize,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[cfg_attr(
     all(not(test), target_os = "macos"),
     expect(
         dead_code,
-        reason = "streaming metadata scanning is not qualified on macOS"
+        reason = "scanner primitives are intentionally isolated until the durable WorldIndexer port is integrated"
     )
 )]
 impl LocalFileScanLimits {
@@ -940,12 +959,12 @@ impl LocalFileScanLimits {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[cfg_attr(
     all(not(test), target_os = "macos"),
     expect(
         dead_code,
-        reason = "streaming metadata scanning is not qualified on macOS"
+        reason = "scanner primitives are intentionally isolated until the durable WorldIndexer port is integrated"
     )
 )]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -963,12 +982,12 @@ pub(crate) enum LocalFileScanError {
     UnsupportedPlatform,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 #[cfg_attr(
     all(not(test), target_os = "macos"),
     expect(
         dead_code,
-        reason = "streaming metadata scanning is not qualified on macOS"
+        reason = "scanner primitives are intentionally isolated until the durable WorldIndexer port is integrated"
     )
 )]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1673,7 +1692,7 @@ fn read_bounded_file_inner(
     Ok(content)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn excluded_root_entry(name: &[u8]) -> bool {
     let normalized = name.iter().map(u8::to_ascii_lowercase).collect::<Vec<_>>();
     const EXCLUDED_DIRECTORIES: [&[u8]; 11] = [
@@ -1869,6 +1888,144 @@ pub(crate) fn scan_regular_files(
     // macOS currently has no qualified metadata-only handle path in this adapter.
     // Fail closed rather than opening an attacker-swapped device or special file.
     Err(LocalFileScanError::UnsupportedPlatform)
+}
+
+/// Enumerates regular files beneath the verified Windows directory handle using
+/// strictly handle-relative, no-reparse traversal (`NtCreateFile(RootDirectory + OBJ_DONT_REPARSE)`
+/// and `GetFileInformationByHandleEx(FileFullDirectoryInfo)` in `windows-local-security`).
+#[cfg(target_os = "windows")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "scanner primitives are intentionally isolated until the durable WorldIndexer port is integrated"
+    )
+)]
+pub(crate) fn scan_regular_files(
+    selection: &OpenedDirectorySelection,
+    limits: LocalFileScanLimits,
+) -> Result<Vec<LocalFileScanEntry>, LocalFileScanError> {
+    let mut entries = Vec::new();
+    visit_regular_files(selection, limits, || false, |entry| {
+        entries.push(LocalFileScanEntry {
+            relative_locator: entry.relative_locator.clone(),
+            display_basename: entry.display_basename.clone(),
+            identity: entry.identity,
+            size_bytes: entry.size_bytes,
+            modified_at: entry.modified_at.clone(),
+        });
+        Ok(())
+    })?;
+    Ok(entries)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn visit_regular_files<F, C>(
+    selection: &OpenedDirectorySelection,
+    limits: LocalFileScanLimits,
+    mut is_cancelled: C,
+    mut visitor: F,
+) -> Result<LocalFileScanSummary, LocalFileScanError>
+where
+    F: FnMut(&LocalFileScanEntry) -> Result<(), LocalFileScanError>,
+    C: FnMut() -> bool,
+{
+    if limits.max_depth == 0
+        || limits.max_depth > MAX_SCAN_DEPTH
+        || limits.max_entries == 0
+        || limits.max_entries > MAX_SCAN_ENTRIES
+        || limits.max_locator_bytes == 0
+        || limits.max_locator_bytes > MAX_SCAN_LOCATOR_BYTES
+    {
+        return Err(LocalFileScanError::InvalidLimits);
+    }
+    if is_cancelled() {
+        return Err(LocalFileScanError::Cancelled);
+    }
+    selection
+        .revalidate()
+        .map_err(|_| LocalFileScanError::RootChanged)?;
+
+    let scanned = selection
+        .handle
+        .scan_regular_files_without_reparse_bounded(limits.max_depth, limits.max_entries)
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidInput {
+                LocalFileScanError::InvalidLimits
+            } else if error.to_string().contains("budget exceeded") {
+                LocalFileScanError::BudgetExceeded
+            } else {
+                LocalFileScanError::ReadFailed
+            }
+        })?;
+
+    let mut summary = LocalFileScanSummary::default();
+    let mut visited_path_bytes = 0usize;
+    for item in scanned {
+        if is_cancelled() {
+            return Err(LocalFileScanError::Cancelled);
+        }
+        if item
+            .relative_path
+            .split('/')
+            .any(|segment| excluded_root_entry(segment.as_bytes()))
+        {
+            continue;
+        }
+        let locator_bytes = item.relative_path.into_bytes();
+        visited_path_bytes = visited_path_bytes
+            .checked_add(locator_bytes.len())
+            .filter(|total| *total <= limits.max_locator_bytes)
+            .ok_or(LocalFileScanError::BudgetExceeded)?;
+
+        let display_basename = item
+            .file_name
+            .chars()
+            .map(|ch| if ch.is_control() { '\u{fffd}' } else { ch })
+            .collect();
+        let entry = LocalFileScanEntry {
+            relative_locator: locator_bytes,
+            display_basename,
+            identity: RawLocalFileIdentity {
+                volume_serial_number: item.volume_serial_number,
+                file_id: item.file_id,
+            },
+            size_bytes: item.size_bytes,
+            modified_at: windows_filetime_to_rfc3339(item.modified_filetime),
+        };
+        summary.entries_visited = summary
+            .entries_visited
+            .checked_add(1)
+            .ok_or(LocalFileScanError::BudgetExceeded)?;
+        summary.files_visited = summary
+            .files_visited
+            .checked_add(1)
+            .ok_or(LocalFileScanError::BudgetExceeded)?;
+        visitor(&entry)?;
+    }
+
+    if is_cancelled() {
+        return Err(LocalFileScanError::Cancelled);
+    }
+    selection
+        .revalidate()
+        .map_err(|_| LocalFileScanError::RootChanged)?;
+    Ok(summary)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_filetime_to_rfc3339(filetime_100ns: i64) -> Option<String> {
+    use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+    const WINDOWS_TO_UNIX_EPOCH_100NS: i128 = 116_444_736_000_000_000;
+    if filetime_100ns <= 0 {
+        return None;
+    }
+    let unix_nanos = (i128::from(filetime_100ns) - WINDOWS_TO_UNIX_EPOCH_100NS).checked_mul(100)?;
+    OffsetDateTime::from_unix_timestamp_nanos(unix_nanos)
+        .ok()?
+        .format(&Rfc3339)
+        .ok()
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -3031,5 +3188,72 @@ mod windows_workspace_root_revalidation_tests {
         ] {
             assert!(reopen_saved_directory(locator, name).is_err());
         }
+    }
+
+    #[test]
+    fn windows_scan_regular_files_discovers_nested_files_with_relative_paths_and_metadata() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let selected = temporary.path().join("selected");
+        fs::create_dir_all(selected.join("nested").join("deep"))
+            .expect("create nested directories");
+        fs::write(selected.join("top.txt"), b"top").expect("write top file");
+        fs::write(selected.join("nested").join("deep").join("secret-name.txt"), b"nested")
+            .expect("write nested file");
+        fs::write(selected.join(".env"), b"excluded-secret").expect("write excluded file");
+
+        let opened = open_selected_directory(&selected).expect("open selected folder");
+        let entries = super::scan_regular_files(&opened, super::LocalFileScanLimits::new(8, 64, 4096))
+            .expect("scan regular files on Windows without reparse");
+
+        let mut locators = entries
+            .iter()
+            .map(|entry| entry.relative_locator())
+            .collect::<Vec<_>>();
+        locators.sort_unstable();
+
+        assert_eq!(
+            locators,
+            vec![
+                b"nested/deep/secret-name.txt".as_slice(),
+                b"top.txt".as_slice(),
+            ]
+        );
+        let nested = entries
+            .iter()
+            .find(|entry| entry.display_basename() == "secret-name.txt")
+            .expect("nested regular file entry");
+        assert_eq!(nested.size_bytes(), 6);
+        assert_ne!(nested.identity().file_id(), [0u8; 16]);
+        assert!(nested.identity().volume_serial_number() != 0);
+        assert!(nested.modified_at().is_some());
+        assert!(!format!("{nested:?}").contains("secret-name.txt"));
+    }
+
+    #[test]
+    fn windows_scan_regular_files_skips_junctions_and_never_traverses_outside_root() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let selected = temporary.path().join("selected");
+        let outside = temporary.path().join("outside");
+        fs::create_dir(&selected).expect("create selected folder");
+        fs::create_dir(&outside).expect("create outside folder");
+        fs::write(selected.join("inside.txt"), b"inside").expect("write in-root file");
+        fs::write(outside.join("secret.txt"), b"outside-secret").expect("write outside file");
+
+        let junction = selected.join("linked-directory");
+        let mklink = std::process::Command::new("cmd.exe")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside)
+            .output()
+            .expect("create Windows directory junction");
+        assert!(mklink.status.success(), "mklink /J failed");
+
+        let opened = open_selected_directory(&selected).expect("open selected folder");
+        let entries = super::scan_regular_files(&opened, super::LocalFileScanLimits::new(8, 64, 4096))
+            .expect("scan selected folder containing junction");
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].relative_locator(), b"inside.txt");
+        assert_eq!(entries[0].display_basename(), "inside.txt");
     }
 }

@@ -700,7 +700,7 @@ function resourceUploadReceiptKey(args: InvokeArgs): string {
 function handleWorkspaceAppInvoke(command: string, args: InvokeArgs): unknown {
   if (command === "get_runtime_status") {
     state.appRuntimeStatusCalls += 1;
-    if (state.appScenario === "runtime-refresh-failure" && state.appRuntimeStatusCalls > 1) {
+    if (state.appScenario === "runtime-refresh-failure" && state.appRuntimeStatusCalls > 2) {
       return Promise.reject(new Error("Rendered harness Runtime status probe failed."));
     }
     return appRuntimeStatus();
@@ -1316,7 +1316,11 @@ mockIPC((rawCommand, rawArgs) => {
     };
     return null;
   }
-  if (command === "acknowledge_conversation_stream_frame" || command === "unsubscribe_conversation_stream") return null;
+  if (command === "acknowledge_conversation_stream_frame") return null;
+  if (command === "unsubscribe_conversation_stream") {
+    if (state.activeStream?.sessionId === String(args.sessionId)) state.activeStream = null;
+    return null;
+  }
   if (command === "list_needs_you") return { items: [], nextCursor: null };
   if (command === "list_workspace_live_conversation_permissions") {
     return { workspace_id: String(args.workspaceId), items: [] };
@@ -1479,6 +1483,7 @@ function Harness() {
       setPresentationFixture(null);
       setShowMarkdownPreview(false);
       setAgentCatalogFixture(null);
+      state.appScenario = null;
       setShowProductionApp(false);
       state.contextDocumentDeletionBeginCalls = 0;
       state.contextDocumentDeletionStatusReads = 0;
@@ -1537,6 +1542,7 @@ function Harness() {
       return true;
     },
     activateLibraryNavigationGuard() {
+      state.appScenario = null;
       state.resourceReadDeferral = null;
       state.resourcePending.clear();
       state.resourcePreviewDeferred.clear();
@@ -1547,6 +1553,8 @@ function Harness() {
       };
       state.resourceCommitMode = "success";
       state.resourceCommitPending = [];
+      state.resourceUploadSession = null;
+      setShowProductionApp(false);
       setShowLibraryNavigationGuard(true);
       return true;
     },
@@ -1903,6 +1911,28 @@ function Harness() {
       state.f90ProgressReadPending = [];
       state.f90CorruptNextRangeRead = scenario === "resource-upload-ambiguous-chunk-bad-range";
       state.f90CommittedResource = null;
+      state.resourceReadDeferral = null;
+      state.resourcePending.clear();
+      state.resourcePreviewDeferred.clear();
+      state.resourcePreviewPending.clear();
+      state.resourceCommitMode = "success";
+      state.resourceCommitPending = [];
+      state.resourceUploadSession = null;
+      state.contextDocumentDeletionBeginCalls = 0;
+      state.contextDocumentDeletionStatusReads = 0;
+      state.contextDocumentDeletionFirstStatus = "ACTIVE";
+      state.contextDocumentDeletionDetailReadFailures = 0;
+      state.contextDocumentDeletionStaleDetailStatusReads = 0;
+      resourceDetails["resource-a"] = {
+        ...resourceDetails["resource-a"], currentRevisionId: "revision-a1", version: 1,
+        contextDocument: { kind: "WORKSPACE_NOTES", status: "ACTIVE", owner_ref: { kind: "WORKSPACE", workspace_id: "workspace-a" } },
+      };
+      resourceDetails["resource-b"] = {
+        ...resourceDetails["resource-b"], currentRevisionId: "revision-b1", version: 1,
+      };
+      state.activeConversationTurn = null;
+      state.conversationActivity = null;
+      state.activeStream = null;
       state.calls.length = 0;
       localStorage.removeItem("litecowork.selectedWorkspaceId");
       localStorage.removeItem("litecowork.resourceUploadResume.v1");

@@ -1192,19 +1192,7 @@ impl OpenCodeEventStream {
                 }
                 let data = match serde_json::from_slice(&self.event_data) {
                     Ok(data) => data,
-                    Err(error) => {
-                        // Temporary host-gated diagnosis for Batch 5 SSE InvalidResponse.
-                        let preview = String::from_utf8_lossy(&self.event_data);
-                        let preview: String = preview.chars().take(240).collect();
-                        eprintln!(
-                            "{}",
-                            serde_json::json!({
-                                "event": "opencode.sse.invalid_json",
-                                "parse_error": error.to_string(),
-                                "bytes": self.event_data.len(),
-                                "preview": preview,
-                            })
-                        );
+                    Err(_) => {
                         self.event_data.clear();
                         self.event_type = None;
                         self.event_id = None;

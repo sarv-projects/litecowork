@@ -34,7 +34,7 @@ Follow the owner retention rules. Purge removes future visibility of payload byt
 
 ## Migration
 
-One additive migration, allocated `docs/schemas/sqlite-v40.sql` (TASKS T01; see the Migration allocation in docs/LITECOWORK-BUILD-TASKS.md; shifted after Feature 006 wired v37/v38). No migration exists today.
+One additive migration, `docs/schemas/sqlite-v40.sql` (TASKS T01; see the Migration allocation in docs/LITECOWORK-BUILD-TASKS.md), was wired on 2026-12-06 (`SCHEMA_VERSION = 40` in `crates/storage-sqlite/src/lib.rs`, following `sqlite-v39.sql` for 003-T09), activating nullable `Artifact` source Conversation columns (`source_conversation_id`, `source_message_id`) and `artifact_export_receipts`.
 
 ## Current implementation boundary (2026-11-06, re-checked 2026-11-09)
 

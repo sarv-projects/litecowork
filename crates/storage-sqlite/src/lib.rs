@@ -147,12 +147,13 @@ use std::{
     time::{Duration, Instant},
 };
 use storage_core::{
-    ActivateConversationAgentSession, ActivateTaskPlanningSession, AgentBindingCreateRequest,
-    AgentBindingDisableRequest, AgentBindingEnableRequest, AgentBindingRecord, AgentCatalogStore,
-    AgentEndpointRecord, AgentEndpointViewRecord, AgentHostInstanceRecord, AgentHostStore,
-    AgentProfileRecord, AgentProfileViewRecord, AgentSessionRecord, AgentSessionStore,
-    AggregateStateRef, AutomationTaskAdmission, BlobPurpose, BlobRef, BlobStore,
-    CommittedAgentBinding, CommittedAgentSession, CommittedContextDocumentStatus,
+    ActivateAttemptExecutionSession, ActivateConversationAgentSession, ActivateTaskPlanningSession,
+    AgentBindingCreateRequest, AgentBindingDisableRequest, AgentBindingEnableRequest,
+    AgentBindingRecord, AgentCatalogStore, AgentEndpointRecord, AgentEndpointViewRecord,
+    AgentHostInstanceRecord, AgentHostStore, AgentProfileRecord, AgentProfileViewRecord,
+    AgentSessionRecord, AgentSessionStore, AggregateStateRef, AttemptRecord,
+    AutomationTaskAdmission, BlobPurpose, BlobRef, BlobStore, CommittedAgentBinding,
+    CommittedAgentSession, CommittedAttemptExecutionActivation, CommittedContextDocumentStatus,
     CommittedConversationActivation, CommittedPlanningActivation, CommittedResource,
     CommittedResourceUpload, CommittedTaskLeadHandoff, CommittedTaskSpecRevision,
     CommittedWorkspace, CommittedWorkspaceInstructionRevision, CommittedWorkspaceRoot,
@@ -242,7 +243,9 @@ const SQLITE_V35_DDL: &str = include_str!("../../../docs/schemas/sqlite-v35.sql"
 const SQLITE_V36_DDL: &str = include_str!("../../../docs/schemas/sqlite-v36.sql");
 const SQLITE_V37_DDL: &str = include_str!("../../../docs/schemas/sqlite-v37.sql");
 const SQLITE_V38_DDL: &str = include_str!("../../../docs/schemas/sqlite-v38.sql");
-const SCHEMA_VERSION: i64 = 38;
+const SQLITE_V39_DDL: &str = include_str!("../../../docs/schemas/sqlite-v39.sql");
+const SQLITE_V40_DDL: &str = include_str!("../../../docs/schemas/sqlite-v40.sql");
+const SCHEMA_VERSION: i64 = 40;
 const V3_SCHEMA_VERSION: i64 = 3;
 const V4_SCHEMA_VERSION: i64 = 4;
 const V5_SCHEMA_VERSION: i64 = 5;
@@ -279,6 +282,8 @@ const V35_SCHEMA_VERSION: i64 = 35;
 const V36_SCHEMA_VERSION: i64 = 36;
 const V37_SCHEMA_VERSION: i64 = 37;
 const V38_SCHEMA_VERSION: i64 = 38;
+const V39_SCHEMA_VERSION: i64 = 39;
+const V40_SCHEMA_VERSION: i64 = 40;
 
 /// Fail closed unless Runtime passed a structural IsolationAttestation proof that
 /// matches the planning session identity and reports all four dimensions ENFORCED
@@ -351,6 +356,8 @@ const V35_MIGRATION_NAME: &str = "agent_auth_observations_v35";
 const V36_MIGRATION_NAME: &str = "agent_credential_submission_receipts_v36";
 const V37_MIGRATION_NAME: &str = "connection_auth_attempts_v37";
 const V38_MIGRATION_NAME: &str = "connector_read_invocation_dispatch_v38";
+const V39_MIGRATION_NAME: &str = "context_attachments_retrieval_receipts_v39";
+const V40_MIGRATION_NAME: &str = "artifact_conversation_origin_export_receipts_v40";
 #[cfg(test)]
 const MIGRATION_NAME: &str = V1_MIGRATION_NAME; // version-one compatibility for schema baseline assertions
 const STATE_MEDIA_TYPE: &str = "application/vnd.litecowork.aggregate-state+json";
@@ -974,6 +981,14 @@ enum Command {
         session_state_ref: AggregateStateRef,
         task_state_ref: Option<AggregateStateRef>,
         reply: mpsc::Sender<Result<CommittedPlanningActivation, StoreError>>,
+    },
+    ActivateAttemptExecutionSession {
+        activation: ActivateAttemptExecutionSession,
+        session: AgentSessionRecord,
+        attempt: AttemptRecord,
+        session_state_ref: AggregateStateRef,
+        attempt_state_ref: AggregateStateRef,
+        reply: mpsc::Sender<Result<CommittedAttemptExecutionActivation, StoreError>>,
     },
     CreateAgentHostInstance {
         host: AgentHostInstanceRecord,
@@ -3494,6 +3509,203 @@ impl AgentSessionStore for SqliteWorkspaceStore {
             Command::ListStartingTaskPlanningSessions {
                 workspace_id: workspace_id.to_owned(),
                 limit,
+                reply: reply_sender,
+            },
+            reply_receiver,
+        )
+    }
+
+    fn activate_attempt_execution_session(
+        &self,
+        mut activation: ActivateAttemptExecutionSession,
+    ) -> Result<CommittedAttemptExecutionActivation, StoreError> {
+        activation.occurred_at = canonicalize_utc_timestamp(&activation.occurred_at)?;
+        if activation.expected_session_version == 0
+            || activation.expected_attempt_version == 0
+            || activation.workspace_id.trim().is_empty()
+            || activation.agent_session_id.trim().is_empty()
+            || activation.host_instance_id.trim().is_empty()
+            || activation
+                .native_session_ref
+                .as_ref()
+                .is_some_and(|handle| handle.len() > 4096 || handle.is_empty())
+        {
+            return Err(StoreError::Invalid(
+                "Attempt-execution session activation is invalid".to_owned(),
+            ));
+        }
+        let mut session = self
+            .get_agent_session(&activation.workspace_id, &activation.agent_session_id)?
+            .ok_or(StoreError::NotFound)?;
+        if session.scope_kind != "ATTEMPT_EXECUTION"
+            || session.status != "STARTING"
+            || session.version != activation.expected_session_version
+        {
+            return Err(StoreError::Conflict {
+                expected: Some(activation.expected_session_version),
+                actual: Some(session.version),
+            });
+        }
+        let task_id = session
+            .task_id
+            .clone()
+            .ok_or_else(|| StoreError::Integrity("Attempt session Task is missing".to_owned()))?;
+        let attempt_id = session.attempt_id.clone().ok_or_else(|| {
+            StoreError::Integrity("Attempt session Attempt is missing".to_owned())
+        })?;
+        let task_spec_revision = session.task_spec_revision.ok_or_else(|| {
+            StoreError::Integrity("Attempt session TaskSpec is missing".to_owned())
+        })?;
+        if session.endpoint_id.trim().is_empty() {
+            return Err(StoreError::Integrity(
+                "Attempt session endpoint is missing".to_owned(),
+            ));
+        }
+        let task_for_read = task_id.clone();
+        let attempt_for_read = attempt_id.clone();
+        let (read_sender, read_receiver) = mpsc::channel();
+        let mut attempt = self
+            .execute_command(
+                Command::Operation {
+                    operation: Box::new(move |connection| {
+                        let _ = read_sender.send(execution::load_attempt(
+                            connection,
+                            &task_for_read,
+                            &attempt_for_read,
+                        ));
+                    }),
+                },
+                read_receiver,
+            )?
+            .ok_or(StoreError::NotFound)?;
+        if attempt.version != activation.expected_attempt_version
+            || attempt.status != storage_core::AttemptState::Preparing
+            || attempt.agent_session_id.as_deref() != Some(session.agent_session_id.as_str())
+            || attempt.agent_binding_id != session.agent_binding_id
+            || attempt.runtime_id != session.runtime_id
+            || attempt.runtime_incarnation_id != session.runtime_incarnation_id
+            || attempt.task_id != task_id
+        {
+            return Err(StoreError::Conflict {
+                expected: Some(activation.expected_attempt_version),
+                actual: Some(attempt.version),
+            });
+        }
+
+        session.status = "ACTIVE".to_owned();
+        session.last_event_at = Some(activation.occurred_at.clone());
+        session.version = session
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StoreError::Integrity("AgentSession version exhausted".to_owned()))?;
+        attempt.status = storage_core::AttemptState::Running;
+        attempt.version = attempt
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StoreError::Integrity("Attempt version exhausted".to_owned()))?;
+
+        if activation.session_event.workspace_id != session.workspace_id
+            || activation.session_event.schema_version != 1
+            || activation.session_event.entity_type != "AgentSession"
+            || activation.session_event.entity_id != session.agent_session_id
+            || activation.session_event.event_type != "agent.session.started.v1"
+            || activation.session_event.entity_revision != session.version
+            || activation.session_event.payload
+                != json!({
+                    "agent_session_id": session.agent_session_id,
+                    "scope": {
+                        "kind": "ATTEMPT_EXECUTION",
+                        "task_id": task_id,
+                        "attempt_id": attempt_id,
+                    },
+                    "environment_id": attempt.environment_id,
+                    "agent_binding_id": session.agent_binding_id,
+                    "endpoint_id": session.endpoint_id,
+                    "runtime_id": session.runtime_id,
+                    "runtime_incarnation_id": session.runtime_incarnation_id,
+                    "task_spec_revision": task_spec_revision,
+                    "session_state": "ACTIVE",
+                    "reported_at": activation.occurred_at,
+                })
+        {
+            return Err(StoreError::Invalid(
+                "Attempt-execution session readiness event is inconsistent".to_owned(),
+            ));
+        }
+        if activation.attempt_status_event.workspace_id != activation.workspace_id
+            || activation.attempt_status_event.schema_version != 1
+            || activation.attempt_status_event.entity_type != "Attempt"
+            || activation.attempt_status_event.entity_id != attempt_id
+            || activation.attempt_status_event.event_type != "attempt.status.changed.v1"
+            || activation.attempt_status_event.entity_revision != attempt.version
+            || activation.attempt_status_event.payload
+                != json!({
+                    "attempt_id": attempt_id,
+                    "from": "PREPARING",
+                    "to": "RUNNING",
+                    "reason_code": "SESSION_READY",
+                    "aggregate_version": attempt.version,
+                })
+        {
+            return Err(StoreError::Invalid(
+                "Attempt RUNNING transition event is inconsistent".to_owned(),
+            ));
+        }
+
+        let session_bytes = canonical_json(&session)?;
+        let session_blob = self.inner.blobs.put(
+            &session.workspace_id,
+            BlobPurpose::AggregateState,
+            &session_bytes,
+            "application/vnd.litecowork.agent-session+json",
+        )?;
+        if session_blob.size_bytes != session_bytes.len() as u64
+            || self.inner.blobs.get(
+                &session.workspace_id,
+                BlobPurpose::AggregateState,
+                &session_blob,
+            )? != session_bytes
+        {
+            return Err(StoreError::Integrity(
+                "active AgentSession aggregate state failed blob verification".to_owned(),
+            ));
+        }
+        let session_state_ref = AggregateStateRef {
+            blob: session_blob,
+            entity_revision: session.version,
+            record_schema_version: 1,
+        };
+        let attempt_bytes = canonical_json(&attempt)?;
+        let attempt_blob = self.inner.blobs.put(
+            &activation.workspace_id,
+            BlobPurpose::AggregateState,
+            &attempt_bytes,
+            "application/vnd.litecowork.attempt+json",
+        )?;
+        if attempt_blob.size_bytes != attempt_bytes.len() as u64
+            || self.inner.blobs.get(
+                &activation.workspace_id,
+                BlobPurpose::AggregateState,
+                &attempt_blob,
+            )? != attempt_bytes
+        {
+            return Err(StoreError::Integrity(
+                "running Attempt aggregate state failed blob verification".to_owned(),
+            ));
+        }
+        let attempt_state_ref = AggregateStateRef {
+            blob: attempt_blob,
+            entity_revision: attempt.version,
+            record_schema_version: 1,
+        };
+        let (reply_sender, reply_receiver) = mpsc::channel();
+        self.execute_command(
+            Command::ActivateAttemptExecutionSession {
+                activation,
+                session,
+                attempt,
+                session_state_ref,
+                attempt_state_ref,
                 reply: reply_sender,
             },
             reply_receiver,
@@ -14466,6 +14678,303 @@ fn activate_task_planning_session_transaction(
     })
 }
 
+fn activate_attempt_execution_session_transaction(
+    connection: &mut Connection,
+    activation: ActivateAttemptExecutionSession,
+    session: AgentSessionRecord,
+    attempt: AttemptRecord,
+    session_state_ref: AggregateStateRef,
+    attempt_state_ref: AggregateStateRef,
+) -> Result<CommittedAttemptExecutionActivation, StoreError> {
+    let task_id = session
+        .task_id
+        .as_deref()
+        .ok_or_else(|| StoreError::Invalid("Attempt session Task is missing".to_owned()))?;
+    let attempt_id = session
+        .attempt_id
+        .as_deref()
+        .ok_or_else(|| StoreError::Invalid("Attempt session Attempt is missing".to_owned()))?;
+    let task_spec_revision = session
+        .task_spec_revision
+        .ok_or_else(|| StoreError::Invalid("Attempt session TaskSpec is missing".to_owned()))?;
+    if activation.workspace_id != session.workspace_id
+        || activation.agent_session_id != session.agent_session_id
+        || activation.expected_session_version.checked_add(1) != Some(session.version)
+        || activation.expected_attempt_version.checked_add(1) != Some(attempt.version)
+        || session.scope_kind != "ATTEMPT_EXECUTION"
+        || session.status != "ACTIVE"
+        || session.version != session_state_ref.entity_revision
+        || session_state_ref.record_schema_version != 1
+        || attempt.attempt_id != attempt_id
+        || attempt.task_id != task_id
+        || attempt.status != storage_core::AttemptState::Running
+        || attempt.version != attempt_state_ref.entity_revision
+        || attempt_state_ref.record_schema_version != 1
+        || attempt.agent_session_id.as_deref() != Some(session.agent_session_id.as_str())
+        || attempt.agent_binding_id != session.agent_binding_id
+        || attempt.runtime_id != session.runtime_id
+        || attempt.runtime_incarnation_id != session.runtime_incarnation_id
+    {
+        return Err(StoreError::Invalid(
+            "Attempt-execution session activation state is inconsistent".to_owned(),
+        ));
+    }
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    let current_session: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT status, version FROM agent_sessions
+             WHERE workspace_id = ?1 AND agent_session_id = ?2 AND scope_kind = 'ATTEMPT_EXECUTION'",
+            params![activation.workspace_id, activation.agent_session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map_database_error)?;
+    let Some((session_status, session_version)) = current_session else {
+        return Err(StoreError::NotFound);
+    };
+    let session_version = from_sql_i64(session_version, "AgentSession version")?;
+    if session_status != "STARTING" || session_version != activation.expected_session_version {
+        return Err(StoreError::Conflict {
+            expected: Some(activation.expected_session_version),
+            actual: Some(session_version),
+        });
+    }
+    let current_attempt: Option<(String, i64, String, String, String, Option<String>)> = tx
+        .query_row(
+            "SELECT status, version, agent_binding_id, runtime_id, runtime_incarnation_id, agent_session_id
+             FROM attempts WHERE task_id = ?1 AND attempt_id = ?2",
+            params![task_id, attempt_id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(map_database_error)?;
+    let Some((
+        attempt_status,
+        attempt_version,
+        attempt_binding,
+        attempt_runtime,
+        attempt_incarnation,
+        attempt_session,
+    )) = current_attempt
+    else {
+        return Err(StoreError::NotFound);
+    };
+    let attempt_version = from_sql_i64(attempt_version, "Attempt version")?;
+    if attempt_status != "PREPARING"
+        || attempt_version != activation.expected_attempt_version
+        || attempt_binding != session.agent_binding_id
+        || attempt_runtime != session.runtime_id
+        || attempt_incarnation != session.runtime_incarnation_id
+        || attempt_session.as_deref() != Some(session.agent_session_id.as_str())
+    {
+        return Err(StoreError::Conflict {
+            expected: Some(activation.expected_attempt_version),
+            actual: Some(attempt_version),
+        });
+    }
+    let lease_live: bool = tx
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM execution_leases l
+               WHERE l.attempt_id = ?1
+                 AND l.task_id = ?2
+                 AND l.step_id = ?3
+                 AND l.runtime_id = ?4
+                 AND l.runtime_incarnation_id = ?5
+                 AND l.state = 'ACTIVE'
+                 AND julianday(l.expires_at) > julianday(?6)
+             )",
+            params![
+                attempt_id,
+                task_id,
+                attempt.step_id,
+                session.runtime_id,
+                session.runtime_incarnation_id,
+                activation.occurred_at
+            ],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    if !lease_live {
+        return Err(StoreError::Invalid(
+            "ExecutionLease is expired or inactive for Attempt-execution activation".to_owned(),
+        ));
+    }
+    let step_live: bool = tx
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM steps
+               WHERE task_id = ?1 AND step_id = ?2
+                 AND status = 'RUNNING' AND current_attempt_id = ?3
+             )",
+            params![task_id, attempt.step_id, attempt_id],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    if !step_live {
+        return Err(StoreError::Invalid(
+            "Step is no longer RUNNING for Attempt-execution activation".to_owned(),
+        ));
+    }
+    let task_live: bool = tx
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM tasks t
+               JOIN plan_revisions pr
+                 ON pr.task_id = t.task_id
+                AND pr.revision = t.current_plan_revision
+               WHERE t.task_id = ?1
+                 AND t.workspace_id = ?2
+                 AND t.status = 'RUNNING'
+                 AND pr.task_spec_revision = ?3
+             )",
+            params![task_id, session.workspace_id, to_sql_i64(task_spec_revision, "TaskSpec revision")?],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    if !task_live {
+        return Err(StoreError::Invalid(
+            "Task stopped being eligible during Attempt-execution startup".to_owned(),
+        ));
+    }
+    let host_ready: bool = tx.query_row(
+        "SELECT EXISTS(
+           SELECT 1 FROM agent_host_instances h
+           JOIN runtimes r ON r.runtime_id = h.runtime_id
+           JOIN runtime_incarnations ri
+             ON ri.runtime_id = h.runtime_id
+            AND ri.runtime_incarnation_id = h.runtime_incarnation_id
+           JOIN agent_bindings b ON b.agent_binding_id = ?1
+           JOIN agent_endpoints e
+             ON e.endpoint_id = h.endpoint_id
+            AND e.agent_profile_id = b.agent_profile_id
+           JOIN agent_endpoint_bindings eb
+             ON eb.endpoint_id = h.endpoint_id
+            AND eb.runtime_id = h.runtime_id
+            AND eb.runtime_incarnation_id = h.runtime_incarnation_id
+           JOIN runtime_workspace_bindings rwb
+             ON rwb.runtime_id = h.runtime_id
+            AND rwb.workspace_id = ?6
+            AND rwb.status = 'ACTIVE'
+            AND rwb.revoked_at IS NULL
+           WHERE h.host_instance_id = ?2
+             AND h.runtime_id = ?3
+             AND h.runtime_incarnation_id = ?4
+             AND h.endpoint_id = ?5
+             AND b.agent_profile_id = h.agent_profile_id
+             AND b.workspace_id = ?6
+             AND (b.runtime_id IS NULL OR b.runtime_id = h.runtime_id)
+             AND (json_extract(b.endpoint_selection_policy_json, '$.mode') <> 'PINNED_ENDPOINT'
+                  OR json_extract(b.endpoint_selection_policy_json, '$.endpoint_id') = h.endpoint_id)
+             AND (eb.expires_at IS NULL OR eb.expires_at > ?7)
+             AND r.availability = 'ONLINE'
+             AND r.current_incarnation_id = h.runtime_incarnation_id
+             AND ri.recovery_state = 'READY'
+             AND EXISTS(SELECT 1 FROM json_each(rwb.roles_json) role WHERE role.value = 'EXECUTOR')
+             AND h.state IN ('READY', 'BUSY')
+         )",
+        params![session.agent_binding_id, activation.host_instance_id, session.runtime_id,
+            session.runtime_incarnation_id, session.endpoint_id, session.workspace_id, activation.occurred_at],
+        |row| row.get(0),
+    ).map_err(map_database_error)?;
+    if !host_ready {
+        return Err(StoreError::Invalid(
+            "native host or Runtime is no longer ready for Attempt-execution activation".to_owned(),
+        ));
+    }
+    let session_changed = tx
+        .execute(
+            "UPDATE agent_sessions SET status = 'ACTIVE', last_event_at = ?1, version = ?2
+             WHERE workspace_id = ?3 AND agent_session_id = ?4 AND status = 'STARTING' AND version = ?5",
+            params![
+                activation.occurred_at,
+                to_sql_i64(session.version, "AgentSession version")?,
+                activation.workspace_id,
+                activation.agent_session_id,
+                to_sql_i64(activation.expected_session_version, "AgentSession version")?
+            ],
+        )
+        .map_err(map_database_error)?;
+    if session_changed != 1 {
+        return Err(StoreError::Conflict {
+            expected: Some(activation.expected_session_version),
+            actual: Some(session_version),
+        });
+    }
+    let attempt_changed = tx
+        .execute(
+            "UPDATE attempts SET status = 'RUNNING', version = ?1
+             WHERE task_id = ?2 AND attempt_id = ?3 AND status = 'PREPARING' AND version = ?4",
+            params![
+                to_sql_i64(attempt.version, "Attempt version")?,
+                task_id,
+                attempt_id,
+                to_sql_i64(activation.expected_attempt_version, "Attempt version")?
+            ],
+        )
+        .map_err(map_database_error)?;
+    if attempt_changed != 1 {
+        return Err(StoreError::Conflict {
+            expected: Some(activation.expected_attempt_version),
+            actual: Some(attempt_version),
+        });
+    }
+    let host_changed = tx
+        .execute(
+            "UPDATE agent_host_instances SET state = 'BUSY', last_used_at = ?1, idle_since = NULL
+         WHERE host_instance_id = ?2 AND runtime_id = ?3 AND runtime_incarnation_id = ?4
+           AND endpoint_id = ?5 AND state IN ('READY', 'BUSY')",
+            params![
+                activation.occurred_at,
+                activation.host_instance_id,
+                session.runtime_id,
+                session.runtime_incarnation_id,
+                session.endpoint_id
+            ],
+        )
+        .map_err(map_database_error)?;
+    if host_changed != 1 {
+        return Err(StoreError::Conflict {
+            expected: None,
+            actual: None,
+        });
+    }
+    tx.execute(
+        "INSERT INTO agent_session_host_bindings(agent_session_id, host_instance_id, native_session_ref, bound_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            session.agent_session_id,
+            activation.host_instance_id,
+            activation.native_session_ref,
+            activation.occurred_at
+        ],
+    )
+    .map_err(map_database_error)?;
+    let session_event = insert_domain_event(&tx, activation.session_event, session_state_ref)?;
+    let attempt_status_event =
+        insert_domain_event(&tx, activation.attempt_status_event, attempt_state_ref)?;
+    tx.commit().map_err(map_database_error)?;
+    Ok(CommittedAttemptExecutionActivation {
+        session,
+        session_event,
+        attempt_id: attempt.attempt_id,
+        attempt_status: "RUNNING".to_owned(),
+        attempt_version: attempt.version,
+        attempt_status_event,
+    })
+}
+
 /// The `agent_sessions` columns read by `activate_conversation_agent_session_transaction`.
 type CurrentSessionRow = (
     String,
@@ -21556,6 +22065,23 @@ fn writer_loop(
                             task_state_ref,
                         ));
                     }
+                    Command::ActivateAttemptExecutionSession {
+                        activation,
+                        session,
+                        attempt,
+                        session_state_ref,
+                        attempt_state_ref,
+                        reply,
+                    } => {
+                        let _ = reply.send(activate_attempt_execution_session_transaction(
+                            &mut connection,
+                            activation,
+                            session,
+                            attempt,
+                            session_state_ref,
+                            attempt_state_ref,
+                        ));
+                    }
                     Command::CreateAgentHostInstance { host, reply } => {
                         let _ = reply.send(create_agent_host_instance_transaction(
                             &mut connection,
@@ -22351,7 +22877,9 @@ fn migrate_with_failpoint(
         verify_migration_record(connection, 35, V35_MIGRATION_NAME, SQLITE_V35_DDL, false)?;
         verify_migration_record(connection, 36, V36_MIGRATION_NAME, SQLITE_V36_DDL, false)?;
         verify_migration_record(connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, false)?;
-        verify_migration_record(connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, true)?;
+        verify_migration_record(connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, false)?;
+        verify_migration_record(connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)?;
+        verify_migration_record(connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)?;
         return Ok(());
     }
 
@@ -22706,6 +23234,15 @@ fn migrate_with_failpoint(
                 schema_version == V38_SCHEMA_VERSION,
             )?;
         }
+        if schema_version >= 39 {
+            verify_migration_record(
+                connection,
+                39,
+                V39_MIGRATION_NAME,
+                SQLITE_V39_DDL,
+                schema_version == V39_SCHEMA_VERSION,
+            )?;
+        }
         if schema_version == 1 {
             let transaction = connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -22871,6 +23408,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22899,6 +23438,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22926,6 +23467,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22952,6 +23495,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -22977,6 +23522,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23001,6 +23548,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23024,6 +23573,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23046,6 +23597,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23067,6 +23620,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23087,6 +23642,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23106,6 +23663,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23124,6 +23683,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23141,6 +23702,8 @@ fn migrate_with_failpoint(
             | V36_SCHEMA_VERSION
             | V37_SCHEMA_VERSION
             | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23153,7 +23716,12 @@ fn migrate_with_failpoint(
         migrate_agent_auth_observations(connection, failpoint)?;
     } else if !matches!(
         current_version,
-        V35_SCHEMA_VERSION | V36_SCHEMA_VERSION | V37_SCHEMA_VERSION | V38_SCHEMA_VERSION
+        V35_SCHEMA_VERSION
+            | V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
     ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
@@ -23164,7 +23732,14 @@ fn migrate_with_failpoint(
         .map_err(map_database_error)?;
     if current_version == V35_SCHEMA_VERSION {
         migrate_agent_credential_submission_receipts(connection, failpoint)?;
-    } else if !matches!(current_version, V36_SCHEMA_VERSION | V37_SCHEMA_VERSION | V38_SCHEMA_VERSION) {
+    } else if !matches!(
+        current_version,
+        V36_SCHEMA_VERSION
+            | V37_SCHEMA_VERSION
+            | V38_SCHEMA_VERSION
+            | V39_SCHEMA_VERSION
+            | V40_SCHEMA_VERSION
+    ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
         )));
@@ -23174,7 +23749,10 @@ fn migrate_with_failpoint(
         .map_err(map_database_error)?;
     if current_version == V36_SCHEMA_VERSION {
         migrate_connection_auth_attempts(connection, failpoint)?;
-    } else if !matches!(current_version, V37_SCHEMA_VERSION | V38_SCHEMA_VERSION) {
+    } else if !matches!(
+        current_version,
+        V37_SCHEMA_VERSION | V38_SCHEMA_VERSION | V39_SCHEMA_VERSION | V40_SCHEMA_VERSION
+    ) {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
         )));
@@ -23184,7 +23762,30 @@ fn migrate_with_failpoint(
         .map_err(map_database_error)?;
     if current_version == V37_SCHEMA_VERSION {
         migrate_connector_read_invocation_dispatch(connection, failpoint)?;
-    } else if current_version != V38_SCHEMA_VERSION {
+    } else if !matches!(
+        current_version,
+        V38_SCHEMA_VERSION | V39_SCHEMA_VERSION | V40_SCHEMA_VERSION
+    ) {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V38_SCHEMA_VERSION {
+        migrate_context_attachments_and_retrieval_receipts(connection, failpoint)?;
+    } else if !matches!(current_version, V39_SCHEMA_VERSION | V40_SCHEMA_VERSION) {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V39_SCHEMA_VERSION {
+        migrate_artifact_conversation_origin_and_export_receipts(connection, failpoint)?;
+    } else if current_version != V40_SCHEMA_VERSION {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
         )));
@@ -23211,6 +23812,48 @@ fn migrate_connector_read_invocation_dispatch(
     validate_schema(&transaction)?;
     transaction.commit().map_err(map_database_error)?;
     Ok(())
+}
+
+/// Version thirty-nine adds immutable retrieval_receipts and context_attachments.
+fn migrate_context_attachments_and_retrieval_receipts(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    transaction
+        .execute_batch(SQLITE_V39_DDL)
+        .map_err(map_database_error)?;
+    fail_if(failpoint, Failpoint::DuringV39Migration)?;
+    record_migration(&transaction, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL)?;
+    transaction
+        .pragma_update(None, "user_version", V39_SCHEMA_VERSION)
+        .map_err(map_database_error)?;
+    validate_schema(&transaction)?;
+    transaction.commit().map_err(map_database_error)?;
+    validate_schema(connection)
+}
+
+/// Version forty adds Artifact Conversation origin columns and immutable export receipts.
+fn migrate_artifact_conversation_origin_and_export_receipts(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    transaction
+        .execute_batch(SQLITE_V40_DDL)
+        .map_err(map_database_error)?;
+    fail_if(failpoint, Failpoint::DuringV40Migration)?;
+    record_migration(&transaction, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL)?;
+    transaction
+        .pragma_update(None, "user_version", V40_SCHEMA_VERSION)
+        .map_err(map_database_error)?;
+    validate_schema(&transaction)?;
+    transaction.commit().map_err(map_database_error)?;
+    validate_schema(connection)
 }
 
 /// Version thirty-two adds Conversation control events and owner side notes.
@@ -24693,6 +25336,8 @@ enum Failpoint {
     DuringV36Migration,
     DuringV37Migration,
     DuringV38Migration,
+    DuringV39Migration,
+    DuringV40Migration,
     AfterAggregate,
     AfterSequence,
     AfterEvent,

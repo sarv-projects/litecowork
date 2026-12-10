@@ -1129,7 +1129,7 @@ fn parse_weekday_set(value: &str) -> Result<BTreeSet<u32>, String> {
         if item.is_empty() {
             return Err("rrule BYDAY must not contain empty items".to_owned());
         }
-        if item.len() > 2 && item[..2].chars().all(|c| c.is_ascii_digit()) {
+        if item.chars().count() > 2 && item.chars().take(2).all(|c| c.is_ascii_digit()) {
             return Err("rrule BYDAY ordinal forms are not supported".to_owned());
         }
         let index = weekday_index(item)
@@ -1168,6 +1168,9 @@ fn parse_rrule_until(value: &str) -> Result<InstantMs, String> {
         Some(body) => (body, true),
         None => (value, false),
     };
+    if !body.is_ascii() {
+        return Err("rrule UNTIL must be ASCII YYYYMMDD or YYYYMMDDTHHMMSSZ".to_owned());
+    }
     let naive = if body.len() == 8 {
         let year: i32 = body[0..4].parse().map_err(|_| "rrule UNTIL year")?;
         let month: u32 = body[4..6].parse().map_err(|_| "rrule UNTIL month")?;
@@ -1176,7 +1179,7 @@ fn parse_rrule_until(value: &str) -> Result<InstantMs, String> {
             .ok_or("rrule UNTIL is not a valid date")?
             .and_hms_opt(0, 0, 0)
             .ok_or("rrule UNTIL is not a valid date")?
-    } else if body.len() == 15 {
+    } else if body.len() == 15 && body.as_bytes()[8] == b'T' {
         let year: i32 = body[0..4].parse().map_err(|_| "rrule UNTIL year")?;
         let month: u32 = body[4..6].parse().map_err(|_| "rrule UNTIL month")?;
         let day: u32 = body[6..8].parse().map_err(|_| "rrule UNTIL day")?;
@@ -1225,8 +1228,13 @@ fn month_index(date: NaiveDate) -> i64 {
 
 /// Converts a UTC instant to the local wall-clock time in `timezone`.
 pub fn local_from_instant(timezone: Tz, instant: InstantMs) -> NaiveDateTime {
-    chrono::DateTime::from_timestamp_millis(instant)
-        .expect("schedule instants are bounded")
+    // Clamp extreme out-of-range millisecond timestamps into a safe calendar window
+    // so conversion never panics on adversarial inputs.
+    const MIN_SAFE_INSTANT_MS: InstantMs = -8_334_601_228_800_000;
+    const MAX_SAFE_INSTANT_MS: InstantMs = 8_210_266_876_799_999;
+    let bounded = instant.clamp(MIN_SAFE_INSTANT_MS, MAX_SAFE_INSTANT_MS);
+    chrono::DateTime::from_timestamp_millis(bounded)
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
         .with_timezone(&timezone)
         .naive_local()
 }
@@ -1244,4 +1252,23 @@ pub fn parse_instant(value: &str) -> Option<InstantMs> {
     chrono::DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|value| value.timestamp_millis())
+}
+
+#[cfg(test)]
+mod schedule_utf8_safety_tests {
+    use super::*;
+
+    #[test]
+    fn non_ascii_byday_and_until_return_error_without_panicking() {
+        assert!(parse_weekday_set("aé").is_err());
+        assert!(parse_rrule_until("ééééZ").is_err());
+        assert!(parse_rrule_until("2026ééééééZ").is_err());
+        assert!(parse_rrule_until("20260101X000000Z").is_err());
+    }
+
+    #[test]
+    fn local_from_instant_clamps_extreme_timestamps_without_panicking() {
+        let _min = local_from_instant(chrono_tz::UTC, i64::MIN);
+        let _max = local_from_instant(chrono_tz::UTC, i64::MAX);
+    }
 }

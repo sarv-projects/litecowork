@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   TaskExecutionApi,
   TaskAttemptListItem,
@@ -59,6 +59,10 @@ export function TaskExecutionPanel({
   const [notice, setNotice] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
+  const fallbackProposedPlanStepsRef = useRef(proposedPlanSteps);
+  fallbackProposedPlanStepsRef.current = proposedPlanSteps;
+  const startAttemptRequestRef = useRef<{ scope: string; requestId: string } | null>(null);
+
   useEffect(() => {
     if (!operatorReady) {
       setLoad({ kind: "error", message: "Execution controls are unavailable while the local Runtime is offline." });
@@ -81,7 +85,7 @@ export function TaskExecutionPanel({
             verificationRuns,
             // Prefer Runtime-local staged proposal; prop is test/fallback only and
             // never invents steps when the Operator returns empty.
-            proposedPlanSteps: loadedProposed.length > 0 ? loadedProposed : proposedPlanSteps,
+            proposedPlanSteps: loadedProposed.length > 0 ? loadedProposed : fallbackProposedPlanStepsRef.current,
           });
         }
       })
@@ -94,7 +98,7 @@ export function TaskExecutionPanel({
         }
       });
     return () => controller.abort();
-  }, [api, operatorReady, proposedPlanSteps, retryNonce]);
+  }, [api, operatorReady, retryNonce]);
 
   const latestAttempt = load.kind === "ready" ? load.attempts[0] ?? null : null;
   const attemptStatus = attemptStateView(latestAttempt?.status);
@@ -148,6 +152,7 @@ export function TaskExecutionPanel({
         setNotice(`${label} was refused (${response.status}).`);
       } else {
         setNotice(`${label} completed.`);
+        if (label === "Start Attempt") startAttemptRequestRef.current = null;
         setRetryNonce(current => current + 1);
         onTaskMutated();
       }
@@ -168,7 +173,11 @@ export function TaskExecutionPanel({
       </div>
 
       <p className="task-detail-note" role="status" aria-live="polite">
-        {executionSummaryLabel({ taskStatus, attemptStatus })}
+        {executionSummaryLabel({
+          taskStatus,
+          attemptStatus,
+          attemptWaitingApproval: latestAttempt?.status === "WAITING_APPROVAL",
+        })}
       </p>
 
       <section aria-label="Environment enforcement">
@@ -291,8 +300,13 @@ export function TaskExecutionPanel({
           onClick={() => {
             const stepId = plannedStepIds[0];
             if (currentPlanRevision === null || !stepId) return;
+            const scope = `${taskVersion}:${currentPlanRevision}:${stepId}`;
+            if (startAttemptRequestRef.current?.scope !== scope) {
+              startAttemptRequestRef.current = { scope, requestId: crypto.randomUUID() };
+            }
+            const requestId = startAttemptRequestRef.current.requestId;
             void runAction("Start Attempt", () =>
-              api.startAttempt(taskVersion, currentPlanRevision, stepId, crypto.randomUUID()));
+              api.startAttempt(taskVersion, currentPlanRevision, stepId, requestId));
           }}
         >
           Start Attempt
@@ -336,7 +350,7 @@ export function TaskExecutionPanel({
               Open Needs You
             </button>
             <small id="task-exec-needs-you-reason">
-              Review grant and Approval decisions in Needs You. This panel never invents an Approval id.
+              Review grant and Approval decisions in Needs You. Approve records the exact-action decision only; the Runtime resumes mediated file write. This panel never invents an Approval id or file-write POST.
             </small>
           </>
         )}

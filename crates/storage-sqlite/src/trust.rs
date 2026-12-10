@@ -435,6 +435,14 @@ impl SqliteApprovalStore {
                      WHERE t.workspace_id = ?1
                        AND a.action_digest = ?2
                        AND a.status = 'APPROVED'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM approval_uses u WHERE u.approval_id = a.approval_id
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM request_dedup d
+                           WHERE d.principal_id = 'golden-write-approval'
+                             AND d.request_id = a.approval_id
+                       )
                      ORDER BY a.approval_id ASC
                      LIMIT 1",
                     params![workspace, digest],
@@ -444,6 +452,130 @@ impl SqliteApprovalStore {
                 .map_err(map_database_error)?;
             tx.commit().map_err(map_database_error)?;
             Ok(approval_id)
+        })
+    }
+
+    /// Atomically claims a single-use `APPROVED` approval for a brokered golden-write
+    /// action digest under `Idempotency-Key` deduplication. Prevents unlimited approval
+    /// replay and duplicate external side effects across retries and daemon restarts.
+    pub fn claim_approved_golden_write(
+        &self,
+        owner_principal_id: &str,
+        workspace_id: &str,
+        action_digest: &str,
+        request_id: &str,
+        now: &str,
+    ) -> Result<Option<String>, StoreError> {
+        for (name, value) in [
+            ("owner principal ID", owner_principal_id),
+            ("Workspace ID", workspace_id),
+            ("action digest", action_digest),
+            ("request ID", request_id),
+            ("timestamp", now),
+        ] {
+            if value.trim().is_empty()
+                || value.len() > MAX_APPROVAL_ID_BYTES
+                || value.chars().any(char::is_control)
+            {
+                return Err(StoreError::Invalid(format!("{name} is malformed")));
+            }
+        }
+        if !valid_sha256(action_digest) {
+            return Err(StoreError::Invalid(
+                "action digest must be sha256:<64 lowercase hex>".to_owned(),
+            ));
+        }
+        let owner = owner_principal_id.to_owned();
+        let workspace = workspace_id.to_owned();
+        let digest = action_digest.to_owned();
+        let dedup_request_id = format!("golden-write:{request_id}");
+        let claimed_at = now.to_owned();
+        self.run_trust(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            authorize_owner(&tx, &workspace, &owner)?;
+
+            // Enforce principal-scoped Idempotency-Key deduplication first.
+            let existing_digest: Option<String> = tx
+                .query_row(
+                    "SELECT request_digest FROM request_dedup
+                     WHERE principal_id = ?1 AND request_id = ?2",
+                    params![owner, dedup_request_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            if let Some(previous_digest) = existing_digest {
+                if previous_digest != digest {
+                    return Err(StoreError::IdempotencyConflict);
+                }
+                return Err(StoreError::Invalid("APPROVAL_ALREADY_CONSUMED".to_owned()));
+            }
+
+            // Locate an unconsumed, unexpired APPROVED approval for this action digest.
+            let approval_id: Option<String> = tx
+                .query_row(
+                    "SELECT a.approval_id
+                     FROM approvals a
+                     JOIN tasks t ON t.task_id = a.task_id
+                     WHERE t.workspace_id = ?1
+                       AND a.action_digest = ?2
+                       AND a.status = 'APPROVED'
+                       AND (a.expires_at IS NULL OR a.expires_at > ?3)
+                       AND NOT EXISTS (
+                           SELECT 1 FROM approval_uses u WHERE u.approval_id = a.approval_id
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM request_dedup d
+                           WHERE d.principal_id = 'golden-write-approval'
+                             AND d.request_id = a.approval_id
+                       )
+                     ORDER BY a.approval_id ASC
+                     LIMIT 1",
+                    params![workspace, digest, claimed_at],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+
+            let Some(approval_id) = approval_id else {
+                // Distinguish an already-consumed approval from a missing approval.
+                let consumed_exists: Option<String> = tx
+                    .query_row(
+                        "SELECT a.approval_id
+                         FROM approvals a
+                         JOIN tasks t ON t.task_id = a.task_id
+                         WHERE t.workspace_id = ?1
+                           AND a.action_digest = ?2
+                           AND a.status = 'APPROVED'
+                         LIMIT 1",
+                        params![workspace, digest],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(map_database_error)?;
+                if consumed_exists.is_some() {
+                    return Err(StoreError::Invalid("APPROVAL_ALREADY_CONSUMED".to_owned()));
+                }
+                return Ok(None);
+            };
+
+            tx.execute(
+                "INSERT INTO request_dedup(principal_id, request_id, request_digest, created_at)
+                 VALUES(?1, ?2, ?3, ?4)",
+                params![owner, dedup_request_id, digest, claimed_at],
+            )
+            .map_err(map_database_error)?;
+            tx.execute(
+                "INSERT INTO request_dedup(principal_id, request_id, request_digest, created_at)
+                 VALUES('golden-write-approval', ?1, ?2, ?3)",
+                params![approval_id, digest, claimed_at],
+            )
+            .map_err(map_database_error)?;
+
+            tx.commit().map_err(map_database_error)?;
+            Ok(Some(approval_id))
         })
     }
 
@@ -876,6 +1008,32 @@ impl CapabilityGrantStore for SqliteApprovalStore {
                 state_ref,
                 request_digest,
             )
+        })
+    }
+
+    fn get_capability_grant(
+        &self,
+        workspace_id: &str,
+        capability_grant_id: &str,
+    ) -> Result<Option<CapabilityGrantRecord>, StoreError> {
+        if workspace_id.trim().is_empty()
+            || workspace_id.len() > 256
+            || workspace_id.chars().any(char::is_control)
+            || capability_grant_id.trim().is_empty()
+            || capability_grant_id.len() > 256
+            || capability_grant_id.chars().any(char::is_control)
+        {
+            return Err(StoreError::Invalid(
+                "CapabilityGrant get query is invalid".to_owned(),
+            ));
+        }
+        let workspace = workspace_id.to_owned();
+        let grant_id = capability_grant_id.to_owned();
+        self.run_trust(move |connection| {
+            let tx = connection.transaction().map_err(map_database_error)?;
+            let stored = load_capability_grant(&tx, &workspace, &grant_id)?;
+            tx.commit().map_err(map_database_error)?;
+            stored.map(grant_record_from_stored).transpose()
         })
     }
 }
@@ -4699,6 +4857,23 @@ mod tests {
         assert_eq!(
             committed.grant.resource_scope["resource_refs"][0]["revision_id"],
             "revision-1"
+        );
+
+        let loaded = approval_store
+            .get_capability_grant("ws-1", &committed.grant.capability_grant_id)
+            .expect("get committed CapabilityGrant");
+        assert_eq!(loaded.as_ref(), Some(&committed.grant));
+        assert_eq!(
+            approval_store
+                .get_capability_grant("ws-1", "grant-missing")
+                .expect("missing grant is None"),
+            None
+        );
+        assert_eq!(
+            approval_store
+                .get_capability_grant("ws-other", &committed.grant.capability_grant_id)
+                .expect("cross-workspace grant is None"),
+            None
         );
 
         let connection = Connection::open(directory.path().join("state/state.sqlite3"))

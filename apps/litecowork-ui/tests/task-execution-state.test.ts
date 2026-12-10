@@ -37,6 +37,25 @@ test("READY Task summary never claims a running worker", () => {
   assert.equal(attemptStateView("ABANDONED"), "FAILED");
 });
 
+test("WAITING_APPROVAL summary points to Needs You without claiming UI dispatch", () => {
+  assert.match(
+    executionSummaryLabel({
+      taskStatus: "RUNNING",
+      attemptStatus: "RUNNING",
+      attemptWaitingApproval: true,
+    }),
+    /Needs You Approval/,
+  );
+  assert.match(
+    executionSummaryLabel({
+      taskStatus: "RUNNING",
+      attemptStatus: "RUNNING",
+      attemptWaitingApproval: true,
+    }),
+    /Runtime resumes/,
+  );
+});
+
 test("Windows provider unavailability replaces Start and Prepare", () => {
   const actions = executionActionAvailability({
     operatorReady: true,

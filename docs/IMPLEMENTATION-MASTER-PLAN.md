@@ -260,9 +260,9 @@ Delivery follows the existing P0–P11 gates and feature dependencies:
    Runtime/mobile continuity remains V2 under the current release contract.
 
 Do not assign the supplied task IDs or SQLite v49/v50 slots. Existing 007/008/011/016 tasks
-already use many of those IDs, and the migration allocator is v38 wired (v37/v38 wired for Feature
-006; see `docs/STORAGE.md` and `docs/LITECOWORK-BUILD-TASKS.md` for remaining reserved/provisional
-slots). Each extension must add owner-specific tasks, allowed paths, cross-layer traces,
+already use many of those IDs, and the migration allocator is v40 wired (v37/v38 wired for Feature
+006, v39 wired for Feature 003, v40 wired for Feature 007; see `docs/STORAGE.md` and
+`docs/LITECOWORK-BUILD-TASKS.md` for remaining reserved/provisional slots). Each extension must add owner-specific tasks, allowed paths, cross-layer traces,
 acceptance and migration changes in the owning SDD before implementation.
 
 **First authorized implementation slice (2026-11-23; 011-T19, A-123):** complete the compact

@@ -11,10 +11,131 @@
 
 use std::{
     ffi::OsString,
-    io::BufReader,
+    io::{self, BufRead, Read},
     path::{Path, PathBuf},
     process::{ChildStdin, ChildStdout, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError},
+    },
+    thread,
+    time::Duration,
 };
+
+const ACP_STDOUT_POLL_TIMEOUT: Duration = Duration::from_millis(25);
+const MAX_ACP_FS_READ_BYTES: u64 = 1024 * 1024;
+
+/// Non-blocking `BufRead` adapter over `ChildStdout` using a dedicated reader
+/// thread and bounded channel. When `poll_on_idle` is enabled (during
+/// cancel-aware `session/prompt` turns), returns `ErrorKind::WouldBlock` when
+/// no bytes arrive within `ACP_STDOUT_POLL_TIMEOUT` so `AcpClient::request_scoped`
+/// can observe `CancelSignal` and emit `session/cancel` promptly on Windows & Unix.
+/// For non-cancellable RPCs (`initialize`, `session/new`, or `prompt` without a
+/// `CancelSignal`), blocks until bytes arrive or EOF so slow subprocess startups
+/// (e.g., Python on Windows) never fail with spurious `WouldBlock` -> `Io`.
+pub(crate) struct ChannelLineReader {
+    rx: Receiver<io::Result<Vec<u8>>>,
+    poll_on_idle: Arc<AtomicBool>,
+    buf: Vec<u8>,
+    pos: usize,
+    eof: bool,
+}
+
+impl ChannelLineReader {
+    fn spawn(mut stdout: ChildStdout, poll_on_idle: Arc<AtomicBool>) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<io::Result<Vec<u8>>>(64);
+        let _ = thread::Builder::new()
+            .name("litecowork-acp-stdout".to_owned())
+            .spawn(move || {
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match stdout.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            if tx.send(Ok(chunk[..n].to_vec())).is_err() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            let _ = tx.send(Err(error));
+                            break;
+                        }
+                    }
+                }
+            });
+        Self {
+            rx,
+            poll_on_idle,
+            buf: Vec::new(),
+            pos: 0,
+            eof: false,
+        }
+    }
+}
+
+impl Read for ChannelLineReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let available = self.fill_buf()?;
+        if available.is_empty() {
+            return Ok(0);
+        }
+        let n = available.len().min(out.len());
+        out[..n].copy_from_slice(&available[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for ChannelLineReader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.pos < self.buf.len() {
+            return Ok(&self.buf[self.pos..]);
+        }
+        if self.eof {
+            return Ok(&[]);
+        }
+        if self.poll_on_idle.load(Ordering::Relaxed) {
+            match self.rx.recv_timeout(ACP_STDOUT_POLL_TIMEOUT) {
+                Ok(Ok(bytes)) => {
+                    self.buf = bytes;
+                    self.pos = 0;
+                    Ok(&self.buf[..])
+                }
+                Ok(Err(error)) => Err(error),
+                Err(RecvTimeoutError::Timeout) => Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "ACP stdout idle",
+                )),
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.eof = true;
+                    Ok(&[])
+                }
+            }
+        } else {
+            match self.rx.recv() {
+                Ok(Ok(bytes)) => {
+                    self.buf = bytes;
+                    self.pos = 0;
+                    Ok(&self.buf[..])
+                }
+                Ok(Err(error)) => Err(error),
+                Err(_) => {
+                    self.eof = true;
+                    Ok(&[])
+                }
+            }
+        }
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.pos = (self.pos + amt).min(self.buf.len());
+        if self.pos == self.buf.len() {
+            self.buf.clear();
+            self.pos = 0;
+        }
+    }
+}
 
 use serde_json::Value;
 
@@ -114,7 +235,8 @@ impl AcpSubprocessConfig {
 /// Owned ACP v1 subprocess backed by `AgentChild` + `AcpClient`.
 pub(crate) struct AcpSubprocessHost {
     child: AgentChild,
-    client: Option<AcpClient<BufReader<ChildStdout>, ChildStdin>>,
+    client: Option<AcpClient<ChannelLineReader, ChildStdin>>,
+    poll_on_idle: Arc<AtomicBool>,
     working_directory: PathBuf,
 }
 
@@ -144,10 +266,15 @@ impl AcpSubprocessHost {
             .ok()
             .flatten()
             .ok_or(AcpClientFault::Io)?;
-        let client = AcpClient::new(BufReader::new(stdout), stdin);
+        let poll_on_idle = Arc::new(AtomicBool::new(false));
+        let client = AcpClient::new(
+            ChannelLineReader::spawn(stdout, Arc::clone(&poll_on_idle)),
+            stdin,
+        );
         Ok(Self {
             child,
             client: Some(client),
+            poll_on_idle,
             working_directory: config.working_directory,
         })
     }
@@ -177,6 +304,14 @@ impl AcpSubprocessHost {
         handler: &mut dyn AcpClientHandler,
         cancel: Option<&CancelSignal>,
     ) -> Result<AcpTurnOutcome, AcpClientFault> {
+        struct PollOnIdleGuard<'a>(&'a AtomicBool);
+        impl Drop for PollOnIdleGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Relaxed);
+            }
+        }
+        self.poll_on_idle.store(cancel.is_some(), Ordering::Relaxed);
+        let _guard = PollOnIdleGuard(&self.poll_on_idle);
         self.client
             .as_mut()
             .ok_or(AcpClientFault::Closed)?
@@ -242,7 +377,15 @@ where
 
     fn fs_read_text_file(&mut self, path: &str) -> Result<String, AcpClientError> {
         let safe_path = self.resolve_within_workspace(path)?;
-        std::fs::read_to_string(safe_path).map_err(|_| AcpClientError::Refused)
+        let file = std::fs::File::open(safe_path).map_err(|_| AcpClientError::Refused)?;
+        let mut bytes = Vec::new();
+        file.take(MAX_ACP_FS_READ_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| AcpClientError::Refused)?;
+        if bytes.len() as u64 > MAX_ACP_FS_READ_BYTES {
+            return Err(AcpClientError::Refused);
+        }
+        String::from_utf8(bytes).map_err(|_| AcpClientError::Refused)
     }
 
     fn fs_write_text_file(&mut self, _path: &str, _content: &str) -> Result<(), AcpClientError> {
@@ -389,7 +532,7 @@ for raw in sys.stdin:
             "jsonrpc": "2.0",
             "id": 99,
             "method": "session/request_permission",
-            "params": {"sessionId": sid, "toolCall": {"title": "bash"}}
+            "params": {"sessionId": sid, "toolCall": {"toolCallId": "tc-bash-1", "title": "bash"}}
         }
         sys.stdout.write(json.dumps(perm_req) + "\n")
         sys.stdout.flush()
@@ -447,7 +590,23 @@ for raw in sys.stdin:
         for dir in std::env::split_paths(&path_var) {
             for name in ["python.exe", "python3", "python"] {
                 let candidate = dir.join(name);
-                if candidate.is_file() {
+                if !candidate.is_file() {
+                    continue;
+                }
+                if candidate
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("windowsapps")
+                {
+                    continue;
+                }
+                if std::process::Command::new(&candidate)
+                    .arg("--version")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+                {
                     return Some(candidate);
                 }
             }

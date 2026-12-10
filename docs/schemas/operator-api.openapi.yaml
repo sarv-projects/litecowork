@@ -1309,6 +1309,60 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ArtifactPage'}
         default: {$ref: '#/components/responses/Error'}
+    post:
+      tags: [artifacts]
+      operationId: createArtifact
+      summary: Create a UserAuthored managed text Artifact (007-T07 create slice)
+      description: >
+        Stages verified first-version bytes outside SQLite, then atomically commits
+        Artifact + ARTIFACT Resource + revision 1 + version 1 + events + receipt.
+        V1 Operator admits UserAuthored text/plain|text/markdown only (≤1 MiB).
+        Markdown is canonicalized by the pinned B-21 adapter before staging.
+        Other create sources and ConversationOrigin remain refuse-closed.
+      parameters:
+      - {$ref: '#/components/parameters/WorkspaceId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateArtifactRequest'}
+      responses:
+        '201':
+          description: Artifact created; response is no-store
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+            X-Correlation-Id: {required: false, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CreateArtifactResponse'}
+        '200':
+          description: Idempotent replay of a prior create receipt; response is no-store
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+            X-Correlation-Id: {required: false, schema: {type: string}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CreateArtifactResponse'}
+        default: {$ref: '#/components/responses/Error'}
+  /artifact-format-capabilities:
+    get:
+      tags: [artifacts]
+      operationId: getArtifactFormatCapabilities
+      summary: Declared V1 Artifact format capability matrix (007-T05)
+      description: >
+        Daemon-owned static table keyed by exact media type. Clients must not infer
+        edit/export support from previews or file extensions. Write routes still
+        refuse unsupported types server-side with UNSUPPORTED_MEDIA_TYPE.
+      responses:
+        '200':
+          description: Versioned format capability matrix; response is no-store
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ArtifactFormatCapabilityMatrix'}
+        default: {$ref: '#/components/responses/Error'}
   /artifacts/{artifactId}:
     get:
       tags: [artifacts]
@@ -8323,6 +8377,29 @@ components:
           type: [string, 'null']
           enum: [STRUCTURED_API, STRUCTURED_BROWSER, ACCESSIBILITY_BROWSER, SCREEN_COMPUTER_USE, DETERMINISTIC_LOCAL, NATIVE_AGENT_TOOL, UNKNOWN, null]
         effect_id: {type: [string, 'null'], minLength: 1}
+    ArtifactFormatCapabilityLevel:
+      type: string
+      enum: [SUPPORTED, READ_ONLY, UNSUPPORTED]
+    ArtifactFormatCapability:
+      type: object
+      additionalProperties: false
+      required: [media_type, view, edit, export, compare]
+      properties:
+        media_type: {type: string, minLength: 1}
+        view: {$ref: '#/components/schemas/ArtifactFormatCapabilityLevel'}
+        edit: {$ref: '#/components/schemas/ArtifactFormatCapabilityLevel'}
+        export: {$ref: '#/components/schemas/ArtifactFormatCapabilityLevel'}
+        compare: {$ref: '#/components/schemas/ArtifactFormatCapabilityLevel'}
+        engine_id: {type: [string, 'null'], minLength: 1}
+    ArtifactFormatCapabilityMatrix:
+      type: object
+      additionalProperties: false
+      required: [revision, capabilities]
+      properties:
+        revision: {type: string, minLength: 1}
+        capabilities:
+          type: array
+          items: {$ref: '#/components/schemas/ArtifactFormatCapability'}
     Artifact:
       type: object
       required: [artifact_id, workspace_id, resource_id, kind, display_name, current_version, library_status, created_at, version]
@@ -8456,6 +8533,32 @@ components:
         content_version: {type: integer, minimum: 1}
         resource_version: {type: integer, minimum: 1}
         parent_resource_revision_id: {type: string, minLength: 1}
+    CreateArtifactRequest:
+      type: object
+      additionalProperties: false
+      required: [kind, display_name, media_type, content]
+      properties:
+        kind: {type: string, minLength: 1, maxLength: 160, pattern: '^[A-Za-z0-9_-]+$'}
+        display_name: {type: string, minLength: 1, maxLength: 240}
+        media_type: {type: string, enum: [text/plain, text/markdown]}
+        content: {type: string, maxLength: 1048576, description: UTF-8 text; server enforces a 1 MiB encoded byte limit}
+        source:
+          type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: {type: string, enum: [USER_AUTHORED]}
+          description: V1 Operator create admits USER_AUTHORED only; other source kinds return 501
+    CreateArtifactResponse:
+      type: object
+      additionalProperties: false
+      required: [artifact, version, resource, resource_revision, replayed]
+      properties:
+        artifact: {$ref: '#/components/schemas/Artifact'}
+        version: {$ref: '#/components/schemas/ArtifactVersion'}
+        resource: {$ref: '#/components/schemas/Resource'}
+        resource_revision: {$ref: '#/components/schemas/ResourceRevision'}
+        replayed: {type: boolean}
     AppendArtifactTextVersionRequest:
       type: object
       additionalProperties: false

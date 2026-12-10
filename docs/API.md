@@ -724,11 +724,19 @@ GET  /v1/artifacts/{id}
 GET  /v1/artifacts/{id}/versions/{version}
 GET  /v1/artifacts/{id}/versions/{version}/content
 GET  /v1/artifacts/{id}/edit-head
+POST /v1/artifacts
 POST /v1/artifacts/{id}/text-version
 POST /v1/artifacts/{id}/promote
 POST /v1/artifacts/{id}/archive
 GET  /v1/library?cursor=&limit=
+GET  /v1/artifact-format-capabilities
 ```
+
+`POST /v1/artifacts` creates a UserAuthored managed `text/plain` or `text/markdown` Artifact
+(≤1 MiB) with `Idempotency-Key`. Markdown is canonicalized by the pinned B-21 adapter
+before staging. Other create sources and export remain refuse-closed / A-81-gated.
+
+`GET /v1/artifact-format-capabilities` returns the daemon-owned V1 format capability matrix (`revision`, per-media-type view/edit/export/compare levels, optional `engine_id`). Clients must not infer edit/export support from previews. Write routes still refuse unsupported types with `UNSUPPORTED_MEDIA_TYPE`.
 
 Promotion/archive commands require `If-Match` with the current Artifact aggregate version. Promotion accepts TRANSIENT artifacts; archive transitions SAVED artifacts and returns the current representation for an already archived Artifact when If-Match names its current version, without emitting another event; stale If-Match returns STALE_VERSION. Neither changes the immutable content version. `STALE_VERSION`, `ARTIFACT_ARCHIVED` (for content publication after archive), and `INVALID_ARTIFACT_TRANSITION` are returned as applicable.
 
@@ -750,12 +758,14 @@ version number.
 
 `GET /v1/artifacts/{id}/versions/{version}/content` streams the immutable version bytes after rechecking Workspace authorization; the response Content-Type is the stored media type. A deployment may redirect through a short-lived URL scoped to that blob digest, but the logical resource and authorization check stay the same.
 
-The desktop text editor may publish a new immutable version only for a current managed
-`text/plain` Artifact no larger than 1 MiB. `GET .../edit-head` returns the Artifact
+The desktop text editor may publish a new immutable version for a current managed
+`text/plain` or `text/markdown` Artifact no larger than 1 MiB when the capability matrix
+reports edit `SUPPORTED`. Markdown bodies are validated and canonicalized by the daemon
+B-21 adapter (`comrak=0.59.0`) outside SQLite before staging. `GET .../edit-head` returns the Artifact
 aggregate version, content version, backing Resource version, and exact parent revision.
 `POST .../text-version` requires that head snapshot in a strict JSON body, `If-Match` for
-the Artifact aggregate version, and `Idempotency-Key`; it accepts no provider-backed,
-HTML, or other media type. The body is limited to 1 MiB of UTF-8 text; line breaks and
+the Artifact aggregate version, and `Idempotency-Key`; other media types remain refused.
+The body is limited to 1 MiB of UTF-8; for `text/plain`, line breaks and
 tabs are allowed, while other Unicode control characters are rejected. A new
 ArtifactVersion and ResourceRevision, both domain
 events, dependency updates, and the replay receipt commit atomically. An identical retry

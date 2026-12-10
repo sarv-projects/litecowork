@@ -6,6 +6,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod reversibility;
+pub use reversibility::{ReversibilityClass, ReversibilityMetadata, classify_action_kind};
+
 const MAX_VERIFICATION_SUBJECTS: usize = 128;
 const MAX_VERIFICATION_INPUTS: usize = 128;
 const MAX_VERIFICATION_EVIDENCE_REFS: usize = 128;

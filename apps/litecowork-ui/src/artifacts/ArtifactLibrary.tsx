@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import type { Artifact, ArtifactApi, PinnedResourceRef } from "./artifact-api";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { ArtifactApiError, type Artifact, type ArtifactApi, type PinnedResourceRef } from "./artifact-api";
 import { ArtifactWorkbench } from "./ArtifactWorkbench";
 
 type Props = {
@@ -20,7 +20,13 @@ export function ArtifactLibrary({ api, workspaceId, initialArtifactId = null, in
   const [selectedId, setSelectedId] = useState<string | null>(initialArtifactId);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  const [draftName, setDraftName] = useState("");
+  const [draftContent, setDraftContent] = useState("");
+  const [createFailure, setCreateFailure] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
+  const createRequestRef = useRef<{ fingerprint: string; requestId: string } | null>(null);
 
   useEffect(() => {
     if (initialArtifactId && initialLibraryStatus) setStatus(initialLibraryStatus);
@@ -70,13 +76,58 @@ export function ArtifactLibrary({ api, workspaceId, initialArtifactId = null, in
     } finally { if (!controller.signal.aborted) setLoading(false); }
   }
 
+  async function createMarkdown(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const displayName = draftName.trim();
+    if (!displayName || creating) return;
+    const fingerprint = JSON.stringify({ workspaceId, displayName, mediaType: "text/markdown", content: draftContent });
+    if (createRequestRef.current?.fingerprint !== fingerprint) {
+      createRequestRef.current = { fingerprint, requestId: crypto.randomUUID() };
+    }
+    setCreating(true);
+    setCreateFailure(null);
+    try {
+      const receipt = await api.create({
+        kind: "DOCUMENT",
+        display_name: displayName,
+        media_type: "text/markdown",
+        content: draftContent,
+      }, createRequestRef.current.requestId);
+      if (receipt.artifact.workspace_id !== workspaceId || receipt.artifact.current_version !== 1) {
+        throw new Error("Artifact create receipt does not match this Workspace.");
+      }
+      createRequestRef.current = null;
+      setShowCreate(false);
+      setDraftName("");
+      setDraftContent("");
+      setStatus("TRANSIENT");
+      setSelectedId(receipt.artifact.artifact_id);
+      setRefresh(value => value + 1);
+    } catch (error) {
+      if (error instanceof ArtifactApiError && error.status >= 400 && error.status < 500 && error.status !== 409) {
+        createRequestRef.current = null;
+      }
+      setCreateFailure(error instanceof Error ? error.message : "Artifact creation could not be confirmed. Retry to check the saved result.");
+    } finally {
+      setCreating(false);
+    }
+  }
+
   return <section aria-label="Artifact Library">
     <div className="artifact-workbench-actions">
       <label>Artifacts <select value={status} onChange={event => setStatus(event.target.value as Artifact["library_status"])}>
         <option value="SAVED">Saved</option><option value="TRANSIENT">Task outputs</option><option value="ARCHIVED">Archived</option>
       </select></label>
       <button type="button" onClick={() => setRefresh(value => value + 1)}>Refresh artifacts</button>
+      <button type="button" onClick={() => { setShowCreate(value => !value); setCreateFailure(null); }}>New Markdown document</button>
     </div>
+    {showCreate && <form aria-label="New Markdown document" onSubmit={event => void createMarkdown(event)}>
+      <label>Document name <input required maxLength={240} disabled={creating || createRequestRef.current !== null} value={draftName} onChange={event => setDraftName(event.target.value)} /></label>
+      <label>Markdown content <textarea disabled={creating || createRequestRef.current !== null} value={draftContent} onChange={event => setDraftContent(event.target.value)} /></label>
+      {createFailure && <p role="alert">{createFailure}</p>}
+      <button type="submit" disabled={creating || !draftName.trim()}>{creating ? "Creating…" : "Create document"}</button>
+      {createRequestRef.current === null && <button type="button" disabled={creating} onClick={() => setShowCreate(false)}>Cancel</button>}
+    </form>}
     {loading && <p role="status">Loading committed Artifacts…</p>}
     {failure && <p role="alert">{failure}</p>}
     {!loading && !failure && items.length === 0 && <p>No {status === "SAVED" ? "saved" : status === "ARCHIVED" ? "archived" : "transient"} Artifacts in this Workspace.</p>}

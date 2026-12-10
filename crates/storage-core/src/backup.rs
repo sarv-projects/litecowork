@@ -175,6 +175,10 @@ pub const BACKUP_WORKSPACE_SCOPED_TABLES: &[BackupWorkspaceTable] = &[
         filter: BackupWorkspaceFilter::Column("workspace_id"),
     },
     BackupWorkspaceTable {
+        table: "artifact_export_receipts",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
         table: "artifacts",
         filter: BackupWorkspaceFilter::Column("workspace_id"),
     },
@@ -232,6 +236,10 @@ pub const BACKUP_WORKSPACE_SCOPED_TABLES: &[BackupWorkspaceTable] = &[
     },
     BackupWorkspaceTable {
         table: "connections",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "context_attachments",
         filter: BackupWorkspaceFilter::Column("workspace_id"),
     },
     BackupWorkspaceTable {
@@ -360,6 +368,10 @@ pub const BACKUP_WORKSPACE_SCOPED_TABLES: &[BackupWorkspaceTable] = &[
     },
     BackupWorkspaceTable {
         table: "resources",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "retrieval_receipts",
         filter: BackupWorkspaceFilter::Column("workspace_id"),
     },
     BackupWorkspaceTable {

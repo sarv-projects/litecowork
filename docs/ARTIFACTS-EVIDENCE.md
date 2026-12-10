@@ -81,13 +81,21 @@ into BlobStore. Artifact IDs are stable; versions are monotonically increasing p
 Adding a version requires the expected Artifact aggregate version. In one transaction, the store assigns the next integer version, appends the immutable ArtifactVersion and matching ResourceRevision, advances Artifact.current_version and Resource.current_revision_id, increments their aggregate versions, and appends both events. The current Artifact and Resource pointers must identify the same version. Concurrent publication loses with STALE_VERSION; it cannot overwrite or silently branch. The caller must re-read and explicitly rebase or publish a separate Artifact. Publishing to an ARCHIVED Artifact fails with ARTIFACT_ARCHIVED. Library promotion/archive changes library_status and Artifact.version, not the content version or Resource head. A directory/tree is represented as a manifest of child refs plus content digests, not as an unbounded local path.
 
 The local desktop Operator exposes a narrowly scoped user-authored text append for
-managed `text/plain` Artifacts up to 1 MiB. It publishes a new version through the same
-ArtifactStore append transaction; it cannot edit external-resource content or HTML. The
-request pins the Artifact aggregate version with `If-Match`, plus the content version,
-Resource aggregate version, and exact parent ResourceRevision in its body. New writes
-against archived Workspaces or Artifacts fail. An identical principal-scoped retry may
-return its already committed receipt after later archival, without writing another
-version or event.
+managed `text/plain` and `text/markdown` Artifacts up to 1 MiB when
+`GET /v1/artifact-format-capabilities` reports edit `SUPPORTED`. Markdown is validated
+and canonicalized by the pinned B-21 adapter (`comrak=0.59.0`) outside SQLite before
+staging. It publishes a new version through the same ArtifactStore append transaction; it
+cannot edit external-resource content, HTML, Office, or PDF. The request pins the Artifact
+aggregate version with `If-Match`, plus the content version, Resource aggregate version,
+and exact parent ResourceRevision in its body. New writes against archived Workspaces or
+Artifacts fail. An identical principal-scoped retry may return its already committed
+receipt after later archival, without writing another version or event.
+
+`ArtifactCreateStore::create_artifact` (B-30) atomically creates UserAuthored and Imported
+`text/plain`|`text/markdown` Artifacts with Resource/revision/version/events/receipt.
+`ConversationOrigin` persistence waits on schema v40 wiring. TaskGenerated and Saved View
+sources remain refuse-closed until their producers qualify. `POST /v1/artifacts` serves
+UserAuthored create only (007-T07 create slice); export remains blocked on A-81.
 
 The desktop Workbench may show a bounded recent-history panel by requesting exact version
 metadata through the existing `GET /v1/artifacts/{id}/versions/{version}` route. The current

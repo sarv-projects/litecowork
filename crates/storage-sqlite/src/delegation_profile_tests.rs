@@ -438,11 +438,14 @@ fn seed_performance_projection_attempt(
             rusqlite::params![task_id, created_at],
         )
         .expect("insert performance task");
+    let snapshot = format!(
+        "{{\"source\":\"WORKSPACE_DEFAULT\",\"workspace_settings_revision\":1,\"coworker_id\":null,\"coworker_revision\":null,\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"resolved_at\":\"{created_at}\"}}"
+    );
     connection
         .execute(
             "INSERT INTO task_spec_revisions(task_id,workspace_id,revision,objective,task_category,lead_failover_policy_json,placement_preference,authored_by_json,created_at,delegation_policy_snapshot_json)
-             VALUES (?1,'workspace-profile',1,'bounded performance fixture',?2,?3,'LOCAL','{}',?4,'{\"source\":\"WORKSPACE_DEFAULT\",\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"workspace_settings_revision\":1}')",
-            rusqlite::params![task_id, category, revision, created_at],
+             VALUES (?1,'workspace-profile',1,'bounded performance fixture',?2,?3,'LOCAL','{}',?4,?5)",
+            rusqlite::params![task_id, category, revision, created_at, snapshot],
         )
         .expect("insert pinned task spec");
     connection

@@ -270,6 +270,18 @@ pub trait CapabilityGrantStore: Send + Sync {
         &self,
         command: CapabilityGrantRevocationCommit,
     ) -> Result<CommittedCapabilityGrantRevocation, StoreError>;
+
+    /// Exact CapabilityGrant by id under a Workspace (via Task ownership).
+    /// Missing → Ok(None); never invents.
+    fn get_capability_grant(
+        &self,
+        _workspace_id: &str,
+        _capability_grant_id: &str,
+    ) -> Result<Option<CapabilityGrantRecord>, StoreError> {
+        Err(StoreError::Invalid(
+            "CapabilityGrant get is unsupported".to_owned(),
+        ))
+    }
 }
 
 /// Non-secret reference to a credential held by an implementation-owned store.

@@ -104,6 +104,12 @@ mod agent_quota_observation_operator;
 mod agent_registry_operator;
 #[path = "approval_operator.rs"]
 mod approval_operator;
+#[path = "artifact_capabilities.rs"]
+mod artifact_capabilities;
+#[path = "artifact_create_operator.rs"]
+mod artifact_create_operator;
+#[path = "artifact_format.rs"]
+mod artifact_format;
 #[path = "artifact_operator.rs"]
 mod artifact_operator;
 #[path = "automation_operator.rs"]
@@ -205,6 +211,9 @@ struct ApiState {
         Option<Arc<crate::environment_isolation::RuntimeLocalPreparationJournal>>,
     /// Runtime-local pending plan proposals staged for owner Accept (pre-PlanRevision).
     plan_proposal_store: Option<Arc<crate::plan_proposal_store::RuntimeLocalPlanProposalStore>>,
+    /// In-process PENDING Core file-replace handoffs (same Runtime incarnation only).
+    file_write_handoff_park:
+        Option<Arc<crate::task_attempt_service::RuntimeLocalFileWriteHandoffPark>>,
 }
 
 pub(crate) fn connection_service_for_store(
@@ -1330,6 +1339,17 @@ impl OperatorServer {
                 )
                 .ok()
                 .map(Arc::new);
+            let file_write_handoff_park =
+                crate::task_attempt_service::RuntimeLocalFileWriteHandoffPark::open_in_dir(
+                    data_directory.join("file-write-handoff-park"),
+                )
+                .ok()
+                .map(Arc::new)
+                .or_else(|| {
+                    Some(Arc::new(
+                        crate::task_attempt_service::RuntimeLocalFileWriteHandoffPark::new(),
+                    ))
+                });
             let state = ApiState {
                 store,
                 principal_id,
@@ -1345,6 +1365,7 @@ impl OperatorServer {
                 isolation_store,
                 preparation_journal,
                 plan_proposal_store,
+                file_write_handoff_park,
             };
             let sweeper_state = state.clone();
             let trigger_host_context = automation_operator::trigger_host_context(&state);
@@ -1452,6 +1473,13 @@ impl OperatorServer {
                             }
                             _ = expiry_tick.tick() => {
                                 expire_due_upload_sessions(&sweeper_state).await;
+                                let park_state = sweeper_state.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    task_attempt_operator::resume_parked_file_write_handoffs(
+                                        &park_state,
+                                    );
+                                })
+                                .await;
                             }
                         }
                     }

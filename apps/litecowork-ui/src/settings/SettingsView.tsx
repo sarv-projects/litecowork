@@ -20,6 +20,7 @@ import { RuntimeStopPreviewPanel } from "../runtime/RuntimeStopPreviewPanel";
 import type { StopPreviewState } from "../runtime/runtime-stop-state";
 import type { LocalPreferences } from "./local-preferences";
 import { agentSettingsDescription } from "./agents-heading";
+import { MigrationImporterPanel } from "./MigrationImporterPanel";
 import { ShortcutList } from "../shell/ShortcutList";
 import "./settings-view.css";
 
@@ -28,7 +29,8 @@ export type SettingsCategory =
   | "workspaces"
   | "agents"
   | "notifications"
-  | "runtime";
+  | "runtime"
+  | "migration";
 
 export type SettingsViewProps = {
   localPreferences: LocalPreferences;
@@ -197,6 +199,15 @@ export function SettingsView(props: SettingsViewProps) {
           <span>Runtime</span>
         </button>
         <div className="settings-sidebar-heading">Data, Backup &amp; Usage</div>
+        <button data-control-id="nav-migration"
+          className={`settings-nav-item ${activeCategory === "migration" ? "active" : ""}`}
+          aria-current={activeCategory === "migration" ? "page" : undefined}
+          type="button"
+          onClick={() => setActiveCategory("migration")}
+        >
+          <span className="settings-nav-icon">⇄</span>
+          <span>Migration Importer</span>
+        </button>
         <ul className="settings-unavailable-list" aria-label="Unavailable Settings categories">
           <li>
             <strong>Usage &amp; Monitoring</strong>
@@ -392,13 +403,42 @@ export function SettingsView(props: SettingsViewProps) {
                     </div>
                     <div>
                       <dt>Storage Policy</dt>
-                      <dd>{selectedWorkspace.replicationPolicy}</dd>
+                      <dd>{selectedWorkspace.replicationPolicy === "LOCAL_ONLY" ? "This computer only" : selectedWorkspace.replicationPolicy}</dd>
                     </div>
                     <div>
                       <dt>Version</dt>
                       <dd>Rev {selectedWorkspace.version}</dd>
                     </div>
                   </dl>
+                )}
+
+                {selectedWorkspace && (
+                  <div className="settings-row workspace-policy-form">
+                    <div className="settings-row-info">
+                      <span className="settings-row-label">Storage Policy</span>
+                      <span className="settings-row-desc">
+                        Current policy:{" "}
+                        <span className="status-pill settings-badge">
+                          {selectedWorkspace.replicationPolicy === "LOCAL_ONLY" ? "This computer only" : selectedWorkspace.replicationPolicy}
+                        </span>
+                      </span>
+                    </div>
+                    <div className="settings-row-action">
+                      <button data-control-id="workspaces-policy-local-only"
+                        className="settings-btn"
+                        type="button"
+                        disabled={
+                          props.policyBusy
+                          || selectedWorkspace.status !== "ACTIVE"
+                          || props.runtime?.operatorReady !== true
+                          || (selectedWorkspace.replicationPolicy === "LOCAL_ONLY" && !props.policyRetryPending)
+                        }
+                        onClick={() => void props.onUpdatePolicy("LOCAL_ONLY")}
+                      >
+                        {props.policyBusy ? "Saving…" : props.policyRetryPending ? "Retry exact update" : "Set this computer only"}
+                      </button>
+                    </div>
+                  </div>
                 )}
 
                 {selectedWorkspace && (
@@ -483,7 +523,7 @@ export function SettingsView(props: SettingsViewProps) {
                     {props.workspaceCreateBusy ? "Creating…" : "Create Workspace"}
                   </button>
                 </form>
-                {props.workspaceError && <p className="settings-badge danger">{props.workspaceError}</p>}
+                {props.workspaceError && <p role="status" className="settings-badge danger">{props.workspaceError}</p>}
               </section>
 
               {selectedWorkspace && (
@@ -869,8 +909,9 @@ export function SettingsView(props: SettingsViewProps) {
           )}
 
           {/* ================================================================= */}
-          {/* 8. SKILLS & MCP (LITESPM)                                         */}
+          {/* 8. DATA & MIGRATION IMPORTER (LOCAL CLIENT-SIDE PREVIEW)          */}
           {/* ================================================================= */}
+          {activeCategory === "migration" && <MigrationImporterPanel />}
 
           {/* ================================================================= */}
           {/* 9. COWORKER DEFAULTS                                              */}

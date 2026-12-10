@@ -248,3 +248,83 @@ pub trait ArtifactVersionWriteStore: Send + Sync {
         commit: ArtifactVersionAppendCommit,
     ) -> Result<CommittedArtifactVersionAppend, StoreError>;
 }
+
+/// Conversation association when an Artifact is created from a committed chat message.
+/// Persistence requires schema v40 (`source_conversation_id` / `source_message_id`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationOrigin {
+    pub conversation_id: String,
+    pub message_id: String,
+}
+
+/// Source class for B-30 atomic Artifact create.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ArtifactSource {
+    UserAuthored,
+    Imported {
+        resource_id: String,
+        revision_id: String,
+    },
+    TaskGenerated {
+        task_id: String,
+        attempt_id: String,
+    },
+    RichPresentationSavedView {
+        conversation_id: String,
+        message_id: String,
+        presentation_id: String,
+        message_digest: String,
+        presentation_digest: String,
+    },
+}
+
+/// Prepared atomic first publication (B-30). Stages blob outside SQLite; commit is one
+/// IMMEDIATE transaction. Parallel to [`ArtifactVersionAppendCommit`].
+#[derive(Clone, Debug)]
+pub struct CreateArtifact {
+    pub request: WorkspaceCreateRequest,
+    pub workspace_id: String,
+    pub source: ArtifactSource,
+    pub conversation_origin: Option<ConversationOrigin>,
+    pub media_type: String,
+    pub artifact_id: String,
+    pub resource_id: String,
+    pub artifact: ArtifactRecord,
+    pub resource: ResourceRecord,
+    pub resource_revision: ResourceRevisionRecord,
+    pub version: ArtifactVersionRecord,
+    pub resource_created_event: EventDraft,
+    pub resource_revision_event: EventDraft,
+    pub artifact_created_event: EventDraft,
+    pub artifact_version_event: EventDraft,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CommittedArtifactCreate {
+    pub artifact: ArtifactRecord,
+    pub version: ArtifactVersionRecord,
+    pub resource: ResourceRecord,
+    pub resource_revision: ResourceRevisionRecord,
+    /// Order: resource.created, resource.revision.observed, artifact.created, artifact.version.created.
+    pub events: [DomainEvent; 4],
+    pub replayed: bool,
+}
+
+/// Atomic first Artifact publication. Stages verified content outside the writer
+/// transaction; refuses ConversationOrigin until schema v40; no external I/O inside txn.
+pub trait ArtifactCreateStore: Send + Sync {
+    fn resolve_artifact_create_replay(
+        &self,
+        principal_id: &str,
+        workspace_id: &str,
+        request_id: &str,
+        request_payload: &Value,
+    ) -> Result<Option<CommittedArtifactCreate>, StoreError>;
+
+    fn create_artifact(
+        &self,
+        create: CreateArtifact,
+    ) -> Result<CommittedArtifactCreate, StoreError>;
+}

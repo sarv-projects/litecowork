@@ -132,7 +132,7 @@ LiteSPM package verification metadata should include source, publisher, digest/s
 
 ## Release signing and updater trust (proposed, B-43)
 
-*Accepted target interface (not yet in source); B-43 is PROPOSED until the owner accepts it.*
+*Accepted target interface; B-43 production cloud-HSM signing certificates and release qualification remain `PROPOSED / DEFERRED` until the owner accepts and provisions them. Local CODE scaffolding for Windows signing and signature verification (`scripts/sign-windows.ps1`, `scripts/verify-signatures.ps1`) landed in source on 2026-12-06; these scripts do not constitute signed production release artifacts or an accepted B-43 gate.*
 
 - The signing key lives only in a protected release environment; a pull request, fork run or `pull_request_target` workflow cannot reach it, and it never appears in logs or evidence bundles (the secret scan covers job logs).
 - Every shipped Windows PE and installer carries a timestamped Authenticode signature; Linux publishes `SHA256SUMS` signed with the release key. An unsigned or tampered artifact fails the release job; the release is blocked rather than shipped unsigned.

@@ -346,7 +346,7 @@ async function selectResourceUploadFile(fill = 37, name = "f90-ambiguous-ack.txt
 
 async function openResourceUploadScenario(scenario, label) {
   await clickHarness("mountProductionApp", scenario);
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), `production App shell for ${label}`);
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), `production App shell for ${label}`);
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`(() => { const inputs = document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]'); return inputs.length === 2 && inputs[1].disabled === false; })()`), `selected Workspace and enabled upload input for ${label}`);
   await clickHarness("clearCalls");
@@ -1657,7 +1657,7 @@ async function runWorkbenchLayoutChecks() {
     if (width === 1440) await evaluate("window.localStorage.removeItem('litecowork.workbenchWidth.v2')");
     await clickHarness("configureConversationList", "single");
     await clickHarness("mountProductionApp", "first-use-conversation");
-    await waitFor(() => evaluate("Boolean(document.querySelector('.conversation-empty-state'))"), `Conversation at ${width}px`);
+    await waitFor(() => evaluate("Boolean(document.querySelector('.composer-textarea'))"), `Conversation at ${width}px`);
     await waitFor(() => evaluate("document.querySelector('#desktop-workbench')?.hidden === false"), `persisted side panel at ${width}px`);
     const openedPanel = await evaluate(`(() => {
       const panel = document.querySelector('#desktop-workbench');
@@ -1956,7 +1956,7 @@ async function runWorkbenchLayoutChecks() {
   await evaluate("window.localStorage.setItem('litecowork.workbench.layout.v1', JSON.stringify({ 'workspace-a': true })); window.localStorage.removeItem('litecowork.workbenchWidth.v2')");
   await clickHarness("configureConversationList", "single");
   await clickHarness("mountProductionApp", "first-use-conversation");
-  await waitFor(() => evaluate("Boolean(document.querySelector('.conversation-empty-state')) && document.querySelector('#desktop-workbench')?.hidden === false"), "wide split with the contextual workspace open");
+  await waitFor(() => evaluate("Boolean(document.querySelector('.composer-textarea')) && document.querySelector('#desktop-workbench')?.hidden === false"), "wide split with the contextual workspace open");
   const wideGrid = await evaluate(`(() => {
     const panel = document.querySelector('#desktop-workbench');
     return {
@@ -1973,7 +1973,7 @@ async function runWorkbenchLayoutChecks() {
   await evaluate("window.localStorage.removeItem('litecowork.workbench.layout.v1')");
   await clickHarness("configureConversationList", "single");
   await clickHarness("mountProductionApp", "first-use-conversation");
-  await waitFor(() => evaluate("Boolean(document.querySelector('.conversation-empty-state'))"), "Conversation just below the split threshold");
+  await waitFor(() => evaluate("Boolean(document.querySelector('.composer-textarea'))"), "Conversation just below the split threshold");
   await waitFor(() => evaluate("(document.querySelector('#main-content')?.clientWidth ?? 846) < 846"), "measured main content below the side-by-side fit threshold");
   await clickButtonContainingByPointer(["open side panel"]);
   await waitFor(() => evaluate("document.querySelector('#desktop-workbench')?.classList.contains('is-drawer') === true && document.querySelector('#desktop-workbench')?.getAttribute('role') === 'dialog'"), "focus-managed side-panel drawer below the fit threshold");
@@ -2162,7 +2162,7 @@ async function runShellReachabilityChecks() {
   await clickButtonContaining(["new chat"]);
   await waitFor(() => evaluate("document.querySelector('.conversation-empty-state') !== null"), "explicit New Chat remains blank instead of reselecting saved history");
   await waitFor(() => evaluate("document.querySelector('.sidebar')?.classList.contains('is-open') === false"), "New Chat closes narrow navigation");
-  await waitFor(() => evaluate("document.activeElement?.classList.contains('conversation-navigation-toggle') === true"), "New Chat returns focus to the Conversation menu");
+  await waitFor(() => evaluate("document.activeElement?.matches('.composer-textarea') === true"), "New Chat moves focus into the Conversation composer");
   assert.equal(await evaluate("window.litecoworkHarness.activeWorkspace()"), "workspace-a", "opening the current Workspace preserves its existing identity");
   let calls = await currentCalls();
   assert.equal(calls.some(call => call.command === "create_conversation" || call.command === "create_conversation_turn" || call.command === "create_task" || call.command === "start_runtime"), false, "Projects, opening a Workspace and New Chat do not create or start durable work");
@@ -2221,7 +2221,7 @@ async function runShellReachabilityChecks() {
   await evaluate("document.querySelector('.sidebar-more-groups button[aria-label=\"Unpin Customize\"]')?.click()");
   await waitFor(() => evaluate("!document.querySelector('.sidebar-pinned-groups')"), "remove test pins after cap check");
   await evaluate("(() => { const summary = [...document.querySelectorAll('.sidebar-more-hub summary')].find(item => item.textContent.includes('Customize')); summary?.click(); return Boolean(summary); })()");
-  assert.equal(await evaluate("document.querySelector('.sidebar-unavailable-note')?.textContent.includes('Connections & tools are not available yet')"), true, "unserved Connections stay explanatory text");
+  assert.equal(await evaluate("document.querySelector('.sidebar-live-note')?.textContent.includes('Explore Discover for connections, tools, and skills')"), true, "Customize hub describes live Discover connections and Agent settings");
   await clickButtonContaining(["agent settings"]);
   await waitFor(() => evaluate("document.querySelector('.settings-nav-item.active[data-control-id=nav-agents]') !== null"), "Agents Settings category deep link");
   assert.deepEqual(await evaluate("[...document.querySelectorAll('.settings-sidebar-heading')].map(item => item.textContent.trim())"), ["General & Appearance", "Workspace & Memory", "Agents & Coworkers", "Workbench & Security", "Runtime", "Data, Backup & Usage"], "Settings exposes the six target groups without inventing category actions");
@@ -2510,26 +2510,28 @@ async function runWorkspaceFirstRunChecks() {
 
 async function runWorkspaceAppChecks() {
   const checks = [];
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  const readyShellExpr = `Boolean(document.querySelector('.sidebar-workspace-switcher')) && document.querySelector('.sidebar-runtime-indicator')?.getAttribute('title')?.includes('READY') === true`;
 
   await clickHarness("mountProductionApp", "workspace-list-failure");
-  await waitFor(() => evaluate(`document.querySelector('.workspace-switcher')?.getAttribute('aria-label')?.includes('READY') === true`), "production App Runtime readiness before Workspace list failure");
+  await waitFor(() => evaluate(readyShellExpr), "production App Runtime readiness before Workspace list failure");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 1"), "deferred initial production App Workspace list");
-  await clickButtonContaining(["settings"]);
-  await waitFor(() => evaluate(`document.querySelector('.page-content h1')?.textContent === 'Settings'`), "production App Settings page while the initial Workspace list is pending");
-  const createDisabledWhileListPending = await evaluate("document.querySelector('#workspace-name')?.form?.querySelector('button[type=submit]')?.disabled === true");
-  assert.equal(await evaluate("document.querySelector('#workspace-name')?.disabled === true"), true, "Workspace name remains locked while the saved Workspace list is unknown");
+  await clickButtonContaining(["settings"], ".sidebar-bottom-bar");
+  await waitFor(() => evaluate(`document.querySelector('.breadcrumbs strong')?.textContent === 'Settings' && Boolean(document.querySelector('[data-control-id="workspaces-create-name"]'))`), "production App Settings page while the initial Workspace list is pending");
+  const createDisabledWhileListPending = await evaluate("document.querySelector('[data-control-id=\"workspaces-create-submit\"]')?.disabled === true");
+  assert.equal(await evaluate("document.querySelector('[data-control-id=\"workspaces-create-name\"]')?.disabled === true"), true, "Workspace name remains locked while the saved Workspace list is unknown");
   await clickButton("Create Workspace");
   assert.equal(await evaluate("window.litecoworkHarness.productionAppWorkspaceCreateCount()"), 0, "Workspace creation is not sent while the initial list is pending");
   await clickHarness("rejectInitialAppWorkspaceList");
   await waitFor(() => evaluate(`[...document.querySelectorAll('[role="status"]')].some(node => /Workspace list is unavailable until the authenticated local Operator API is ready/i.test(node.textContent ?? ''))`), "initial Workspace list failure in production Settings");
-  const createDisabledAfterListFailure = await evaluate("document.querySelector('#workspace-name')?.form?.querySelector('button[type=submit]')?.disabled === true");
-  assert.equal(await evaluate("document.querySelector('#workspace-name')?.disabled === true"), true, "Workspace name remains locked after the saved Workspace list fails");
+  const createDisabledAfterListFailure = await evaluate("document.querySelector('[data-control-id=\"workspaces-create-submit\"]')?.disabled === true");
+  assert.equal(await evaluate("document.querySelector('[data-control-id=\"workspaces-create-name\"]')?.disabled === true"), true, "Workspace name remains locked after the saved Workspace list fails");
   await clickButton("Create Workspace");
   assert.equal(await evaluate("window.litecoworkHarness.productionAppWorkspaceCreateCount()"), 0, "Workspace creation is not sent after the initial list fails");
-  await clickButton("Refresh", ".workspace-list-card");
+  assert.equal(await evaluate("(() => { const btn = document.querySelector('[data-control-id=\"workspaces-refresh\"]'); if (!btn) return false; btn.click(); return true; })()"), true, "Settings Workspaces refresh button is rendered");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 2"), "manual retry after initial Workspace list failure");
-  await typeInputValue("#workspace-name", "Wait for Workspace list");
-  await waitFor(() => evaluate("document.querySelector('#workspace-name')?.form?.querySelector('button[type=submit]')?.disabled === false"), "Workspace create enabled after empty list retry succeeds");
+  await typeInputValue('[data-control-id="workspaces-create-name"]', "Wait for Workspace list");
+  await waitFor(() => evaluate("document.querySelector('[data-control-id=\"workspaces-create-submit\"]')?.disabled === false"), "Workspace create enabled after empty list retry succeeds");
   assert.deepEqual(
     [createDisabledWhileListPending, createDisabledAfterListFailure],
     [true, true],
@@ -2539,29 +2541,29 @@ async function runWorkspaceAppChecks() {
   checks.push("E02-S01 Settings keeps Workspace creation disabled while the initial list is pending or failed, then enables it after an empty retry");
 
   await clickHarness("mountProductionApp", "workspace-list-race");
-  await waitFor(() => evaluate(`document.querySelector('.workspace-switcher')?.getAttribute('aria-label')?.includes('READY') === true`), "production App Runtime readiness");
+  await waitFor(() => evaluate(readyShellExpr), "production App Runtime readiness");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 1"), "deferred initial production App Workspace list before creation race");
-  await clickButtonContaining(["settings"]);
-  await waitFor(() => evaluate(`document.querySelector('.page-content h1')?.textContent === 'Settings'`), "production App Settings page");
+  await clickButtonContaining(["settings"], ".sidebar-bottom-bar");
+  await waitFor(() => evaluate(`document.querySelector('.breadcrumbs strong')?.textContent === 'Settings' && Boolean(document.querySelector('[data-control-id="workspaces-create-name"]'))`), "production App Settings page");
   await clickHarness("resolveInitialAppWorkspaceList");
-  await typeInputValue("#workspace-name", "Created during list refresh");
+  await typeInputValue('[data-control-id="workspaces-create-name"]', "Created during list refresh");
   await clickButton("Create Workspace");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceCreateCount() === 1"), "deferred Workspace create receipt");
   await clickHarness("deferNextAppWorkspaceListRefresh");
-  await clickButton("Refresh", ".workspace-list-card");
+  assert.equal(await evaluate("(() => { const btn = document.querySelector('[data-control-id=\"workspaces-refresh\"]'); if (!btn) return false; btn.click(); return true; })()"), true, "Settings Workspaces refresh button is rendered for list race");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 2"), "deferred stale Workspace list refresh");
   await clickHarness("resolveAppWorkspaceCreateReceipt");
-  await waitFor(() => evaluate(`document.querySelector('.workspace-list')?.textContent.includes('Created during list refresh') === true`), "created Workspace in production Settings");
+  await waitFor(() => evaluate(`document.querySelector('[data-control-id="workspaces-select"]')?.textContent.includes('Created during list refresh') === true`), "created Workspace in production Settings");
   await clickHarness("resolveStaleAppWorkspaceList");
-  const createdWorkspaceSurvivedOldList = await evaluate(`document.querySelector('.workspace-list')?.textContent.includes('Created during list refresh') === true`);
+  const createdWorkspaceSurvivedOldList = await evaluate(`document.querySelector('[data-control-id="workspaces-select"]')?.textContent.includes('Created during list refresh') === true`);
   assert.equal(createdWorkspaceSurvivedOldList, true, "a late stale Workspace list refresh cannot erase a Workspace whose create receipt arrived first");
   checks.push("E02-S01 production App keeps a newly created Workspace when a stale manual list refresh arrives later");
 
   await clickHarness("mountProductionApp", "workspace-policy-lost-ack");
-  await waitFor(() => evaluate(`document.querySelector('.workspace-switcher')?.getAttribute('aria-label')?.includes('READY') === true`), "production App Runtime readiness before policy retry");
+  await waitFor(() => evaluate(readyShellExpr), "production App Runtime readiness before policy retry");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 1"), "production App initial policy Workspace list");
-  await clickButtonContaining(["settings"]);
-  await waitFor(() => evaluate(`document.querySelector('.page-content h1')?.textContent === 'Settings' && document.querySelector('.workspace-list')?.textContent.includes('Policy Workspace') === true`), "production Settings policy Workspace");
+  await clickButtonContaining(["settings"], ".sidebar-bottom-bar");
+  await waitFor(() => evaluate(`document.querySelector('.breadcrumbs strong')?.textContent === 'Settings' && document.querySelector('[data-control-id="workspaces-select"]')?.textContent.includes('Policy Workspace') === true`), "production Settings policy Workspace");
   await clickButton("Set this computer only");
   await waitFor(() => evaluate(`document.querySelector('.workspace-policy-form button')?.textContent === 'Retry exact update'`), "visible exact retry after lost policy response and failed Workspace refresh");
   const policyRetryBefore = await evaluate("window.litecoworkHarness.productionAppWorkspacePolicyRequests()");
@@ -2579,20 +2581,22 @@ async function runWorkspaceAppChecks() {
   checks.push("E02-S02 Settings replays the exact Workspace policy request after a lost acknowledgement and failed refresh");
 
   await clickHarness("mountProductionApp", "workspace-policy-lost-ack-confirmed");
-  await waitFor(() => evaluate(`document.querySelector('.workspace-switcher')?.getAttribute('aria-label')?.includes('READY') === true`), "production App Runtime readiness before policy confirmation refresh");
+  await waitFor(() => evaluate(readyShellExpr), "production App Runtime readiness before policy confirmation refresh");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 1"), "production App initial policy Workspace list before confirmation refresh");
-  await clickButtonContaining(["settings"]);
+  await clickButtonContaining(["settings"], ".sidebar-bottom-bar");
+  await waitFor(() => evaluate(`document.querySelector('.breadcrumbs strong')?.textContent === 'Settings' && document.querySelector('[data-control-id="workspaces-select"]')?.textContent.includes('Policy Workspace') === true`), "production Settings policy Workspace for confirmation refresh");
   await clickButton("Set this computer only");
   await waitFor(() => evaluate(`document.querySelector('.workspace-policy-form .status-pill')?.textContent === 'This computer only'`), "lost policy acknowledgement confirmed by Workspace refresh");
-  assert.equal(await evaluate(`document.querySelector('.workspace-list-card .inline-error')?.textContent.includes('could not be confirmed') ?? false`), false, "a fresh Workspace projection that confirms the target policy clears the ambiguous-update error");
+  assert.equal(await evaluate(`[...document.querySelectorAll('.settings-badge.danger')].some(node => node.textContent.includes('could not be confirmed'))`), false, "a fresh Workspace projection that confirms the target policy clears the ambiguous-update error");
   checks.push("E02-S02 Settings treats a fresh Workspace read of the requested policy as confirmation after a lost acknowledgement");
 
   await clickHarness("mountProductionApp", "workspace-policy-list-race");
-  await waitFor(() => evaluate(`document.querySelector('.workspace-switcher')?.getAttribute('aria-label')?.includes('READY') === true`), "production App Runtime readiness before Workspace list race");
+  await waitFor(() => evaluate(readyShellExpr), "production App Runtime readiness before Workspace list race");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 1"), "production App initial policy Workspace list before stale-list race");
-  await clickButtonContaining(["settings"]);
+  await clickButtonContaining(["settings"], ".sidebar-bottom-bar");
+  await waitFor(() => evaluate(`document.querySelector('.breadcrumbs strong')?.textContent === 'Settings' && document.querySelector('[data-control-id="workspaces-select"]')?.textContent.includes('Policy Workspace') === true`), "production Settings policy Workspace for stale-list race");
   await clickHarness("deferNextAppWorkspaceListRefresh");
-  await clickButton("Refresh", ".workspace-list-card");
+  assert.equal(await evaluate("(() => { const btn = document.querySelector('[data-control-id=\"workspaces-refresh\"]'); if (!btn) return false; btn.click(); return true; })()"), true, "Settings Workspaces refresh button is rendered for policy list race");
   await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 2"), "deferred older Workspace list before policy update");
   await clickButton("Set this computer only");
   await waitFor(() => evaluate(`document.querySelector('.workspace-policy-form .status-pill')?.textContent === 'This computer only'`), "newer policy receipt before old list resolves");
@@ -2609,18 +2613,22 @@ async function runWorkspaceAppChecks() {
   checks.push("E02-S02 Settings preserves a newer Workspace policy receipt when an older list response arrives later");
 
   await clickHarness("mountProductionApp", "runtime-refresh-failure");
-  await waitFor(() => evaluate(`Boolean(document.querySelector('form[aria-label="Create your first Workspace"]'))`), "production App first-run Workspace form");
-  await clickButtonContaining(["settings"]);
-  await waitFor(() => evaluate(`document.querySelector('.page-content h1')?.textContent === 'Settings'`), "production App Settings page for Runtime error");
-  await typeInputValue("#workspace-name", "Must wait for Runtime status");
-  await clickButton("Refresh status");
+  await waitFor(() => evaluate(readyShellExpr), "production App Runtime readiness before Runtime refresh failure");
+  await waitFor(() => evaluate("window.litecoworkHarness.productionAppWorkspaceListCount() === 1"), "initial empty Workspace list before Runtime refresh failure");
+  await clickButtonContaining(["settings"], ".sidebar-bottom-bar");
+  await waitFor(() => evaluate(`document.querySelector('.breadcrumbs strong')?.textContent === 'Settings' && Boolean(document.querySelector('[data-control-id="workspaces-create-name"]'))`), "production App Settings page for Runtime error");
+  await typeInputValue('[data-control-id="workspaces-create-name"]', "Must wait for Runtime status");
+  assert.equal(await evaluate("(() => { const btn = document.querySelector('[data-control-id=\"nav-runtime\"]'); if (!btn) return false; btn.click(); return true; })()"), true, "Settings Runtime category tab is rendered");
+  await waitFor(() => evaluate("Boolean(document.querySelector('[data-control-id=\"runtime-refresh\"]'))"), "Settings Runtime refresh button");
+  await clickButton("Refresh Status");
   await waitFor(() => evaluate(`[...document.querySelectorAll('[role="alert"]')].some(node => /Desktop Runtime status is unavailable/i.test(node.textContent ?? ''))`), "rendered Runtime status refresh error");
+  assert.equal(await evaluate("(() => { const btn = document.querySelector('[data-control-id=\"nav-workspaces\"]'); if (!btn) return false; btn.click(); return true; })()"), true, "Settings Workspaces category tab is rendered");
+  await waitFor(() => evaluate("Boolean(document.querySelector('[data-control-id=\"workspaces-create-name\"]'))"), "Settings Workspaces category after Runtime error");
   const createStateAfterRuntimeFailure = await evaluate(`(() => {
-    const form = document.querySelector('#workspace-name')?.form;
-    const submit = form?.querySelector('button[type="submit"]');
+    const submit = document.querySelector('[data-control-id="workspaces-create-submit"]');
     return {
       disabled: submit?.disabled ?? null,
-      workspaceCreated: document.querySelector('.workspace-list')?.textContent.includes('Must wait for Runtime status') === true,
+      workspaceCreated: document.querySelector('[data-control-id="workspaces-select"]')?.textContent.includes('Must wait for Runtime status') === true,
     };
   })()`);
   assert.equal(createStateAfterRuntimeFailure.disabled, true, "a failed Runtime readiness refresh disables Workspace creation even after an earlier READY result");
@@ -2633,8 +2641,9 @@ async function runWorkspaceAppChecks() {
 }
 
 async function openWorkspaceRootScanScenario(scenario) {
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await clickHarness("mountProductionApp", scenario);
-  await waitFor(() => evaluate(`document.querySelector('.workspace-switcher')?.getAttribute('aria-label')?.includes('READY') === true`), "production App Runtime readiness for WorkspaceRoot scan");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher')) && document.querySelector('.sidebar-runtime-indicator')?.getAttribute('title')?.includes('READY') === true`), "production App Runtime readiness for WorkspaceRoot scan");
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`Boolean([...document.querySelectorAll('.persistent-folder-list li')].find(row => row.querySelector('strong')?.textContent === 'Project folder' && row.querySelector('button[aria-label="Scan folder metadata in Project folder"]')))`), "eligible persistent folder and Scan folder action");
   await clickHarness("clearCalls");
@@ -2839,6 +2848,7 @@ async function runAgentBindingUiChecks() {
 
 async function runResourceUploadRecoveryChecks() {
   const checks = [];
+  await cdp("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   checks.push(...await runResourceUploadPauseChecks());
 
   await openResourceUploadScenario("resource-upload-ambiguous-create", "ambiguous create RequestId retry");
@@ -2881,7 +2891,7 @@ async function runResourceUploadRecoveryChecks() {
   checks.push("E02-S03 client reuses the exact chunk RequestId after progress proves the range was not accepted (fixture behavior is not provider evidence)");
 
   await clickHarness("mountProductionApp", "resource-upload-commit-progress-read-failure");
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), "production App shell for ambiguous upload commit recovery");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), "production App shell for ambiguous upload commit recovery");
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]')[1]?.disabled === false`), "selected Workspace and enabled upload input for ambiguous commit recovery");
   await clickHarness("clearCalls");
@@ -2913,7 +2923,7 @@ async function runResourceUploadRecoveryChecks() {
   checks.push("E02-S03 failed progress reads after a lost commit response preserve the exact committed session and commit RequestId");
 
   await clickHarness("mountProductionApp", "resource-upload-ambiguous-chunk");
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), "production App shell for Resource intake recovery");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), "production App shell for Resource intake recovery");
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`(() => { const inputs = document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]'); return inputs.length === 2 && inputs[1].disabled === false; })()`), "selected Workspace and enabled file upload input");
   await clickHarness("clearCalls");
@@ -2934,7 +2944,7 @@ async function runResourceUploadRecoveryChecks() {
   assert.equal(await evaluate(`document.querySelector('.resource-list')?.textContent.includes("f90-ambiguous-ack.txt") === true`), true, "the committed Resource appears in the Library only after its receipt");
 
   await clickHarness("mountProductionApp", "resource-upload-ambiguous-chunk-bad-range");
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), "production App shell for received-range integrity recovery");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), "production App shell for received-range integrity recovery");
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`(() => { const inputs = document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]'); return inputs.length === 2 && inputs[1].disabled === false; })()`), "selected Workspace and enabled file upload input for integrity recovery");
   await clickHarness("clearCalls");
@@ -2955,7 +2965,7 @@ async function runResourceUploadRecoveryChecks() {
 
   for (const status of ["FAILED", "EXPIRED", "ELAPSED_OPEN"]) {
     await clickHarness("mountProductionApp", "resource-upload-terminal-explicit-forget");
-    await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), `production App shell for ${status} upload recovery`);
+    await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), `production App shell for ${status} upload recovery`);
     await clickButtonContaining(["library"]);
     await waitFor(() => evaluate(`document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]')[1]?.disabled === false`), `selected Workspace and enabled upload input for ${status} recovery`);
     await clickHarness("clearCalls");
@@ -2984,7 +2994,7 @@ async function runResourceUploadRecoveryChecks() {
   checks.push("E02-S03 FAILED, EXPIRED, and elapsed open uploads retain local recovery until an explicit forget action");
 
   await clickHarness("mountProductionApp", "resource-upload-progress-read-failure");
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), "production App shell for upload progress-read recovery");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), "production App shell for upload progress-read recovery");
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]')[1]?.disabled === false`), "selected Workspace and enabled upload input for progress-read recovery");
   await clickHarness("clearCalls");
@@ -3015,7 +3025,7 @@ async function runResourceUploadRecoveryChecks() {
   checks.push("E02-S03 a failed upload progress read preserves the exact session and chunk identity until the same upload can resume");
 
   await clickHarness("mountProductionApp", "resource-upload-malformed-progress");
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), "production App shell for malformed upload progress");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), "production App shell for malformed upload progress");
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]')[1]?.disabled === false`), "selected Workspace and enabled upload input for malformed progress");
   await clickHarness("clearCalls");
@@ -3035,7 +3045,7 @@ async function runResourceUploadRecoveryChecks() {
   checks.push("E02-S03 a malformed saved upload status preserves the exact session and sends no replacement mutation");
 
   await clickHarness("mountProductionApp", "resource-upload-mismatched-progress");
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), "production App shell for mismatched upload progress");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), "production App shell for mismatched upload progress");
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]')[1]?.disabled === false`), "selected Workspace and enabled upload input for mismatched progress");
   await clickHarness("clearCalls");
@@ -3050,7 +3060,7 @@ async function runResourceUploadRecoveryChecks() {
   checks.push("E02-S03 mismatched upload status scope preserves the saved identity and sends no follow-up mutation");
 
   await clickHarness("mountProductionApp", "resource-upload-progress-read-deferred");
-  await waitFor(() => evaluate(`Boolean(document.querySelector('.workspace-switcher'))`), "production App shell for Workspace-fenced upload status");
+  await waitFor(() => evaluate(`Boolean(document.querySelector('.sidebar-workspace-switcher'))`), "production App shell for Workspace-fenced upload status");
   await clickButtonContaining(["library"]);
   await waitFor(() => evaluate(`document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]')[1]?.disabled === false`), "selected Workspace and enabled upload input for Workspace-fenced status");
   await clickHarness("clearCalls");
@@ -3058,10 +3068,10 @@ async function runResourceUploadRecoveryChecks() {
   await waitFor(() => evaluate(`document.querySelector('.resource-intake-status')?.textContent.includes("Rendered harness lost the chunk acknowledgement")`), "ambiguous chunk acknowledgement before Workspace switch");
   await selectResourceUploadFile();
   await waitFor(() => evaluate(`window.litecoworkHarness.resourceProgressPendingCount() === 1`), "deferred upload progress read");
-  await evaluate(`(() => { const select = document.querySelector('select[aria-label="Selected Workspace"]'); const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set; setter?.call(select, "workspace-b"); select?.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
-  await waitFor(() => evaluate(`document.querySelector('select[aria-label="Selected Workspace"]')?.value === "workspace-b"`), "switch to Workspace B during upload progress read");
-  await evaluate(`(() => { const select = document.querySelector('select[aria-label="Selected Workspace"]'); const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set; setter?.call(select, "workspace-a"); select?.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
-  await waitFor(() => evaluate(`document.querySelector('select[aria-label="Selected Workspace"]')?.value === "workspace-a"`), "return to Workspace A before upload progress rejection");
+  await evaluate(`(() => { const select = document.querySelector('select[aria-label="Current Workspace Root"]'); const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set; setter?.call(select, "workspace-b"); select?.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+  await waitFor(() => evaluate(`document.querySelector('select[aria-label="Current Workspace Root"]')?.value === "workspace-b"`), "switch to Workspace B during upload progress read");
+  await evaluate(`(() => { const select = document.querySelector('select[aria-label="Current Workspace Root"]'); const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set; setter?.call(select, "workspace-a"); select?.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+  await waitFor(() => evaluate(`document.querySelector('select[aria-label="Current Workspace Root"]')?.value === "workspace-a"`), "return to Workspace A before upload progress rejection");
   await clickHarness("rejectResourceProgressRead");
   await waitFor(() => evaluate(`document.querySelectorAll('[aria-label="Add files to this Workspace"] input[type="file"]')[1]?.disabled === false`), "stale upload status request settles after Workspace round trip");
   assert.equal(await evaluate(`document.querySelector('.resource-intake-status') === null`), true, "A→B→A invalidates the older import's progress and error projection");

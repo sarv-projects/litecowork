@@ -1495,6 +1495,15 @@ def check_storage() -> None:
             (DOCS / "schemas").glob("sqlite-v[0-9]*.sql"),
             key=lambda item: int(re.search(r"sqlite-v(\d+)\.sql$", item.name).group(1)),
         )
+        migration_numbers = [
+            int(re.search(r"sqlite-v(\d+)\.sql$", item.name).group(1))
+            for item in migrations
+        ]
+        expected_numbers = list(range(1, len(migration_numbers) + 1))
+        if migration_numbers != expected_numbers:
+            fail(
+                f"SQLite migrations are not consecutive 1..{len(migration_numbers)}: {migration_numbers}"
+            )
         for migration in migrations:
             number = int(re.search(r"sqlite-v(\d+)\.sql$", migration.name).group(1))
             if number > 1:

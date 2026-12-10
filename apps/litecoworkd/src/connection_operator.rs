@@ -1067,6 +1067,52 @@ async fn request_golden_write(
             ));
         }
     };
+    let trust_policy = crate::trust::PolicyEngine::core_v1();
+    let policy_evaluation = crate::trust::evaluate_golden_write_policy(
+        &trust_policy,
+        &crate::trust::GoldenWritePolicyInput {
+            workspace_id: workspace_id.clone(),
+            owner_principal_id: state.principal_id.clone(),
+            runtime_id: state.runtime_id.clone(),
+            runtime_incarnation_id: state.local_incarnation_id.clone(),
+            connection_id: projection.connection_id.clone(),
+            connection_status: projection.status.clone(),
+            invocation_id: request.invocation_id.clone(),
+            action_digest: required_digest.clone(),
+            approval_status: approved
+                .as_ref()
+                .map(|_| crate::trust::ApprovalStatus::Approved),
+            execution_method: crate::trust::ExecutionMethod::StructuredApi,
+        },
+    );
+    match policy_evaluation.decision() {
+        crate::trust::DecisionKind::Deny => {
+            if matches!(
+                policy_evaluation.reason_code(),
+                crate::trust::ReasonCode::GrantNotActive
+                    | crate::trust::ReasonCode::ActivationNotActive
+            ) {
+                return no_store(operator_error(
+                    StatusCode::CONFLICT,
+                    "CONFLICT",
+                    "Connection is not CONNECTED for golden write",
+                ));
+            }
+            return no_store(operator_error(
+                StatusCode::FORBIDDEN,
+                "POLICY_DENIED",
+                "Trust policy denied golden write request",
+            ));
+        }
+        crate::trust::DecisionKind::RequireApproval if approved.is_none() => {
+            return no_store(operator_error(
+                StatusCode::FORBIDDEN,
+                "APPROVAL_REQUIRED",
+                "Golden write requires exact Needs You Approval for the action digest",
+            ));
+        }
+        crate::trust::DecisionKind::RequireApproval | crate::trust::DecisionKind::Allow => {}
+    }
     match crate::capability_broker::authorize_golden_write(
         &projection.status,
         &request,
@@ -1106,7 +1152,8 @@ async fn request_golden_write(
         }
         Ok(_) => {}
     }
-    // Approval fence passed. Prove token custody then execute the brokered POST.
+    // Approval fence passed. Prove token custody, then atomically claim the single-use
+    // Approval under Idempotency-Key deduplication before executing the brokered POST.
     let service = Arc::clone(&state.connection_service);
     let workspace_for_resolve = projection.workspace_id.clone();
     let connection_for_resolve = projection.connection_id.clone();
@@ -1116,6 +1163,67 @@ async fn request_golden_write(
     .await
     {
         Ok(Ok(())) => {
+            let claim_store = state.store.clone();
+            let claim_owner = state.principal_id.clone();
+            let claim_workspace = workspace_id.clone();
+            let claim_digest = required_digest.clone();
+            let claim_idempotency = idempotency.clone();
+            let claim_now = match time::OffsetDateTime::now_utc()
+                .format(&time::format_description::well_known::Rfc3339)
+            {
+                Ok(value) => value,
+                Err(_) => {
+                    return no_store(operator_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "DEPENDENCY_UNAVAILABLE",
+                        "Runtime clock is unavailable",
+                    ));
+                }
+            };
+            match tokio::task::spawn_blocking(move || {
+                storage_sqlite::SqliteApprovalStore::new(claim_store).claim_approved_golden_write(
+                    &claim_owner,
+                    &claim_workspace,
+                    &claim_digest,
+                    &claim_idempotency,
+                    &claim_now,
+                )
+            })
+            .await
+            {
+                Ok(Ok(Some(_claimed_approval_id))) => {}
+                Ok(Err(storage_core::StoreError::IdempotencyConflict)) => {
+                    return no_store(operator_error(
+                        StatusCode::CONFLICT,
+                        "IDEMPOTENCY_CONFLICT",
+                        "Idempotency-Key was already used for a different golden write request",
+                    ));
+                }
+                Ok(Err(storage_core::StoreError::Invalid(ref msg)))
+                    if msg == "APPROVAL_ALREADY_CONSUMED" =>
+                {
+                    return no_store(operator_error(
+                        StatusCode::CONFLICT,
+                        "APPROVAL_ALREADY_CONSUMED",
+                        "Golden write Approval has already been consumed and cannot be replayed",
+                    ));
+                }
+                Ok(Ok(None)) => {
+                    return no_store(operator_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "DEPENDENCY_UNAVAILABLE",
+                        "Golden write requires an unconsumed Needs You Approval for the action digest",
+                    ));
+                }
+                Ok(Err(_)) | Err(_) => {
+                    return no_store(operator_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "DEPENDENCY_UNAVAILABLE",
+                        "Golden write Approval consumption is unavailable",
+                    ));
+                }
+            }
+
             let service = Arc::clone(&state.connection_service);
             match service
                 .brokered_golden_issue_comment_post(
@@ -1860,12 +1968,13 @@ mod connection_operator_projection_tests {
         );
         write.extensions_mut().insert(AuthenticatedLocalPeer);
         let write = router.oneshot(write).await.expect("golden write");
-        assert_eq!(write.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(write.status(), StatusCode::FORBIDDEN);
         assert_eq!(write.headers()[header::CACHE_CONTROL], "no-store");
         let body = axum::body::to_bytes(write.into_body(), 64 * 1024)
             .await
             .expect("body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(json["code"], "APPROVAL_REQUIRED");
         assert!(
             json["message"]
                 .as_str()
@@ -2025,5 +2134,41 @@ mod connection_operator_projection_tests {
         let write = router.oneshot(write).await.expect("golden write");
         assert_eq!(write.status(), StatusCode::CONFLICT);
         assert_eq!(write.headers()[header::CACHE_CONTROL], "no-store");
+    }
+
+    #[tokio::test]
+    async fn golden_write_route_enforces_trust_policy_engine_before_dispatch() {
+        let (router, _directory, workspace_id) = test_router();
+
+        // Without Needs You Approval, PolicyEngine::core_v1() yields RequireApproval
+        // and the route fails closed before token resolve or brokered POST.
+        let mut unapproved = Request::builder()
+            .method("POST")
+            .uri("/v1/connections/connection-route-1/golden-write")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "idem-policy-unapproved")
+            .body(Body::from(
+                r#"{"repository_owner":"octo","repository_name":"hello","issue_number":1,"body":"hi"}"#,
+            ))
+            .expect("request");
+        unapproved.headers_mut().insert(
+            "x-workspace-id",
+            HeaderValue::from_str(&workspace_id).expect("workspace header"),
+        );
+        unapproved.extensions_mut().insert(AuthenticatedLocalPeer);
+        let response = router.oneshot(unapproved).await.expect("golden write");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(json["code"], "APPROVAL_REQUIRED");
+        assert!(
+            json["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Needs You Approval"),
+            "expected PolicyEngine RequireApproval gate, got {json}"
+        );
     }
 }

@@ -1255,12 +1255,20 @@ Artifact reference becomes visible. Expired temporary chunks are garbage-collect
   ApprovalUse, while ATTEMPT_EXECUTION DISPATCH still requires a bound Effect and the exact
   consumed ApprovalUse. Live-authority and store admission fences remain; this DDL change
   alone does not mount a golden-read provider call.
+- migration 39 (`schemas/sqlite-v39.sql`, Feature 003 T09; wired 2026-12-06) — adds
+  `retrieval_receipts` and `context_attachments` with co-atomic `turn_id` foreign-key
+  fencing (A-65) and nullable `root_id`/`retrieval_receipt_id` provenance (A-69),
+  classified in `crates/storage-core/src/backup.rs`.
+- migration 40 (`schemas/sqlite-v40.sql`, Feature 007 T01; wired 2026-12-06) — adds
+  `artifact_export_receipts` (immutable export receipts for `LOCAL_OWNER_SELECTED_FILE`)
+  and nullable `Artifact` source Conversation columns (`source_conversation_id`,
+  `source_message_id`) with origin-pair guard triggers.
 - each applied migration records a SHA-256 checksum of its exact embedded SQL bytes and
   the schema-object fingerprint at that migration boundary. Reopening verifies every
   recorded migration name/source checksum and compares the active schema version's
   fingerprint with the current non-internal `sqlite_master` objects; historical
   fingerprints are retained because later migrations intentionally add schema objects.
-  The current wired schema version is 38, so the v38 fingerprint is checked against the full
+  The current wired schema version is 40, so the v40 fingerprint is checked against the full
   current schema. Missing migration records, changed
   source checksums, or changed current schema fail closed.
 - a clean install applies migration 1, writes its migration row, and advances

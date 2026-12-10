@@ -709,6 +709,105 @@ pub(crate) async fn artifact_edit_head(
 }
 
 #[tauri::command]
+pub(crate) async fn artifact_create(
+    app: AppHandle,
+    workspace_id: String,
+    kind: String,
+    display_name: String,
+    media_type: String,
+    content: String,
+    idempotency_key: String,
+) -> Result<ArtifactReadResponse, String> {
+    if !valid_id(&workspace_id)
+        || kind.trim().is_empty()
+        || kind.len() > 160
+        || display_name.trim().is_empty()
+        || display_name.chars().count() > 240
+        || media_type.trim().is_empty()
+        || media_type.len() > 160
+        || content.len() > 1_048_576
+        || !super::valid_idempotency_key(&idempotency_key)
+    {
+        return Err("Artifact create request is invalid".to_owned());
+    }
+    let body = serde_json::json!({
+        "kind": kind,
+        "display_name": display_name,
+        "media_type": media_type,
+        "content": content,
+        "source": { "kind": "USER_AUTHORED" },
+    });
+    tauri::async_runtime::spawn_blocking(move || {
+        let (client, _) = operator_client(&app)?;
+        let response = client
+            .post("/v1/artifacts")
+            .header("X-Workspace-ID", workspace_id)
+            .header("Idempotency-Key", idempotency_key)
+            .json(&body)
+            .send()
+            .map_err(|_| "Local Artifact create service is unavailable".to_owned())?;
+        let status = response.status();
+        let content_type = response
+            .header("content-type")
+            .unwrap_or("application/json")
+            .to_owned();
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_ARTIFACT_METADATA_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Artifact create response could not be read".to_owned())?;
+        if bytes.len() > MAX_ARTIFACT_METADATA_BYTES {
+            return Err("Artifact create response exceeds its size limit".to_owned());
+        }
+        Ok(ArtifactReadResponse {
+            status,
+            content_type,
+            body_base64: BASE64_STANDARD.encode(bytes),
+        })
+    })
+    .await
+    .map_err(|_| "Artifact create request did not complete".to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn artifact_capabilities(
+    app: AppHandle,
+    workspace_id: String,
+) -> Result<ArtifactReadResponse, String> {
+    if !valid_id(&workspace_id) {
+        return Err("Artifact selection is invalid".to_owned());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (client, _) = operator_client(&app)?;
+        let response = client
+            .get("/v1/artifact-format-capabilities")
+            .header("X-Workspace-ID", workspace_id)
+            .send()
+            .map_err(|_| "Local Artifact capability service is unavailable".to_owned())?;
+        let status = response.status();
+        let content_type = response
+            .header("content-type")
+            .unwrap_or("application/json")
+            .to_owned();
+        let mut bytes = Vec::new();
+        response
+            .take(MAX_ARTIFACT_METADATA_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "Artifact capability response could not be read".to_owned())?;
+        if bytes.len() > MAX_ARTIFACT_METADATA_BYTES {
+            return Err("Artifact capability response exceeds its size limit".to_owned());
+        }
+        Ok(ArtifactReadResponse {
+            status,
+            content_type,
+            body_base64: BASE64_STANDARD.encode(bytes),
+        })
+    })
+    .await
+    .map_err(|_| "Artifact capability request did not complete".to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn artifact_append_text_version(
     app: AppHandle,
     workspace_id: String,

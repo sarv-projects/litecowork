@@ -357,10 +357,17 @@ impl OsRuntimePrincipalBindingProvider {
             return Err(unsafe_directory_error());
         }
 
+        // Bind installation persistence to the stable Windows User SID (`TokenUser`)
+        // so reboots, sign-out/sign-in, RDP, and UAC elevation do not brick the
+        // installation. Retain the current logon SID for live per-session IPC ACLs.
+        let user_sid = windows_local_security::current_user_sid().map_err(|_| {
+            StoreError::Blob("Windows user account identity is unavailable".to_owned())
+        })?;
         let logon_sid = windows_local_security::current_logon_sid().map_err(|_| {
             StoreError::Blob("Windows logon-session identity is unavailable".to_owned())
         })?;
-        let sid_text = logon_sid.as_str();
+        let user_sid_text = user_sid.as_str();
+        let logon_sid_text = logon_sid.as_str();
         let account = account_for(&canonical_directory);
         let entry = Entry::new(KEYRING_SERVICE, &account).map_err(|_| credential_store_error())?;
         let _guard = mutation_lock()
@@ -387,7 +394,7 @@ impl OsRuntimePrincipalBindingProvider {
                 let stored = StoredBinding {
                     runtime_id: runtime_id.to_owned(),
                     platform: RuntimeOsPlatform::Windows,
-                    principal_fingerprint: windows_fingerprint(&key, sid_text),
+                    principal_fingerprint: windows_fingerprint(&key, user_sid_text),
                     binding_version: BINDING_VERSION,
                     fingerprint_key_hex: hex::encode(key.as_ref()),
                 };
@@ -419,7 +426,7 @@ impl OsRuntimePrincipalBindingProvider {
             Zeroizing::new(key_bytes.as_slice().try_into().map_err(|_| {
                 StoreError::Integrity("OS principal fingerprint key has an invalid size".to_owned())
             })?);
-        if stored.principal_fingerprint != windows_fingerprint(&key, sid_text) {
+        if stored.principal_fingerprint != windows_fingerprint(&key, user_sid_text) {
             return Err(StoreError::Integrity(
                 "OS principal changed for this Runtime installation".to_owned(),
             ));
@@ -432,7 +439,9 @@ impl OsRuntimePrincipalBindingProvider {
                 principal_fingerprint: stored.principal_fingerprint.clone(),
                 binding_version: stored.binding_version,
             },
-            principal: RuntimeOsPrincipal::WindowsLogonSid(Zeroizing::new(sid_text.to_owned())),
+            principal: RuntimeOsPrincipal::WindowsLogonSid(Zeroizing::new(
+                logon_sid_text.to_owned(),
+            )),
             pseudonym_key: key,
         })
     }
