@@ -2,7 +2,7 @@ use super::conversation_turn_tests::fixture;
 use super::*;
 use storage_core::{
     ConversationHistoryStore, ConversationStatus, ConversationStore, ConversationTurnStore,
-    RenameConversation, SetConversationAgentBinding, SetConversationArchived,
+    DeleteConversation, RenameConversation, SetConversationAgentBinding, SetConversationArchived,
     WorkspaceCreateRequest,
 };
 
@@ -304,3 +304,121 @@ fn conversation_history_archive_refused_while_a_turn_is_nonterminal() {
         Some(ConversationStatus::Active)
     );
 }
+
+fn delete(request_id: &str, expected_version: u64) -> DeleteConversation {
+    DeleteConversation {
+        request: WorkspaceCreateRequest {
+            principal_id: "owner-local".to_owned(),
+            request_id: request_id.to_owned(),
+            request_payload: serde_json::json!({
+                "operation": "conversation.delete.v1",
+                "workspace_id": "workspace-turn",
+                "conversation_id": "conversation-turn",
+                "expected_version": expected_version,
+            }),
+        },
+        principal_id: "owner-local".to_owned(),
+        workspace_id: "workspace-turn".to_owned(),
+        conversation_id: "conversation-turn".to_owned(),
+        expected_version,
+        event: event(
+            &format!("event-{request_id}"),
+            "conversation.deletion_requested.v1",
+            expected_version + 1,
+        ),
+    }
+}
+
+#[test]
+fn conversation_delete_tombstones_clears_title_and_fences_readers() {
+    let (_directory, store, _turn) = fixture();
+    let history = SqliteConversationStore::new(store);
+    let connection = rusqlite::Connection::open(state_database(&_directory)).expect("open db");
+    connection
+        .execute(
+            "INSERT INTO conversation_messages(message_id,conversation_id,author_json,role,agent_session_id,agent_binding_id,turn_id,content_json,resource_refs_json,source_channel_ref_json,created_at) VALUES('delete-count-message','conversation-turn','{\"kind\":\"USER\"}','USER',NULL,NULL,NULL,'[]','[]',NULL,'2026-10-09T12:06:00Z')",
+            [],
+        )
+        .expect("seed counted message");
+    connection
+        .execute(
+            "INSERT INTO conversation_turns(turn_id,conversation_id,user_message_id,agent_session_id,status,retry_ordinal,created_at,settled_at,version) VALUES('delete-count-turn','conversation-turn','delete-count-message',NULL,'COMPLETED',0,'2026-10-09T12:06:00Z','2026-10-09T12:07:00Z',2)",
+            [],
+        )
+        .expect("seed counted turn");
+    drop(connection);
+    let committed = history
+        .request_conversation_deletion(delete("delete-one", 1))
+        .expect("delete tombstone commits");
+    assert_eq!(committed.conversation.title, None);
+    assert_eq!(committed.conversation.version, 2);
+    assert_eq!(committed.plan_id, "purge_conversation-turn");
+    assert_eq!(committed.target_count, 2, "seeded message+turn counted");
+    assert_eq!(committed.event.event_type, "conversation.deletion_requested.v1");
+    assert_eq!(
+        committed.event.payload["plan_id"],
+        serde_json::json!("purge_conversation-turn")
+    );
+
+    let status = history
+        .get_conversation_status("owner-local", "workspace-turn", "conversation-turn")
+        .expect("status read")
+        .expect("status row exists");
+    assert_eq!(status, ConversationStatus::DeletionPending);
+
+    let fenced = history.get_conversation("owner-local", "workspace-turn", "conversation-turn");
+    assert!(
+        matches!(&fenced, Err(StoreError::Invalid(message)) if message == "CONVERSATION_DELETED"),
+        "{fenced:?}"
+    );
+    let listed = history
+        .list_conversations("owner-local", "workspace-turn", None, None, 10)
+        .expect("list after tombstone");
+    assert!(
+        listed.iter().all(|c| c.conversation_id != "conversation-turn"),
+        "tombstoned conversation must not list: {listed:?}"
+    );
+
+    let replay = history
+        .request_conversation_deletion(delete("delete-one", 1))
+        .expect("exact replay");
+    assert_eq!(replay.plan_id, committed.plan_id);
+    assert_eq!(replay.target_count, committed.target_count);
+    assert_eq!(replay.conversation.version, 2);
+}
+
+#[test]
+fn conversation_delete_refuses_while_turn_in_flight() {
+    let (directory, store, _turn) = fixture();
+    let history = SqliteConversationStore::new(store);
+    let connection = rusqlite::Connection::open(state_database(&directory)).expect("open db");
+    connection
+        .execute(
+            "INSERT INTO conversation_messages(message_id,conversation_id,author_json,role,agent_session_id,agent_binding_id,turn_id,content_json,resource_refs_json,source_channel_ref_json,created_at) VALUES('delete-seeded-message','conversation-turn','{\"kind\":\"USER\"}','USER',NULL,NULL,NULL,'[]','[]',NULL,'2026-10-09T12:06:00Z')",
+            [],
+        )
+        .expect("seed in-flight message");
+    connection
+        .execute(
+            "INSERT INTO conversation_turns(turn_id,conversation_id,user_message_id,agent_session_id,status,retry_ordinal,created_at,settled_at,version) VALUES('delete-seeded-turn','conversation-turn','delete-seeded-message',NULL,'WAITING_USER',0,'2026-10-09T12:06:00Z',NULL,1)",
+            [],
+        )
+        .expect("seed in-flight turn");
+    drop(connection);
+
+    let refused = history.request_conversation_deletion(delete("delete-blocked", 1));
+    assert!(
+        matches!(&refused, Err(StoreError::Invalid(message)) if message == "CONVERSATION_NOT_QUIESCENT"),
+        "{refused:?}"
+    );
+    let status = history
+        .get_conversation_status("owner-local", "workspace-turn", "conversation-turn")
+        .expect("status read");
+    assert_eq!(status, Some(ConversationStatus::Active));
+    let stored = history
+        .get_conversation("owner-local", "workspace-turn", "conversation-turn")
+        .expect("still readable")
+        .expect("still exists");
+    assert_eq!(stored.version, 1);
+}
+

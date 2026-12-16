@@ -92,7 +92,7 @@ Gaps to V1: every goal in SPEC section 2, plus qualification on both rows.
 
 ## 014-T05 - Storage: delete tombstone, sealed purge manifest and read fences
 
-- **Status:** NOT STARTED (unblocked by B-38 per owner instruction 2026-11-10; not reached in this slice; formerly BLOCKED on owner acceptance, T01; B-38). PARTIAL precedent: `context_document_purge.rs` `begin_context_document_purge`.
+- **Status:** LANDED core slice 2026-12-16: tombstone transaction (quiescence gates, sealed plan_id/target_count, deletion_requested event), read fences (get/list/context final check), DELETE route promoted. Physical purge/startup resume remain 014-T06.
 - **Depends on:** T01, T03, T04
 - **Cross-package prerequisites:** Feature 001 context loader and presentation readers accept the status check; Agent Runtime proves every Conversation AgentSession CLOSED/LOST and its Runtime-local host binding released before the tombstone; Feature 006 provides the unsettled Conversation-scoped invocation/grant/activation query.
 - **Owner:** Storage, Privacy.

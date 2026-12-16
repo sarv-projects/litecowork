@@ -367,7 +367,8 @@ export type paths = {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        /** @description Tombstone a Conversation (014-T05): seals DELETION_PENDING with a bounded purge target count. Physical purge is the 014-T06 reconciler. */
+        delete: operations["deleteConversation"];
         options?: never;
         head?: never;
         patch: operations["setConversationAgentBinding"];
@@ -9014,6 +9015,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Conversation"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    deleteConversation: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Expected aggregate version as a decimal integer for optimistic concurrency. Current Operator parsers also accept a decimal value surrounded by double quotes. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deletion tombstone sealed */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "DELETION_PENDING";
+                        conversation_id: string;
+                        plan_id: string;
+                        target_count: number;
+                    };
                 };
             };
             default: components["responses"]["Error"];

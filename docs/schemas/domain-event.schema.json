@@ -1563,6 +1563,18 @@
         },
         "additionalProperties": false
       },
+      "conversation_deletion_requested": {
+        "type": "object",
+        "required": ["workspace_id", "conversation_id", "plan_id", "target_count", "aggregate_version"],
+        "properties": {
+          "workspace_id": {"type": "string", "minLength": 1},
+          "conversation_id": {"type": "string", "minLength": 1},
+          "plan_id": {"type": "string", "minLength": 1},
+          "target_count": {"type": "integer", "minimum": 0},
+          "aggregate_version": {"type": "integer", "minimum": 1}
+        },
+        "additionalProperties": false
+      },
       "conversation_agent_binding_changed": {
         "type": "object",
         "required": [
@@ -10180,6 +10192,23 @@
         "properties": {
           "payload": {
             "$ref": "#/$defs/payloads/conversation_history_state_changed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "conversation.deletion_requested.v1"
+          }
+        },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/payloads/conversation_deletion_requested"
           }
         }
       }

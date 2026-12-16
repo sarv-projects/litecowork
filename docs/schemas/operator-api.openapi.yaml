@@ -444,6 +444,27 @@ paths:
               schema: {$ref: '#/components/schemas/Conversation'}
         default: {$ref: '#/components/responses/Error'}
   /conversations/{conversationId}/agent-binding:
+    delete:
+      tags: [conversations]
+      operationId: deleteConversation
+      description: >-
+        Tombstone a Conversation (014-T05): seals DELETION_PENDING with a
+        bounded purge target count. Physical purge is the 014-T06 reconciler.
+      parameters: [{$ref: '#/components/parameters/ConversationId'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/IfMatch'}]
+      responses:
+        '202':
+          description: Deletion tombstone sealed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, conversation_id, plan_id, target_count]
+                properties:
+                  status: {type: string, enum: [DELETION_PENDING]}
+                  conversation_id: {type: string}
+                  plan_id: {type: string}
+                  target_count: {type: integer, minimum: 0}
+        default: {$ref: '#/components/responses/Error'}
     patch:
       tags: [conversations, agents]
       operationId: setConversationAgentBinding

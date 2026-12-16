@@ -5370,4 +5370,84 @@ async fn conversation_archive_routes_gate_on_turn_quiescence_and_filter_the_hist
         ["conversation.archived.v1", "conversation.unarchived.v1"],
         "the refused and replayed commands emit no history event"
     );
+
 }
+
+#[tokio::test]
+async fn conversation_delete_route_tombstones_and_fences_reads() {
+    let directory = tempfile::tempdir().expect("temporary Conversation delete directory");
+    #[cfg(unix)]
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("private Conversation delete directory");
+    let database = directory.path().join("state.sqlite3");
+    let store = SqliteWorkspaceStore::open(
+        &database,
+        Arc::new(FileBlobStore::new(
+            directory.path().join("blobs"),
+            PaginationTestKeys,
+        )),
+        SqliteConfig {
+            writer_queue_capacity: 8,
+            busy_timeout: Duration::from_secs(2),
+        },
+    )
+    .expect("real temporary SQLite store opens");
+    create_workspace(&store, WORKSPACE_A, "delete-a");
+    seed_conversation(
+        &store,
+        WORKSPACE_A,
+        "conversation-delete-route",
+        "Delete me",
+        "2026-10-15T12:00:00.000000000Z",
+    );
+    let router = test_router(store.clone(), OWNER.to_owned(), RUNTIME.to_owned());
+
+    let delete_request = || {
+        let mut request = Request::delete("/v1/conversations/conversation-delete-route")
+            .header("x-workspace-id", WORKSPACE_A)
+            .header("if-match", "\"1\"")
+            .header("idempotency-key", "a06-history-delete-key-1")
+            .body(Body::empty())
+            .expect("Conversation delete request is valid");
+        request.extensions_mut().insert(AuthenticatedLocalPeer);
+        request
+    };
+    let deleted = router.clone().oneshot(delete_request()).await.expect("delete responds");
+    assert_eq!(deleted.status(), StatusCode::ACCEPTED);
+    let deleted_body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(deleted.into_body(), 8192).await.expect("delete body"))
+            .expect("delete json");
+    assert_eq!(deleted_body["status"], "DELETION_PENDING");
+    assert_eq!(deleted_body["plan_id"], "purge_conversation-delete-route");
+    assert_eq!(deleted_body["target_count"], 0);
+    assert_eq!(
+        history_state(&database, "conversation-delete-route").as_deref(),
+        Some("DELETION_PENDING")
+    );
+    let events = history_events(&database, "conversation-delete-route");
+    assert!(
+        events.iter().any(|(kind, payload)|
+            kind == "conversation.deletion_requested.v1" && payload.contains("purge_conversation-delete-route")),
+        "deletion event sealed: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|(_, payload)| payload.contains("Delete me")),
+        "event must not carry the cleared title: {events:?}"
+    );
+
+    // Exact replay returns the same sealed plan.
+    let replayed = router.clone().oneshot(delete_request()).await.expect("delete replay responds");
+    assert_eq!(replayed.status(), StatusCode::ACCEPTED);
+
+    // Reads are fenced after the tombstone.
+    let mut read = Request::get("/v1/conversations/conversation-delete-route")
+        .header("x-workspace-id", WORKSPACE_A)
+        .body(Body::empty())
+        .expect("Conversation read request is valid");
+    read.extensions_mut().insert(AuthenticatedLocalPeer);
+    let read_response = router.oneshot(read).await.expect("read responds");
+    let (status, error) = read_operator_error(read_response).await;
+    assert_eq!(status, StatusCode::GONE);
+    assert_eq!(error["code"], "CONVERSATION_DELETED");
+}
+

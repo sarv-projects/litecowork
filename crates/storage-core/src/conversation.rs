@@ -163,6 +163,26 @@ pub struct SetConversationArchived {
     pub event: EventDraft,
 }
 
+/// Version-fenced, idempotent Conversation deletion tombstone (014-T05).
+/// The event carries plan_id + target_count only, never message content.
+#[derive(Clone, Debug)]
+pub struct DeleteConversation {
+    pub request: WorkspaceCreateRequest,
+    pub principal_id: String,
+    pub workspace_id: String,
+    pub conversation_id: String,
+    pub expected_version: u64,
+    pub event: EventDraft,
+}
+
+#[derive(Clone, Debug)]
+pub struct CommittedConversationDeletion {
+    pub conversation: ConversationRecord,
+    pub event: crate::DomainEvent,
+    pub plan_id: String,
+    pub target_count: u64,
+}
+
 pub trait ConversationHistoryStore: Send + Sync {
     fn rename_conversation(
         &self,
@@ -173,6 +193,11 @@ pub trait ConversationHistoryStore: Send + Sync {
         &self,
         commit: SetConversationArchived,
     ) -> Result<CommittedConversation, StoreError>;
+
+    fn request_conversation_deletion(
+        &self,
+        commit: DeleteConversation,
+    ) -> Result<CommittedConversationDeletion, StoreError>;
 
     fn get_conversation_status(
         &self,

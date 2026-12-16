@@ -2649,6 +2649,45 @@ fn spawned_runtime_task_control_journey_headless() {
     }
     eprintln!("[task-control] cancel settled (DB CANCELLED v8)");
 
+    // Conversation delete tombstone (014-T05) over the same spawned daemon.
+    let (status, conv_body) = post_json(
+        dir,
+        "tc-conv-create",
+        "/v1/conversations",
+        Some(&workspace_id),
+        "tc-conv-1",
+        None,
+        &json!({"workspace_id": workspace_id, "title": "Delete journey conversation"}),
+    );
+    assert!((200..300).contains(&status), "create conversation status={status}: {conv_body}");
+    let conversation_id = find_string_deep(&conv_body, &["conversation_id"]).expect("conversation_id");
+    let conversation_version = find_u64(&conv_body, &["version"]).unwrap_or(1);
+    assert_eq!(conversation_version, 1, "{conv_body}");
+    let (status, delete_body) = operator_request(
+        dir,
+        "tc-conv-delete",
+        "DELETE",
+        &format!("/v1/conversations/{conversation_id}"),
+        headers_for(Some(&workspace_id), Some("tc-conv-del-1"), Some(conversation_version), false),
+        Vec::new(),
+    )
+    .expect("conversation delete completes");
+    assert_eq!(status, 202, "delete status={status}: {delete_body}");
+    assert_eq!(delete_body["status"], "DELETION_PENDING", "{delete_body}");
+    assert_eq!(delete_body["plan_id"], format!("purge_{conversation_id}"));
+    let (status, read_body) = get_json(dir, "tc-conv-read-after", &format!("/v1/conversations/{conversation_id}"), Some(&workspace_id));
+    assert_eq!(status, 410, "read after tombstone status={status}: {read_body}");
+    {
+        let conn = open_db(dir);
+        let state: (String, Option<String>) = conn.query_row(
+            "SELECT s.status, c.title FROM conversation_history_state s JOIN conversations c ON c.conversation_id = s.conversation_id WHERE s.conversation_id = ?1",
+            [&conversation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).expect("tombstone row");
+        assert_eq!(state, ("DELETION_PENDING".to_owned(), None));
+    }
+    eprintln!("[task-control] conversation tombstoned (DB DELETION_PENDING, read 410)");
+
     let (status, lifecycle_body) = get_json(dir, "tc-lifecycle-final", "/v1/runtime-lifecycle", None);
     assert_eq!(status, 200, "lifecycle: {lifecycle_body}");
     let final_version = lifecycle_body["incarnation"]["version"].as_u64().expect("incarnation version");

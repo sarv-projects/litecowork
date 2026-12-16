@@ -9,7 +9,7 @@
 use super::*;
 use storage_core::conversation::{
     CONVERSATION_ARCHIVED, CONVERSATION_DELETED, CONVERSATION_NOT_QUIESCENT,
-    CONVERSATION_SESSION_ADMISSION_UNAVAILABLE, CONVERSATION_TURN_IN_PROGRESS, ConversationStatus,
+    CONVERSATION_SESSION_ADMISSION_UNAVAILABLE, CONVERSATION_TURN_IN_PROGRESS, ConversationStatus, DeleteConversation,
     ConversationTurn, ConversationTurnStatus, PresentationPreference, RenameConversation,
     RuntimeExecutionFence, SetConversationArchived, TurnCommand, request_payload_value,
 };
@@ -208,7 +208,7 @@ where
         )
         .route(
             "/v1/conversations/{conversation_id}",
-            get(get_conversation).patch(rename_conversation),
+            get(get_conversation).patch(rename_conversation).delete(delete_conversation),
         )
 }
 
@@ -1051,6 +1051,89 @@ async fn set_conversation_archived_state(
     .map_err(|_| internal())?
     .map_err(map_history_store_error)?;
     conversation_history_response(committed)
+}
+
+
+/// DELETE /v1/conversations/{conversation_id} (014-T05): tombstone only.
+/// Seals DELETION_PENDING with a bounded target count; physical purge is the
+/// T06 reconciler. Every reader fences DELETION_PENDING as CONVERSATION_DELETED.
+async fn delete_conversation(
+    State(state): State<ConversationApiState>,
+    Path(conversation_id): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let workspace_id = selected_workspace(&headers)?;
+    if !valid_task_query_id(&conversation_id) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "Conversation ID is invalid",
+        ));
+    }
+    let expected_version = super::parse_if_match(&headers)?;
+    let request_id = idempotency_key(&headers)?;
+    let request_payload = json!({
+        "operation": "conversation.delete.v1",
+        "workspace_id": workspace_id,
+        "conversation_id": conversation_id,
+        "expected_version": expected_version,
+    });
+    let correlation_id = idempotent_id(
+        "cor",
+        &state.principal_id,
+        &request_id,
+        "conversation-delete",
+    );
+    let context = event_context(&state.runtime_id, &correlation_id).map_err(|_| internal())?;
+    let commit = DeleteConversation {
+        request: WorkspaceCreateRequest {
+            principal_id: state.principal_id.clone(),
+            request_id,
+            request_payload,
+        },
+        principal_id: state.principal_id.clone(),
+        workspace_id: workspace_id.clone(),
+        conversation_id: conversation_id.clone(),
+        expected_version,
+        event: EventDraft {
+            event_id: context.event_id,
+            workspace_id,
+            entity_type: "Conversation".to_owned(),
+            entity_id: conversation_id.clone(),
+            origin_runtime_id: context.origin_runtime_id,
+            entity_revision: expected_version.checked_add(1).ok_or_else(internal)?,
+            hlc_timestamp: context.hlc_timestamp,
+            correlation_id: context.correlation_id,
+            causation_id: context.causation_id,
+            schema_version: 1,
+            event_type: "conversation.deletion_requested.v1".to_owned(),
+            payload: json!({}),
+            recorded_at: context.recorded_at,
+        },
+    };
+    let committed = tokio::task::spawn_blocking(move || {
+        SqliteConversationStore::new(state.store.clone()).request_conversation_deletion(commit)
+    })
+    .await
+    .map_err(|_| internal())?
+    .map_err(map_history_store_error)?;
+    let correlation =
+        header::HeaderValue::from_str(&committed.event.correlation_id).map_err(|_| internal())?;
+    let mut response = (
+        StatusCode::ACCEPTED,
+        Json(json!({
+            "status": "DELETION_PENDING",
+            "conversation_id": committed.conversation.conversation_id,
+            "plan_id": committed.plan_id,
+            "target_count": committed.target_count,
+        })),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::HeaderName::from_static("x-correlation-id"),
+        correlation,
+    );
+    Ok(response)
 }
 
 /// 200 Conversation plus the correlation id of the committed history event.

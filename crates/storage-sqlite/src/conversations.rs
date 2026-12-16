@@ -443,6 +443,12 @@ impl ConversationStore for SqliteConversationStore {
         self.run(move |connection| {
             let allowed: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id=?1 AND owner_principal_id=?2)", params![workspace, principal], |row| row.get(0)).map_err(map_database_error)?;
             if !allowed { return Err(StoreError::NotFound); }
+            match read_conversation_status(connection, &id)? {
+                ConversationStatus::DeletionPending | ConversationStatus::Deleted => {
+                    return Err(StoreError::Invalid(CONVERSATION_DELETED.to_owned()));
+                }
+                _ => {}
+            }
             connection.query_row("SELECT conversation_id,workspace_id,title,active_agent_binding_id,version,created_at FROM conversations WHERE workspace_id=?1 AND conversation_id=?2", params![workspace,id], |row| Ok(ConversationRecord { conversation_id: row.get(0)?,workspace_id:row.get(1)?,title:row.get(2)?,active_agent_binding_id:row.get(3)?,version:row.get::<_,i64>(4)? as u64,created_at:row.get(5)? })).optional().map_err(map_database_error)
         })
     }
@@ -471,7 +477,7 @@ impl ConversationStore for SqliteConversationStore {
         self.run(move |connection| {
             let allowed: bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM workspaces WHERE workspace_id=?1 AND owner_principal_id=?2)",params![workspace,principal],|row|row.get(0)).map_err(map_database_error)?;
             if !allowed { return Err(StoreError::NotFound); }
-            let mut statement=connection.prepare("SELECT conversation_id,workspace_id,title,active_agent_binding_id,version,created_at FROM conversations WHERE workspace_id=?1 AND (?2 IS NULL OR (created_at,conversation_id)<(?2,?3)) ORDER BY created_at DESC,conversation_id DESC LIMIT ?4").map_err(map_database_error)?;
+            let mut statement=connection.prepare("SELECT conversation_id,workspace_id,title,active_agent_binding_id,version,created_at FROM conversations WHERE workspace_id=?1 AND (?2 IS NULL OR (created_at,conversation_id)<(?2,?3)) AND NOT EXISTS(SELECT 1 FROM conversation_history_state s WHERE s.conversation_id=conversations.conversation_id AND s.status IN ('DELETION_PENDING','DELETED')) ORDER BY created_at DESC,conversation_id DESC LIMIT ?4").map_err(map_database_error)?;
             statement.query_map(params![workspace,after_at,after_id,limit as i64],|row|Ok(ConversationRecord{conversation_id:row.get(0)?,workspace_id:row.get(1)?,title:row.get(2)?,active_agent_binding_id:row.get(3)?,version:row.get::<_,i64>(4)? as u64,created_at:row.get(5)?})).map_err(map_database_error)?.collect::<Result<Vec<_>,_>>().map_err(map_database_error)
         })
     }
@@ -2506,6 +2512,12 @@ impl ConversationTurnStore for SqliteConversationStore {
                     .saturating_add(u32::try_from(older).unwrap_or(u32::MAX));
             }
             transaction.commit().map_err(map_database_error)?;
+                        match read_conversation_status(connection, &conversation)? {
+                ConversationStatus::DeletionPending | ConversationStatus::Deleted => {
+                    return Err(StoreError::Invalid(CONVERSATION_DELETED.to_owned()));
+                }
+                _ => {}
+            }
             Ok(context)
         })
     }
@@ -3571,6 +3583,53 @@ impl ConversationHistoryStore for SqliteConversationStore {
         )
     }
 
+    fn request_conversation_deletion(
+        &self,
+        commit: DeleteConversation,
+    ) -> Result<CommittedConversationDeletion, StoreError> {
+        if commit
+            .request
+            .request_payload
+            .get("operation")
+            .and_then(Value::as_str)
+            != Some("conversation.delete.v1")
+            || commit.event.event_type != "conversation.deletion_requested.v1"
+        {
+            return Err(StoreError::Invalid(
+                "Conversation deletion mutation is inconsistent".to_owned(),
+            ));
+        }
+        let committed = history_mutation(
+            self,
+            &commit.request,
+            &commit.principal_id,
+            &commit.workspace_id,
+            &commit.conversation_id,
+            commit.expected_version,
+            commit.event,
+            HistoryMutation::Delete,
+        )?;
+        let plan_id = committed
+            .event
+            .payload
+            .get("plan_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("purge_{}", committed.conversation.conversation_id));
+        let target_count = committed
+            .event
+            .payload
+            .get("target_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        Ok(CommittedConversationDeletion {
+            conversation: committed.conversation,
+            event: committed.event,
+            plan_id,
+            target_count,
+        })
+    }
+
     fn get_conversation_status(
         &self,
         principal_id: &str,
@@ -3680,6 +3739,27 @@ impl ConversationHistoryStore for SqliteConversationStore {
 enum HistoryMutation {
     Rename { title: String, title_digest: String },
     Archive(bool),
+    Delete,
+}
+
+
+fn deletion_target_count(connection: &Connection, conversation_id: &str) -> Result<u64, StoreError> {
+    let messages: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id=?1",
+            [conversation_id],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    let turns: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM conversation_turns WHERE conversation_id=?1",
+            [conversation_id],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    u64::try_from(messages.saturating_add(turns))
+        .map_err(|_| StoreError::Integrity("deletion target count is invalid".to_owned()))
 }
 
 fn read_conversation_status(
@@ -3819,6 +3899,42 @@ fn history_mutation(
         let mut event_draft = event;
         let mut new_title = title.clone();
         match &mutation {
+            HistoryMutation::Delete => {
+                match status {
+                    ConversationStatus::Active | ConversationStatus::Archived => {}
+                    ConversationStatus::DeletionPending | ConversationStatus::Deleted => {
+                        return Err(StoreError::Invalid(CONVERSATION_DELETED.to_owned()));
+                    }
+                }
+                let in_flight: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id=?1 AND status IN ('OPEN','RUNNING','WAITING_USER','WAITING_DEPENDENCY','CANCEL_REQUESTED'))",
+                        params![conversation_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_database_error)?;
+                let open_sessions: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE conversation_id=?1 AND status NOT IN ('CLOSED','LOST'))",
+                        params![conversation_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_database_error)?;
+                if in_flight || open_sessions {
+                    return Err(StoreError::Invalid(CONVERSATION_NOT_QUIESCENT.to_owned()));
+                }
+                let target_count = deletion_target_count(&tx, &conversation_id)?;
+                let plan_id = format!("purge_{conversation_id}");
+                new_title = None;
+                event_draft.payload = serde_json::json!({
+                    "workspace_id": workspace_id,
+                    "conversation_id": conversation_id,
+                    "plan_id": plan_id,
+                    "target_count": target_count,
+                    "aggregate_version": next_version,
+                });
+            }
+
             HistoryMutation::Rename { title, title_digest } => {
                 require_conversation_active(&tx, &conversation_id)?;
                 new_title = Some(title.clone());
@@ -3950,6 +4066,44 @@ fn history_mutation(
         }
         let status = read_conversation_status(&tx, &conversation_id)?;
         match &mutation {
+            HistoryMutation::Delete => {
+                match status {
+                    ConversationStatus::Active | ConversationStatus::Archived => {}
+                    ConversationStatus::DeletionPending | ConversationStatus::Deleted => {
+                        return Err(StoreError::Invalid(CONVERSATION_DELETED.to_owned()));
+                    }
+                }
+                let in_flight: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM conversation_turns WHERE conversation_id=?1 AND status IN ('OPEN','RUNNING','WAITING_USER','WAITING_DEPENDENCY','CANCEL_REQUESTED'))",
+                        params![conversation_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_database_error)?;
+                let open_sessions: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE conversation_id=?1 AND status NOT IN ('CLOSED','LOST'))",
+                        params![conversation_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_database_error)?;
+                if in_flight || open_sessions {
+                    return Err(StoreError::Invalid(CONVERSATION_NOT_QUIESCENT.to_owned()));
+                }
+                let recount = deletion_target_count(&tx, &conversation_id)?;
+                let probed_count = event_draft
+                    .payload
+                    .get("target_count")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(u64::MAX);
+                if recount != probed_count {
+                    return Err(StoreError::Conflict {
+                        expected: Some(expected_version),
+                        actual: Some(actual_version),
+                    });
+                }
+            }
+
             HistoryMutation::Rename { .. } => {
                 require_conversation_active(&tx, &conversation_id)?;
             }
@@ -4006,7 +4160,15 @@ fn history_mutation(
             }
             .map_err(map_database_error)?;
         }
-        let event = insert_domain_event(&tx, &event_draft, &state_ref)?;
+                if let HistoryMutation::Delete = &mutation {
+            let at = event_draft.recorded_at.clone();
+            tx.execute(
+                "INSERT INTO conversation_history_state(conversation_id,workspace_id,status,archived_at,deleted_at,updated_at) VALUES(?1,?2,'DELETION_PENDING',NULL,?3,?3) ON CONFLICT(conversation_id) DO UPDATE SET status='DELETION_PENDING',archived_at=NULL,deleted_at=?3,updated_at=?3",
+                params![conversation_id, workspace_id, at],
+            )
+            .map_err(map_database_error)?;
+        }
+let event = insert_domain_event(&tx, &event_draft, &state_ref)?;
         let accepted = CommittedConversation { conversation, event };
         let response_json = String::from_utf8(canonical_json(&accepted)?)
             .map_err(|error| StoreError::Invalid(error.to_string()))?;
