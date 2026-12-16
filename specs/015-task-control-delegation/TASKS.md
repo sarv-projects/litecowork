@@ -211,7 +211,7 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 
 ## 015-T12 - Work-screen controls: Pause, Resume, Steer, Cancel, Change lead
 
-- **Status:** NOT STARTED - `TaskDetailPanel` in `apps/litecowork-ui/src/App.tsx` has no execution controls.
+- **Status:** LANDED (Pause/Resume/Steer/Cancel) 2026-12-16 under A-160 delegation: TaskControls toolbar driven by server allowed_commands, bridge commands, UI state tests 8/8, pnpm build green. Change-lead picker deferred.
 - **Depends on:** T01, T11
 - **Cross-package prerequisites:** Feature 005 T13 (`TaskExecutionPanel.tsx` and `task-execution-state.ts`); Feature 011 app-wide keyboard and focus baseline.
 - **Owner:** Desktop UI.

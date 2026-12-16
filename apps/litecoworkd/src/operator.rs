@@ -5299,7 +5299,7 @@ async fn get_task(
     State(state): State<ApiState>,
     Path(task_id): Path<String>,
     headers: HeaderMap,
-) -> Result<Json<TaskView>, Response> {
+) -> Result<Json<serde_json::Value>, Response> {
     let workspace_id = selected_workspace(&headers)?;
     if !valid_task_query_id(&workspace_id) || !valid_task_query_id(&task_id) {
         return Err(operator_error(
@@ -5332,7 +5332,36 @@ async fn get_task(
             "Task is unavailable",
         )
     })??;
-    Ok(Json(view))
+    let mut value = serde_json::to_value(&view).map_err(|_| {
+        operator_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+            "Task is unavailable",
+        )
+    })?;
+    let allowed_commands: Vec<&str> = match storage_core::TaskStatus::from_storage_str(&view.task.status) {
+        Ok(status) => {
+            let mut commands = Vec::new();
+            if storage_core::task_transition(status, &storage_core::TaskControlCommand::RequestPause).is_ok() {
+                commands.push("PAUSE");
+            }
+            if storage_core::task_transition(status, &storage_core::TaskControlCommand::Resume).is_ok() {
+                commands.push("RESUME");
+            }
+            if storage_core::task_transition(status, &storage_core::TaskControlCommand::Steer(storage_core::SteeringClass::ChatOnly)).is_ok() {
+                commands.push("STEER");
+            }
+            if storage_core::task_transition(status, &storage_core::TaskControlCommand::RequestCancel).is_ok() {
+                commands.push("CANCEL");
+            }
+            commands
+        }
+        Err(_) => Vec::new(),
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.insert("allowed_commands".to_owned(), serde_json::json!(allowed_commands));
+    }
+    Ok(Json(value))
 }
 
 /// Read-only diagnostic. It prepares the same bounded assignment/packet as the

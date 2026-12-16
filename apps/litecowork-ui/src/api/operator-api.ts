@@ -694,7 +694,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        post: operations["steerTask"];
+        post: operations["steerTaskViaLegacySteerPath"];
         delete?: never;
         options?: never;
         head?: never;
@@ -759,6 +759,57 @@ export type paths = {
         get?: never;
         put?: never;
         post: operations["resumeTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/{taskId}/steering": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Accepted target interface (not yet in source; Feature 015 T05). Typed steering only; CHAT_ONLY records a note for the lead and cannot approve, mutate the TaskSpec, write Effects, or settle host state. TASK_SPEC_CHANGE creates an immutable sibling TaskSpecRevision and never mutates a running Attempt's pinned revision. */
+        post: operations["steerTask"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/{taskId}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Accepted target interface (not yet in source; Feature 015 T13). Owner-recorded Task activity timeline page; no inferred progress, percentages, or presence. */
+        get: operations["listTaskActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/{taskId}/workers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Accepted target interface (not yet in source; Feature 015 T08/T13). Lead, child, and verifier workers projected from owner records only. */
+        get: operations["listTaskWorkers"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4931,6 +4982,30 @@ export type components = {
             accepted_at: string;
             correlation_id: string;
         };
+        TaskActivityPage: {
+            items: components["schemas"]["TaskActivityItem"][];
+            next_cursor: string | null;
+        };
+        TaskActivityItem: {
+            activity_id: string;
+            task_id: string;
+            kind: string;
+            status: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        TaskWorkersPage: {
+            items: components["schemas"]["TaskWorkerItem"][];
+            next_cursor: string | null;
+        };
+        TaskWorkerItem: {
+            worker_id: string;
+            /** @enum {string} */
+            kind: "LEAD" | "CHILD" | "VERIFIER";
+            attempt_id?: string | null;
+            agent_binding_id?: string | null;
+            status: string;
+        };
         /** @description Caller-selected input only. Task/Workspace/version/idempotency come from authenticated route metadata; lead, Runtime, Environment, grant, lease, attestation and provider session are resolved by their owning services. */
         AdmitTaskAttemptRequest: {
             plan_revision: number;
@@ -5791,6 +5866,7 @@ export type components = {
             updated_at: string;
             /** Format: date-time */
             completed_at?: string | null;
+            allowed_commands?: ("PAUSE" | "RESUME" | "STEER" | "CANCEL" | "CHANGE_LEAD")[];
         } & (unknown & unknown & unknown & unknown & unknown);
         TaskView: {
             task: components["schemas"]["Task"];
@@ -8195,7 +8271,7 @@ export type components = {
          * LiteCowork ErrorCode
          * @enum {string}
          */
-        "error-codes.schema": "AGENT_NATIVE_CONFIG_CHANGED" | "AGENT_NOT_LEAD_ELIGIBLE" | "AGENT_QUOTA_EXHAUSTED" | "AGENT_SESSION_OVERRIDE_UNSUPPORTED" | "AGENT_UNAVAILABLE" | "APPROVAL_ALREADY_CONSUMED" | "APPROVAL_REQUIRED" | "ARTIFACT_ARCHIVED" | "AUTOMATION_DISABLED" | "AUTOMATION_NOT_FOUND" | "AUTOMATION_NOT_PAUSED" | "AUTOMATION_REVISION_NOT_FOUND" | "BUDGET_EXCEEDED" | "BUSY" | "CAPABILITY_UNAVAILABLE" | "CAPABILITY_UNHEALTHY" | "CAPACITY_EXCEEDED" | "CAPTURE_REFUSED" | "CHANNEL_INGRESS_GAP_CONFIRMATION_REQUIRED" | "CLAIM_WINDOW_UNAVAILABLE" | "COMPUTER_PROVIDER_UNAVAILABLE" | "CONFLICT" | "CONSENT_REQUIRED" | "CONTEXT_DOCUMENT_NOT_ACTIVE" | "CONTEXT_DOCUMENT_OWNER_SCOPE_MISMATCH" | "CONVERSATION_TURN_IN_PROGRESS" | "COWORKER_ARCHIVED" | "COWORKER_HAS_ACTIVE_WORK" | "COWORKER_PAUSED" | "DEADLINE_EXECUTION_PRECONDITION_FAILED" | "DELEGATION_CONCURRENCY_EXCEEDED" | "DELEGATION_DEPTH_EXCEEDED" | "DELEGATION_PROFILE_ARCHIVED" | "DELEGATION_PROFILE_DISABLED" | "DELEGATION_PROFILE_INCOMPATIBLE" | "DELEGATION_PROFILE_OPTIONS_INVALID" | "DEMONSTRATION_CAPTURE_LIMIT_REACHED" | "DEPENDENCY_UNAVAILABLE" | "EFFECT_AMBIGUOUS" | "EFFECT_RECONCILIATION_REQUIRED" | "EMPTY_CAPTURE" | "ENVIRONMENT_CLASS_MISMATCH" | "ENVIRONMENT_MISMATCH" | "ENVIRONMENT_UNAVAILABLE" | "FORBIDDEN" | "GOAL_ARCHIVED" | "IDEMPOTENCY_CONFLICT" | "INTEGRITY_FAILURE" | "INTERNAL" | "INVALID_ARGUMENT" | "INVALID_ARTIFACT_TRANSITION" | "INVALID_PLAN" | "INVALID_RESOURCE_REF" | "INVALID_TRANSITION" | "INVALID_TRIGGER" | "INVOCATION_AMBIGUOUS" | "INVOCATION_NOT_FOUND" | "KEEP_AWAKE_UNSUPPORTED" | "LEAD_FAILOVER_POLICY_INVALID" | "LEASE_CONFLICT" | "LIMIT_EXCEEDED" | "MISFIRED_SLOT_SKIPPED" | "MISFIRE_LIMIT_EXCEEDED" | "NOT_AN_APP_PUBLISHER" | "NOT_FOUND" | "OBSERVATION_PROVIDER_UNAVAILABLE" | "OCCURRENCE_CONFLICT" | "OCCURRENCE_NOT_FOUND" | "PLACEMENT_UNAVAILABLE" | "PLAN_CYCLE" | "POLICY_DENIED" | "PROVIDER_INPUT_UNSUPPORTED" | "PROVIDER_UNAVAILABLE" | "RATE_LIMITED" | "RECOVERY_EXHAUSTED" | "REDACTION_FAILED" | "RESOURCE_CONFLICT" | "RESOURCE_CONTENT_EXTERNAL" | "RESOURCE_IDENTITY_CHANGED" | "RESOURCE_IDENTITY_UNAVAILABLE" | "RESOURCE_INDEX_UNAVAILABLE" | "RESOURCE_LOCATION_UNAVAILABLE" | "RESOURCE_REVISION_PARENT_MISMATCH" | "RESOURCE_STALE" | "RESOURCE_UNAVAILABLE" | "ROUTINE_ARCHIVED" | "ROUTINE_ARCHIVE_BLOCKED" | "ROUTINE_INPUT_INVALID" | "ROUTINE_NOT_ACTIVE" | "ROUTINE_NOT_FOUND" | "ROUTINE_REVISION_DRIFTED" | "ROUTINE_REVISION_NOT_FOUND" | "RUNTIME_MISMATCH" | "RUNTIME_QUIESCENCE_UNKNOWN" | "RUNTIME_STARTUP_UNAVAILABLE" | "RUNTIME_STOP_BLOCKED" | "RUNTIME_STOP_UNSETTLED" | "RUNTIME_UNAVAILABLE" | "SCAN_UNAVAILABLE" | "SCAN_UNSUPPORTED_PLATFORM" | "SCHEDULE_PLAN_UNAVAILABLE" | "SECRET_UNAVAILABLE" | "SENSITIVE_INPUT_UNSUPPORTED" | "SKILL_DRIFT_DETECTED" | "SOURCE_REFERENCE_REQUIRED" | "STALE_CLAIM_EPOCH" | "STALE_FENCE" | "STALE_SPEC_REVISION" | "STALE_TASK_VERSION" | "STALE_VERSION" | "STALE_WORKSPACE_VERSION" | "STEP_NOT_READY" | "STORE_BUSY" | "SUGGESTION_EXPIRED" | "TASK_ALREADY_PAUSED" | "TASK_NOT_FOUND" | "TASK_CANCEL_UNSAFE" | "TASK_PAUSE_UNSAFE" | "TASK_STEER_UNSAFE" | "TASK_TERMINAL" | "TIMEOUT" | "TRIGGER_HOST_UNAVAILABLE" | "TRIGGER_UNSUPPORTED" | "UNAUTHORIZED" | "UNAVAILABLE" | "UNSUPPORTED_PROJECTION" | "UNSUPPORTED_VERSION" | "UPLOAD_EXPIRED" | "UPLOAD_OFFSET_CONFLICT" | "USER_REQUEST_EXPIRED" | "USER_REQUEST_NOT_FOUND" | "USER_REQUEST_RESPONSE_TOO_LARGE" | "VERIFICATION_FAILED" | "WORKER_BUDGET_EXCEEDED" | "WORKER_QUALITY_FLOOR_UNMET" | "WORKSPACE_ARCHIVED" | "WORKSPACE_NAME_INVALID" | "WORKSPACE_NOT_QUIESCENT";
+        "error-codes.schema": "AGENT_NATIVE_CONFIG_CHANGED" | "AGENT_NOT_LEAD_ELIGIBLE" | "AGENT_QUOTA_EXHAUSTED" | "AGENT_SESSION_OVERRIDE_UNSUPPORTED" | "AGENT_UNAVAILABLE" | "APPROVAL_ALREADY_CONSUMED" | "APPROVAL_REQUIRED" | "ARTIFACT_ARCHIVED" | "AUTOMATION_DISABLED" | "AUTOMATION_NOT_FOUND" | "AUTOMATION_NOT_PAUSED" | "AUTOMATION_REVISION_NOT_FOUND" | "BUDGET_EXCEEDED" | "BUSY" | "CAPABILITY_UNAVAILABLE" | "CAPABILITY_UNHEALTHY" | "CAPACITY_EXCEEDED" | "CAPTURE_REFUSED" | "CHANNEL_INGRESS_GAP_CONFIRMATION_REQUIRED" | "CLAIM_WINDOW_UNAVAILABLE" | "COMPUTER_PROVIDER_UNAVAILABLE" | "CONFLICT" | "CONSENT_REQUIRED" | "CONTEXT_DOCUMENT_NOT_ACTIVE" | "CONTEXT_DOCUMENT_OWNER_SCOPE_MISMATCH" | "CONVERSATION_TURN_IN_PROGRESS" | "COWORKER_ARCHIVED" | "COWORKER_HAS_ACTIVE_WORK" | "COWORKER_PAUSED" | "DEADLINE_EXECUTION_PRECONDITION_FAILED" | "DELEGATION_BUDGET_EXHAUSTED" | "DELEGATION_CONCURRENCY_EXCEEDED" | "DELEGATION_DEPTH_EXCEEDED" | "DELEGATION_ENVIRONMENT_SHARING_DENIED" | "DELEGATION_PROFILE_ARCHIVED" | "DELEGATION_PROFILE_DISABLED" | "DELEGATION_PROFILE_INCOMPATIBLE" | "DELEGATION_PROFILE_NOT_ENABLED_FOR_COWORKER" | "DELEGATION_PROFILE_OPTIONS_INVALID" | "DEMONSTRATION_CAPTURE_LIMIT_REACHED" | "DEPENDENCY_UNAVAILABLE" | "EFFECT_AMBIGUOUS" | "EFFECT_RECONCILIATION_REQUIRED" | "EMPTY_CAPTURE" | "ENVIRONMENT_CLASS_MISMATCH" | "ENVIRONMENT_MISMATCH" | "ENVIRONMENT_UNAVAILABLE" | "FORBIDDEN" | "GOAL_ARCHIVED" | "HANDOFF_PRIOR_LEASE_ACTIVE" | "IDEMPOTENCY_CONFLICT" | "INTEGRITY_FAILURE" | "INTERNAL" | "INVALID_ARGUMENT" | "INVALID_ARTIFACT_TRANSITION" | "INVALID_PLAN" | "INVALID_RESOURCE_REF" | "INVALID_TRANSITION" | "INVALID_TRIGGER" | "INVOCATION_AMBIGUOUS" | "INVOCATION_NOT_FOUND" | "KEEP_AWAKE_UNSUPPORTED" | "LEAD_FAILOVER_POLICY_INVALID" | "LEASE_CONFLICT" | "LIMIT_EXCEEDED" | "MISFIRED_SLOT_SKIPPED" | "MISFIRE_LIMIT_EXCEEDED" | "NOT_AN_APP_PUBLISHER" | "NOT_FOUND" | "OBSERVATION_PROVIDER_UNAVAILABLE" | "OCCURRENCE_CONFLICT" | "OCCURRENCE_NOT_FOUND" | "PLACEMENT_UNAVAILABLE" | "PLAN_CYCLE" | "POLICY_DENIED" | "PROVIDER_INPUT_UNSUPPORTED" | "PROVIDER_UNAVAILABLE" | "RATE_LIMITED" | "RECOVERY_EXHAUSTED" | "REDACTION_FAILED" | "RESOURCE_CONFLICT" | "RESOURCE_CONTENT_EXTERNAL" | "RESOURCE_IDENTITY_CHANGED" | "RESOURCE_IDENTITY_UNAVAILABLE" | "RESOURCE_INDEX_UNAVAILABLE" | "RESOURCE_LOCATION_UNAVAILABLE" | "RESOURCE_REVISION_PARENT_MISMATCH" | "RESOURCE_STALE" | "RESOURCE_UNAVAILABLE" | "ROUTINE_ARCHIVED" | "ROUTINE_ARCHIVE_BLOCKED" | "ROUTINE_INPUT_INVALID" | "ROUTINE_NOT_ACTIVE" | "ROUTINE_NOT_FOUND" | "ROUTINE_REVISION_DRIFTED" | "ROUTINE_REVISION_NOT_FOUND" | "RUNTIME_MISMATCH" | "RUNTIME_QUIESCENCE_UNKNOWN" | "RUNTIME_STARTUP_UNAVAILABLE" | "RUNTIME_STOP_BLOCKED" | "RUNTIME_STOP_UNSETTLED" | "RUNTIME_UNAVAILABLE" | "SCAN_UNAVAILABLE" | "SCAN_UNSUPPORTED_PLATFORM" | "SCHEDULE_PLAN_UNAVAILABLE" | "SECRET_UNAVAILABLE" | "SENSITIVE_INPUT_UNSUPPORTED" | "SKILL_DRIFT_DETECTED" | "SOURCE_REFERENCE_REQUIRED" | "STALE_CLAIM_EPOCH" | "STALE_FENCE" | "STALE_SPEC_REVISION" | "STALE_TASK_VERSION" | "STALE_VERSION" | "STALE_WORKSPACE_VERSION" | "STEP_NOT_READY" | "STORE_BUSY" | "SUGGESTION_EXPIRED" | "TASK_CANCEL_UNSAFE" | "TASK_ALREADY_PAUSED" | "TASK_NOT_FOUND" | "TASK_NOT_PAUSED" | "TASK_PAUSE_UNSAFE" | "TASK_STEER_UNSAFE" | "TASK_TERMINAL" | "TIMEOUT" | "TRIGGER_HOST_UNAVAILABLE" | "TRIGGER_UNSUPPORTED" | "UNAUTHORIZED" | "UNAVAILABLE" | "UNSUPPORTED_PROJECTION" | "UNSUPPORTED_VERSION" | "UPLOAD_EXPIRED" | "UPLOAD_OFFSET_CONFLICT" | "USER_REQUEST_EXPIRED" | "USER_REQUEST_NOT_FOUND" | "USER_REQUEST_RESPONSE_TOO_LARGE" | "VERIFICATION_FAILED" | "WORKER_BUDGET_EXCEEDED" | "WORKER_QUALITY_FLOOR_UNMET" | "WORKSPACE_ARCHIVED" | "WORKSPACE_NAME_INVALID" | "WORKSPACE_NOT_QUIESCENT";
     };
     responses: {
         /** @description Safe typed error */
@@ -9581,7 +9657,7 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
-    steerTask: {
+    steerTaskViaLegacySteerPath: {
         parameters: {
             query?: never;
             header: {
@@ -9723,6 +9799,89 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommandReceipt"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    steerTask: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Expected aggregate version as a decimal integer for optimistic concurrency. Current Operator parsers also accept a decimal value surrounded by double quotes. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SteerTaskRequest"];
+            };
+        };
+        responses: {
+            /** @description Steering recorded; any spec change is a new immutable revision */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommandReceipt"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listTaskActivity: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task activity page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskActivityPage"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    listTaskWorkers: {
+        parameters: {
+            query?: {
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Task workers page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskWorkersPage"];
                 };
             };
             default: components["responses"]["Error"];

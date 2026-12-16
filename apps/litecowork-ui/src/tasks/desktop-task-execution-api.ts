@@ -55,6 +55,16 @@ export type TaskExecutionApi = {
     signal?: AbortSignal,
   ): Promise<Response>;
   cancel(expectedTaskVersion: number, requestId: string, signal?: AbortSignal): Promise<Response>;
+  pause(expectedTaskVersion: number, requestId: string, signal?: AbortSignal): Promise<Response>;
+  resume(expectedTaskVersion: number, requestId: string, signal?: AbortSignal): Promise<Response>;
+  steer(
+    expectedTaskVersion: number,
+    classification: string,
+    message: string,
+    expectedTaskSpecRevision: number | null,
+    requestId: string,
+    signal?: AbortSignal,
+  ): Promise<Response>;
   recover(
     stepId: string,
     expectedTaskVersion: number,
@@ -232,6 +242,42 @@ export function desktopTaskExecutionApi(workspaceId: string, taskId: string): Ta
         taskId,
         expectedTaskVersion,
         requestId,
+      });
+      return decodeBridge(bridge, signal);
+    },
+
+    async pause(expectedTaskVersion, requestId, signal) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const bridge = await invoke<OperatorBridgeResponse>("pause_task", {
+        workspaceId,
+        taskId,
+        expectedTaskVersion,
+        requestId,
+      });
+      return decodeBridge(bridge, signal);
+    },
+
+    async resume(expectedTaskVersion, requestId, signal) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const bridge = await invoke<OperatorBridgeResponse>("resume_task", {
+        workspaceId,
+        taskId,
+        expectedTaskVersion,
+        requestId,
+      });
+      return decodeBridge(bridge, signal);
+    },
+
+    async steer(expectedTaskVersion, classification, message, expectedTaskSpecRevision, requestId, signal) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const bridge = await invoke<OperatorBridgeResponse>("steer_task", {
+        workspaceId,
+        taskId,
+        expectedTaskVersion,
+        requestId,
+        classification,
+        message,
+        expectedTaskSpecRevision: expectedTaskSpecRevision ?? null,
       });
       return decodeBridge(bridge, signal);
     },

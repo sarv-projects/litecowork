@@ -349,6 +349,132 @@ pub(crate) async fn cancel_task(
     .map_err(|_| "Task cancel did not complete".to_owned())?
 }
 
+
+#[tauri::command]
+pub(crate) async fn pause_task(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+    expected_task_version: u64,
+    request_id: String,
+) -> Result<TaskExecutionResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_id(&workspace_id)
+            || !valid_id(&task_id)
+            || expected_task_version == 0
+            || !valid_idempotency_key(&request_id)
+        {
+            return Err("Task pause request is invalid".to_owned());
+        }
+        let (client, workspace_url) = operator_client(&app)?;
+        let response = client
+            .post(format!(
+                "{}/tasks/{}/pause",
+                operator_base(&workspace_url),
+                encode_path_component(&task_id)
+            ))
+            .header("X-Workspace-ID", &workspace_id)
+            .header("Idempotency-Key", &request_id)
+            .header("If-Match", expected_task_version.to_string())
+            .header("Content-Type", "application/json")
+            .body(b"{}".to_vec())
+            .send()
+            .map_err(|_| "Local Task pause service is unavailable".to_owned())?;
+        response_from(response)
+    })
+    .await
+    .map_err(|_| "Task pause did not complete".to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn resume_task(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+    expected_task_version: u64,
+    request_id: String,
+) -> Result<TaskExecutionResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_id(&workspace_id)
+            || !valid_id(&task_id)
+            || expected_task_version == 0
+            || !valid_idempotency_key(&request_id)
+        {
+            return Err("Task resume request is invalid".to_owned());
+        }
+        let (client, workspace_url) = operator_client(&app)?;
+        let response = client
+            .post(format!(
+                "{}/tasks/{}/resume",
+                operator_base(&workspace_url),
+                encode_path_component(&task_id)
+            ))
+            .header("X-Workspace-ID", &workspace_id)
+            .header("Idempotency-Key", &request_id)
+            .header("If-Match", expected_task_version.to_string())
+            .send()
+            .map_err(|_| "Local Task resume service is unavailable".to_owned())?;
+        response_from(response)
+    })
+    .await
+    .map_err(|_| "Task resume did not complete".to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn steer_task(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+    expected_task_version: u64,
+    request_id: String,
+    classification: String,
+    message: String,
+    expected_task_spec_revision: Option<u64>,
+) -> Result<TaskExecutionResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let classification_ok = matches!(
+            classification.as_str(),
+            "CHAT_ONLY" | "TASK_SPEC_CHANGE" | "PLAN_HINT" | "URGENT_INTERRUPT" | "CANCEL"
+        );
+        if !valid_id(&workspace_id)
+            || !valid_id(&task_id)
+            || expected_task_version == 0
+            || !valid_idempotency_key(&request_id)
+            || !classification_ok
+            || message.trim().is_empty()
+            || message.len() > 16384
+            || (classification == "TASK_SPEC_CHANGE"
+                && expected_task_spec_revision.unwrap_or(0) == 0)
+        {
+            return Err("Task steering request is invalid".to_owned());
+        }
+        let mut body = serde_json::json!({
+            "classification": classification,
+            "message": message,
+        });
+        if let Some(revision) = expected_task_spec_revision {
+            body["expected_task_spec_revision"] = serde_json::json!(revision);
+        }
+        let (client, workspace_url) = operator_client(&app)?;
+        let response = client
+            .post(format!(
+                "{}/tasks/{}/steering",
+                operator_base(&workspace_url),
+                encode_path_component(&task_id)
+            ))
+            .header("X-Workspace-ID", &workspace_id)
+            .header("Idempotency-Key", &request_id)
+            .header("If-Match", expected_task_version.to_string())
+            .header("Content-Type", "application/json")
+            .body(body.to_string().into_bytes())
+            .send()
+            .map_err(|_| "Local Task steering service is unavailable".to_owned())?;
+        response_from(response)
+    })
+    .await
+    .map_err(|_| "Task steering did not complete".to_owned())?
+}
+
 #[tauri::command]
 pub(crate) async fn recover_task_step(
     app: AppHandle,

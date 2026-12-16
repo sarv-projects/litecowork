@@ -602,6 +602,8 @@ impl From<TaskSummaryWire> for TaskSummaryView {
 struct TaskViewWire {
     task: TaskDetailRecordWire,
     current_spec_revision: TaskSpecDetailWire,
+    #[serde(default)]
+    allowed_commands: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -806,6 +808,7 @@ struct TaskDetailView {
     objective: String,
     input_refs: Vec<PinnedResourceRefView>,
     delegation_policy_snapshot: Option<storage_core::ResolvedDelegationPolicySnapshot>,
+    allowed_commands: Vec<String>,
     plan_spec_revision: Option<u64>,
     plan_is_stale: bool,
     planned_steps: Vec<PlannedStepView>,
@@ -955,6 +958,7 @@ impl From<TaskViewWire> for TaskDetailView {
                 })
                 .collect(),
             delegation_policy_snapshot: view.current_spec_revision.delegation_policy_snapshot,
+            allowed_commands: view.allowed_commands,
             plan_spec_revision: None,
             plan_is_stale: false,
             planned_steps: Vec::new(),
@@ -5803,6 +5807,9 @@ pub fn run() {
             task_execution_bridge::list_task_effects,
             task_execution_bridge::list_task_verification_runs,
             task_execution_bridge::cancel_task,
+            task_execution_bridge::pause_task,
+            task_execution_bridge::resume_task,
+            task_execution_bridge::steer_task,
             task_execution_bridge::recover_task_step,
             create_workspace,
             update_workspace_policy,

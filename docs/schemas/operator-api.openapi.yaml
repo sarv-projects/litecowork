@@ -863,7 +863,7 @@ paths:
   /tasks/{taskId}/steer:
     post:
       tags: [tasks]
-      operationId: steerTask
+      operationId: steerTaskViaLegacySteerPath
       parameters: [{$ref: '#/components/parameters/TaskId'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/IfMatch'}]
       requestBody:
         required: true
@@ -8117,6 +8117,7 @@ components:
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         completed_at: {type: [string, 'null'], format: date-time}
+        allowed_commands: {type: array, items: {type: string, enum: [PAUSE, RESUME, STEER, CANCEL, CHANGE_LEAD]}}
       allOf:
       - if:
           properties: {origin_coworker_id: {type: string}}

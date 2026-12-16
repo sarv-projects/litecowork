@@ -299,7 +299,7 @@ type TaskSummaryView = { taskId: string; status: TaskStatus; objective: string; 
 type TaskPageView = { items: TaskSummaryView[]; nextCursor: string | null };
 type PlannedStepView = { stepId: string; logicalKey: string; title: string; objective: string; status: string };
 type DelegationPolicySnapshot = components["schemas"]["ResolvedDelegationPolicySnapshot"];
-type TaskDetailView = { taskId: string; workspaceId: string; conversationId: string | null; sourceMessageRefs: string[]; originCoworkerId: string | null; originCoworkerRevision: number | null; currentSpecRevision: number; currentPlanRevision: number | null; status: TaskStatus; taskVersion: number; objective: string; inputRefs: PinnedResourceRefView[]; delegationPolicySnapshot: DelegationPolicySnapshot | null; planSpecRevision: number | null; planIsStale: boolean; plannedSteps: PlannedStepView[]; createdAt: string; updatedAt: string };
+type TaskDetailView = { taskId: string; workspaceId: string; conversationId: string | null; sourceMessageRefs: string[]; originCoworkerId: string | null; originCoworkerRevision: number | null; currentSpecRevision: number; currentPlanRevision: number | null; status: TaskStatus; taskVersion: number; objective: string; inputRefs: PinnedResourceRefView[]; delegationPolicySnapshot: DelegationPolicySnapshot | null; planSpecRevision: number | null; planIsStale: boolean; plannedSteps: PlannedStepView[]; allowedCommands: string[]; createdAt: string; updatedAt: string };
 type TaskSpecRevisionReceiptView = { taskId: string; revision: number; objective: string; delegationPolicySnapshot: DelegationPolicySnapshot | null };
 type UploadRangeView = { startOffset: number; endOffsetInclusive: number; sha256: string };
 type ResourceUploadView = {
@@ -3982,6 +3982,7 @@ function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, 
               taskStatus={visibleTask.status}
               taskVersion={visibleTask.taskVersion}
               taskSpecRevision={visibleTask.currentSpecRevision}
+              allowedCommands={visibleTask.allowedCommands}
               currentPlanRevision={visibleTask.currentPlanRevision}
               plannedStepIds={visibleTask.plannedSteps.map(step => step.stepId)}
               windowsProviderUnavailable={windowsProviderUnavailable}

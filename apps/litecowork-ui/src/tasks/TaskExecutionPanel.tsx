@@ -17,6 +17,7 @@ import {
 } from "./task-execution-state.ts";
 
 import { ProposedPlanReview } from "./ProposedPlanReview.tsx";
+import { TaskControls } from "./TaskControls.tsx";
 
 type Props = {
   api: TaskExecutionApi;
@@ -27,6 +28,7 @@ type Props = {
   currentPlanRevision: number | null;
   plannedStepIds: string[];
   windowsProviderUnavailable: boolean;
+  allowedCommands?: readonly string[];
   onTaskMutated: () => void;
   onOpenNeedsYou?: () => void;
 };
@@ -55,6 +57,7 @@ export function TaskExecutionPanel({
   currentPlanRevision,
   plannedStepIds,
   windowsProviderUnavailable,
+  allowedCommands,
   onTaskMutated,
   onOpenNeedsYou,
 }: Props) {
@@ -227,6 +230,15 @@ export function TaskExecutionPanel({
 
       {load.kind === "ready" && (
         <>
+          <TaskControls
+            api={api}
+            operatorReady={operatorReady}
+            taskVersion={taskVersion}
+            taskSpecRevision={taskSpecRevision}
+            allowedCommands={allowedCommands}
+            activeWorkerLabels={load.attempts.filter(attempt => attempt.status === "STARTING" || attempt.status === "RUNNING").map(attempt => attempt.attemptId)}
+            onTaskMutated={() => { setRetryNonce(current => current + 1); onTaskMutated(); }}
+          />
           <section aria-label="Attempts">
             <h4>Attempts</h4>
             {load.attempts.length === 0 ? (
@@ -346,16 +358,6 @@ export function TaskExecutionPanel({
         </button>
         <small id="task-exec-start-reason">{actions.startAttempt.reason || "Admits an Attempt only when IsolationAttestation is present."}</small>
 
-        <button
-          type="button"
-          className="quiet-button"
-          disabled={!actions.cancel.allowed || busy}
-          aria-describedby="task-exec-cancel-reason"
-          onClick={() => void runAction("Cancel Task", () => api.cancel(taskVersion, crypto.randomUUID()))}
-        >
-          Cancel Task
-        </button>
-        <small id="task-exec-cancel-reason">{actions.cancel.reason || "Requests cancellation; settlement may continue."}</small>
 
         <button
           type="button"
