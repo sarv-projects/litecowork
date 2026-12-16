@@ -1,4 +1,8 @@
 mod execution;
+pub use storage_core::{
+    SteeringClass, TaskControlCommand, TaskStatus, TaskTransitionError,
+    UnknownTaskStatus, task_resume_restore, task_transition,
+};
 pub use execution::{
     ExecutionDecision, ExecutionDenial, StepAttemptCoordinator, decide_attempt_admission,
     decide_lease_expiry, decide_lease_release, decide_lease_renewal,

@@ -155,7 +155,10 @@ where
         // while preserving active Attempts under their original bindings/leases. The
         // durable transaction independently rechecks that boundary; this check only
         // rejects a Task that can no longer make progress.
-        let safe_boundary = matches!(view.task.status.as_str(), "READY" | "RUNNING")
+        let safe_boundary = matches!(
+            storage_core::TaskStatus::from_storage_str(&view.task.status),
+            Ok(storage_core::TaskStatus::Ready | storage_core::TaskStatus::Running)
+        )
             && view.task.completed_at.is_none();
         // The durable transaction owns the prior-change count. Passing zero here can
         // only produce a recommendation that the transaction then rejects when the
@@ -456,7 +459,8 @@ mod tests {
     use storage_core::{
         AgentBindingCreateRequest, AgentBindingDisableRequest, AgentBindingEnableRequest,
         AgentBindingRecord, AgentProfileRecord, AgentProfileViewRecord, CommittedAgentBinding,
-        CommittedTask, CommittedTaskSpecRevision, LocalAgentEndpointBindingInput,
+        CommittedTask, CommittedTaskSpecRevision, ConsumePendingPlanProposal,
+        LocalAgentEndpointBindingInput,
         LocalAgentEndpointBindingRecord, PlanAcceptance, PlanAcceptanceCommit, PlanRevisionRecord,
         PlannedStepRecord, RuntimeCapabilityHostPageRequest, RuntimeCapabilityHostRecord,
         RuntimeOfferPageRequest, RuntimeOfferRecord, StepRecord, TaskRecord,
@@ -706,6 +710,13 @@ mod tests {
         fn accept_initial_plan(
             &self,
             _: PlanAcceptanceCommit,
+        ) -> Result<PlanAcceptance, StoreError> {
+            unimplemented!()
+        }
+        fn accept_initial_plan_with_proposal(
+            &self,
+            _: PlanAcceptanceCommit,
+            _: ConsumePendingPlanProposal,
         ) -> Result<PlanAcceptance, StoreError> {
             unimplemented!()
         }

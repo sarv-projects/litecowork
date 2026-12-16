@@ -125,6 +125,11 @@ pub use context_attachment::{
     ConversationContextAdmission, RETRIEVAL_PROVIDER_LOCAL_LEXICAL, RetrievalOutcome,
     RetrievalReceiptRecord,
 };
+pub mod task_status;
+pub use task_status::{
+    SteeringClass, TaskControlCommand, TaskStatus, TaskTransitionError,
+    UnknownTaskStatus, task_resume_restore, task_transition,
+};
 pub mod conversation;
 pub use conversation::{
     AppendOwnerSideNote, CommittedConversation, CommittedConversationFirstTurn,
