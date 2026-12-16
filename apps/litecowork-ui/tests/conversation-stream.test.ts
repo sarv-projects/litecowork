@@ -215,6 +215,75 @@ test("acknowledgement failure reconnects from the cursor already reduced by the 
   await controller.dispose();
 });
 
+test("turn.delta paints coalesce to one animation frame while control frames flush in order (001-T34)", async () => {
+  const scheduled = new Set<() => void>();
+  const paintScheduler = {
+    schedule(callback: () => void) {
+      scheduled.add(callback);
+      return { cancel: () => { scheduled.delete(callback); } };
+    },
+  };
+  const flushPaints = () => {
+    const callbacks = [...scheduled];
+    scheduled.clear();
+    for (const callback of callbacks) callback();
+  };
+  const driver = new FakeDriver();
+  const notifications: Array<{ frameType: string; text: string }> = [];
+  const controller = new ConversationStreamController(
+    workspaceId,
+    conversationId,
+    driver,
+    (state, frame) => {
+      const turn = Object.values(state.turns)[0];
+      notifications.push({
+        frameType: (frame as { type?: string })?.type ?? "none",
+        text: turn?.text ?? "",
+      });
+    },
+    () => {},
+    async () => new Promise<void>(() => {}),
+    undefined,
+    undefined,
+    { paintScheduler },
+  );
+  controller.start();
+  await new Promise(resolve => setImmediate(resolve));
+  const sessionId = driver.starts[0]!.sessionId;
+  const emit = (frameId: string, frame: unknown) =>
+    driver.emit({ sessionId, workspaceId, conversationId, kind: "frame", frameId, frame });
+  emit("frame-ready", { type: "stream.ready", workspace_id: workspaceId, projection_version: 1, cursor: "cursor-1", max_frame_bytes: 1024 });
+  emit("frame-projection", projection("cursor-2", ["message-1"], 1));
+  notifications.length = 0;
+
+  const delta = (frameId: string, sequence: number, text: string) => emit(frameId, {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: "turn-1",
+    retry_ordinal: 0, agent_session_id: "session-1", sequence, text_delta: text,
+  });
+  delta("frame-d1", 1, "Hel");
+  delta("frame-d2", 2, "lo");
+  // Reduction and stream credit already happened; only the paint is deferred.
+  assert.equal(controller.state.turns[JSON.stringify([conversationId, "turn-1", 0])]?.text, "Hello");
+  assert.equal(driver.acknowledgements.length, 4, "every ordered frame is acknowledged immediately");
+  assert.deepEqual(notifications, [], "no paint notification before the animation frame");
+  flushPaints();
+  assert.deepEqual(notifications, [{ frameType: "turn.delta", text: "Hello" }], "one coalesced paint with full ordered text");
+
+  // A terminal frame flushes the pending delta paint first, then delivers immediately.
+  delta("frame-d3", 3, "!");
+  emit("frame-settled", {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: "turn-1",
+    retry_ordinal: 0, agent_session_id: "session-1", committed_message_id: "message-2",
+  });
+  assert.deepEqual(notifications, [
+    { frameType: "turn.delta", text: "Hello" },
+    { frameType: "turn.delta", text: "Hello!" },
+    { frameType: "turn.settled", text: "" },
+  ]);
+  assert.equal(scheduled.size, 0, "no paint remains scheduled after the terminal flush");
+  await controller.dispose();
+});
+
 test("an event from an obsolete session cannot change the current state", async () => {
   const driver = new FakeDriver();
   const controller = new ConversationStreamController(workspaceId, conversationId, driver, () => {}, () => {}, async () => new Promise<void>(() => {}));

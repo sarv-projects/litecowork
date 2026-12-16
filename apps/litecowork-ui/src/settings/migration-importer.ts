@@ -41,6 +41,9 @@ export interface NormalizedExportBundle {
   fileName: string;
   summary: {
     itemCount: number;
+    previewOnly: true;
+    includedSamples: number;
+    omittedItems: number;
     estimatedBytes: number;
     warningCount: number;
   };
@@ -402,6 +405,9 @@ export function buildNormalizedExportBundle(preview: MigrationPreview): Normaliz
     fileName: preview.fileName,
     summary: {
       itemCount: preview.itemCount,
+      previewOnly: true,
+      includedSamples: preview.samples.length,
+      omittedItems: preview.itemCount - preview.samples.length,
       estimatedBytes: preview.estimatedBytes,
       warningCount: preview.warnings.length,
     },

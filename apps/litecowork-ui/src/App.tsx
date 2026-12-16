@@ -8,6 +8,8 @@ import {
   getWorkbenchWidthBounds,
   hasCompanionWorkbenchContext,
   readStoredWorkbenchWidth,
+  readStoredWorkbenchLayout,
+  WORKBENCH_LAYOUT_STORAGE_KEY,
   resolveWorkbenchWidth,
   WORKBENCH_CONVERSATION_MIN_WIDTH,
   WORKBENCH_MIN_WIDTH,
@@ -93,7 +95,7 @@ import { TaskExecutionPanel } from "./tasks/TaskExecutionPanel";
 import { desktopTaskExecutionApi } from "./tasks/desktop-task-execution-api";
 import { canOfferLocalRuntimeStart } from "./runtime/runtime-start-readiness";
 import { isRuntimeExecutionReady } from "./runtime/runtime-health";
-import type { RuntimeStopPreviewView, StopPreviewState } from "./runtime/runtime-stop-state.ts";
+import type { RuntimeDrainReceiptView, RuntimeStopPreviewView, RuntimeStopState, StopPreviewState } from "./runtime/runtime-stop-state.ts";
 import { RuntimeInventoryStreamController, type RuntimeInventoryStreamStatus } from "./runtime/runtime-inventory-stream.ts";
 import { desktopRuntimeInventoryStreamDriver } from "./runtime/desktop-runtime-inventory-stream.ts";
 import { ConversationsPage } from "./conversations/ConversationsPage";
@@ -582,14 +584,11 @@ function App() {
   const workbenchNarrow = workbenchContainerWidth < WORKBENCH_MIN_WIDTH + WORKBENCH_CONVERSATION_MIN_WIDTH + WORKBENCH_RESIZER_WIDTH;
   const [workbenchLayoutByWorkspace, setWorkbenchLayoutByWorkspace] = useState<Record<string, boolean>>(() => {
     try {
-      const saved: unknown = JSON.parse(window.localStorage.getItem("litecowork.workbench.layout.v1") ?? "{}");
-      if (saved && typeof saved === "object" && !Array.isArray(saved)) {
-        return Object.fromEntries(Object.entries(saved).filter(([, visible]) => typeof visible === "boolean")) as Record<string, boolean>;
-      }
+      return readStoredWorkbenchLayout(window.localStorage);
     } catch {
       // The default layout remains available when WebView storage is disabled.
+      return {};
     }
-    return {};
   });
   const [workbenchWidth, setWorkbenchWidth] = useState<number>(() => {
     try {
@@ -676,7 +675,7 @@ function App() {
   }, [isDraggingWorkbench, workbenchContainerWidth, workbenchWidth]);
   useEffect(() => {
     try {
-      window.localStorage.setItem("litecowork.workbench.layout.v1", JSON.stringify(workbenchLayoutByWorkspace));
+      window.localStorage.setItem(WORKBENCH_LAYOUT_STORAGE_KEY, JSON.stringify(workbenchLayoutByWorkspace));
     } catch {
       // Panel visibility is a convenience preference, not a prerequisite for the app.
     }
@@ -820,6 +819,7 @@ function App() {
   const [runtimeLifecycleLoading, setRuntimeLifecycleLoading] = useState(false);
   const [runtimeLifecycleError, setRuntimeLifecycleError] = useState<string | null>(null);
   const [stopPreview, setStopPreview] = useState<StopPreviewState>({ status: "IDLE" });
+  const [runtimeStop, setRuntimeStop] = useState<RuntimeStopState>({ status: "IDLE" });
   const runtimeRefreshGeneration = useRef(0);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
@@ -1216,6 +1216,31 @@ function App() {
       setRuntimeLifecycleLoading(false);
       setRuntimeLifecycleError(null);
       setRuntimeError("Desktop Runtime status is unavailable.");
+    }
+  };
+
+  const requestRuntimeStop = async () => {
+    const runtimeId = runtime?.runtimeId;
+    const incarnationId = runtime?.localIncarnationId;
+    const version = runtimeLifecycle?.view.incarnation.version;
+    if (!runtime?.operatorReady || !runtimeId || !incarnationId || !version
+      || runtimeLifecycle?.identity !== `${runtimeId}:${incarnationId}`) {
+      setRuntimeStop({ status: "ERROR", message: "The local Runtime lifecycle is not connected." });
+      return;
+    }
+    setRuntimeStop({ status: "BUSY" });
+    try {
+      const receipt = await invoke<RuntimeDrainReceiptView>("request_local_runtime_stop", {
+        runtimeId,
+        incarnationId,
+        drainChoice: "STOP_ANYWAY",
+        expectedVersion: version,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      setRuntimeStop({ status: "DONE", receipt });
+      if (receipt.accepted) void refreshRuntime();
+    } catch {
+      setRuntimeStop({ status: "ERROR", message: "The Runtime did not accept the stop request." });
     }
   };
 
@@ -3095,7 +3120,7 @@ function App() {
             requestPageNavigation("Work");
           }} />
         ) : page === "Settings" ? (
-          <SettingsView stopPreview={stopPreview} onPreviewStop={previewRuntimeStop} localPreferences={localPreferences} onChangeLocalPreferences={changeLocalPreferences} categoryRequest={settingsCategoryRequest} onCategoryRequestConsumed={consumeSettingsCategoryRequest} runtime={runtime} runtimeLifecycle={runtimeLifecycle?.identity === `${runtime?.runtimeId}:${runtime?.localIncarnationId}` ? runtimeLifecycle.view : null} runtimeLifecycleLoading={runtimeLifecycleLoading} runtimeLifecycleError={runtimeLifecycleError} runtimeError={runtimeError} runtimeBusy={runtimeBusy} startRuntime={startRuntime} refreshRuntime={refreshRuntime} agents={agentInstallations} agentError={agentInstallationError} refreshAgents={refreshAgentInstallations} agentProfiles={agentProfiles} agentProfileError={agentProfileError} runtimeInventoryStreamStatus={runtimeInventoryStreamStatus} agentBindings={agentBindings} agentBindingError={agentBindingError} agentActionMessage={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).message} agentActionError={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).error} agentActionBusy={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).busy} onProbeCodex={probeCodexProfile} onProbeOpenCode={probeOpenCodeProfile} onRefreshAgentProfiles={() => refreshAgentProfiles(selectedWorkspaceId)} onRefreshAgentBindings={async () => { await refreshAgentBindings(selectedWorkspaceId); }} onCreateAgentBinding={createAgentBinding} onEnableAgentBinding={enableAgentBinding} onDisableAgentBinding={disableAgentBinding} runtimeBindings={runtimeBindings} runtimeBindingError={runtimeBindingError} runtimeBindingsLoading={runtimeBindingsLoading} runtimeEnrollmentBusy={runtimeEnrollmentBusy} runtimeEnrollmentMessage={runtimeEnrollmentMessage} runtimeEnrollmentError={runtimeEnrollmentError} onEnrollLocalRuntime={enrollLocalRuntime} onRefreshRuntimeBindings={() => refreshRuntimeBindings(selectedWorkspaceId)} workspaces={workspaces} workspaceListState={workspaceListState} workspaceError={workspaceError} refreshWorkspaces={refreshWorkspaces} workspaceName={workspaceName} setWorkspaceName={setWorkspaceName} createWorkspace={createWorkspace} workspaceCreateBusy={workspaceCreateBusy} workspaceCreatePending={pendingWorkspaceRequest !== null} selectedWorkspaceId={selectedWorkspaceId} onSelectWorkspace={selectWorkspace} onUpdatePolicy={updateWorkspacePolicy} policyBusy={workspacePolicyBusy} policyRetryPending={workspacePolicyRequests.some(request => request.workspaceId === selectedWorkspaceId && request.expectedVersion === workspaces.find(item => item.workspaceId === selectedWorkspaceId)?.version && request.replicationPolicy === "LOCAL_ONLY")} onArchiveWorkspace={archiveWorkspace} archiveBusy={workspaceArchiveBusy} onRenameWorkspace={renameWorkspace} renameBusy={workspaceRenameBusy} renameError={workspaceRenameError} onClearRenameError={() => setWorkspaceRenameError(null)} onOpenNotifications={() => requestPageNavigation("Notifications")} onSetDefaultAgentBinding={setWorkspaceDefaultAgent} defaultAgentBusy={workspaceDefaultAgentBusy} instructions={instructionText} onInstructionsChange={changeWorkspaceInstructions} instructionHistory={workspaceInstructions} instructionMessage={instructionMessage} instructionBusy={instructionBusy} onSaveInstructions={saveWorkspaceInstructions} latestInstructionsAfterConflict={latestInstructionsAfterConflict} onUseLatestInstructions={useLatestWorkspaceInstructions} />
+          <SettingsView stopPreview={stopPreview} onPreviewStop={previewRuntimeStop} runtimeStop={runtimeStop} onStopRuntime={requestRuntimeStop} localPreferences={localPreferences} onChangeLocalPreferences={changeLocalPreferences} categoryRequest={settingsCategoryRequest} onCategoryRequestConsumed={consumeSettingsCategoryRequest} runtime={runtime} runtimeLifecycle={runtimeLifecycle?.identity === `${runtime?.runtimeId}:${runtime?.localIncarnationId}` ? runtimeLifecycle.view : null} runtimeLifecycleLoading={runtimeLifecycleLoading} runtimeLifecycleError={runtimeLifecycleError} runtimeError={runtimeError} runtimeBusy={runtimeBusy} startRuntime={startRuntime} refreshRuntime={refreshRuntime} agents={agentInstallations} agentError={agentInstallationError} refreshAgents={refreshAgentInstallations} agentProfiles={agentProfiles} agentProfileError={agentProfileError} runtimeInventoryStreamStatus={runtimeInventoryStreamStatus} agentBindings={agentBindings} agentBindingError={agentBindingError} agentActionMessage={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).message} agentActionError={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).error} agentActionBusy={agentActionFeedbackForWorkspace(agentActionFeedback, selectedWorkspaceId).busy} onProbeCodex={probeCodexProfile} onProbeOpenCode={probeOpenCodeProfile} onRefreshAgentProfiles={() => refreshAgentProfiles(selectedWorkspaceId)} onRefreshAgentBindings={async () => { await refreshAgentBindings(selectedWorkspaceId); }} onCreateAgentBinding={createAgentBinding} onEnableAgentBinding={enableAgentBinding} onDisableAgentBinding={disableAgentBinding} runtimeBindings={runtimeBindings} runtimeBindingError={runtimeBindingError} runtimeBindingsLoading={runtimeBindingsLoading} runtimeEnrollmentBusy={runtimeEnrollmentBusy} runtimeEnrollmentMessage={runtimeEnrollmentMessage} runtimeEnrollmentError={runtimeEnrollmentError} onEnrollLocalRuntime={enrollLocalRuntime} onRefreshRuntimeBindings={() => refreshRuntimeBindings(selectedWorkspaceId)} workspaces={workspaces} workspaceListState={workspaceListState} workspaceError={workspaceError} refreshWorkspaces={refreshWorkspaces} workspaceName={workspaceName} setWorkspaceName={setWorkspaceName} createWorkspace={createWorkspace} workspaceCreateBusy={workspaceCreateBusy} workspaceCreatePending={pendingWorkspaceRequest !== null} selectedWorkspaceId={selectedWorkspaceId} onSelectWorkspace={selectWorkspace} onUpdatePolicy={updateWorkspacePolicy} policyBusy={workspacePolicyBusy} policyRetryPending={workspacePolicyRequests.some(request => request.workspaceId === selectedWorkspaceId && request.expectedVersion === workspaces.find(item => item.workspaceId === selectedWorkspaceId)?.version && request.replicationPolicy === "LOCAL_ONLY")} onArchiveWorkspace={archiveWorkspace} archiveBusy={workspaceArchiveBusy} onRenameWorkspace={renameWorkspace} renameBusy={workspaceRenameBusy} renameError={workspaceRenameError} onClearRenameError={() => setWorkspaceRenameError(null)} onOpenNotifications={() => requestPageNavigation("Notifications")} onSetDefaultAgentBinding={setWorkspaceDefaultAgent} defaultAgentBusy={workspaceDefaultAgentBusy} instructions={instructionText} onInstructionsChange={changeWorkspaceInstructions} instructionHistory={workspaceInstructions} instructionMessage={instructionMessage} instructionBusy={instructionBusy} onSaveInstructions={saveWorkspaceInstructions} latestInstructionsAfterConflict={latestInstructionsAfterConflict} onUseLatestInstructions={useLatestWorkspaceInstructions} />
         ) : (
           <PlaceholderPage page={page} onSettings={() => requestPageNavigation("Settings")} />
         )}
@@ -3959,7 +3984,6 @@ function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, 
               taskSpecRevision={visibleTask.currentSpecRevision}
               currentPlanRevision={visibleTask.currentPlanRevision}
               plannedStepIds={visibleTask.plannedSteps.map(step => step.stepId)}
-              proposedPlanSteps={EMPTY_PROPOSED_PLAN_STEPS}
               windowsProviderUnavailable={windowsProviderUnavailable}
               onTaskMutated={() => void reloadTask()}
               onOpenNeedsYou={() => onOpenNeedsYou(taskId)}
@@ -3974,7 +3998,6 @@ function TaskDetailPanel({ workspaceId, taskId, resourceNameCache, artifactApi, 
   );
 }
 
-const EMPTY_PROPOSED_PLAN_STEPS: never[] = [];
 
 function profileHasFreshAdmissionOffer(profile: AgentProfileView): boolean {
   const latest = [...profile.observations].sort((left, right) => Date.parse(right.observedAt) - Date.parse(left.observedAt))[0];

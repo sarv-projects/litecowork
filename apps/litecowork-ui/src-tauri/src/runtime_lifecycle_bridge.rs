@@ -198,8 +198,8 @@ fn valid_timestamp(value: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Stop preview and update quiescence gate (011-T14). Read-only: this module never
-// requests a stop. `requestLocalRuntimeStop` is not mounted by the daemon (011-T13).
+// Stop preview, update quiescence gate (011-T14) and authenticated stop
+// (`requestLocalRuntimeStop`, mounted by the daemon in 011-T13).
 // ---------------------------------------------------------------------------
 
 const MAX_STOP_IDS_PER_CATEGORY: usize = 200;
@@ -311,6 +311,151 @@ pub(crate) async fn check_update_quiescence(
     .map_err(|_| "Update quiescence check did not complete".to_owned())?
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RuntimeDrainReceiptView {
+    runtime_id: String,
+    runtime_incarnation_id: String,
+    accepted: bool,
+    affected_task_ids: Vec<String>,
+    affected_automation_ids: Vec<String>,
+    blockers: Vec<RuntimeLifecycleBlockerView>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeDrainReceiptWire {
+    runtime_id: String,
+    runtime_incarnation_id: String,
+    accepted: bool,
+    affected_task_ids: Vec<String>,
+    affected_automation_ids: Vec<String>,
+    blockers: Vec<RuntimeLifecycleBlockerWire>,
+}
+
+#[derive(Serialize)]
+struct StopRuntimeRequestWire<'a> {
+    drain_choice: &'a str,
+    expected_incarnation_id: &'a str,
+}
+
+fn fetch_runtime_stop(
+    app: &AppHandle,
+    runtime_id: &str,
+    incarnation_id: &str,
+    drain_choice: &str,
+    expected_version: u64,
+    idempotency_key: &str,
+) -> Result<RuntimeDrainReceiptView, String> {
+    if !valid_identity(runtime_id)
+        || !valid_identity(incarnation_id)
+        || !valid_identity(idempotency_key)
+        || expected_version == 0
+        || !matches!(drain_choice, "CANCEL" | "HANDOFF_ELIGIBLE" | "STOP_ANYWAY")
+    {
+        return Err("Runtime stop request is invalid".to_owned());
+    }
+    let (client, _) =
+        super::validated_operator_connection(app, Some(runtime_id), Some(incarnation_id))?;
+    let response = client
+        .post("/v1/runtime-lifecycle/stop".to_owned())
+        .header("if-match", expected_version.to_string())
+        .header("idempotency-key", idempotency_key)
+        .json(&StopRuntimeRequestWire {
+            drain_choice,
+            expected_incarnation_id: incarnation_id,
+        })
+        .send()
+        .map_err(|_| "Local Runtime stop is unavailable".to_owned())?;
+    if !response.is_success() {
+        return Err("Local Runtime stop is unavailable".to_owned());
+    }
+    let body = super::read_bounded_response(response)?;
+    decode_runtime_drain_receipt(&body, runtime_id, incarnation_id)
+}
+
+fn decode_runtime_drain_receipt(
+    body: &[u8],
+    expected_runtime_id: &str,
+    expected_incarnation_id: &str,
+) -> Result<RuntimeDrainReceiptView, String> {
+    let wire: RuntimeDrainReceiptWire = serde_json::from_slice(body)
+        .map_err(|_| "Local Runtime returned an unsupported stop receipt".to_owned())?;
+    let invalid = || "Local Runtime returned an invalid stop receipt".to_owned();
+    if wire.runtime_id != expected_runtime_id
+        || wire.runtime_incarnation_id != expected_incarnation_id
+        || !stop_ids_valid(&wire.affected_task_ids)
+        || !stop_ids_valid(&wire.affected_automation_ids)
+    {
+        return Err(invalid());
+    }
+    let blockers = wire
+        .blockers
+        .into_iter()
+        .map(|blocker| {
+            if blocker.blocker_id.is_empty()
+                || blocker.blocker_id.len() > 256
+                || !matches!(
+                    blocker.code.as_str(),
+                    "RUNTIME_STOP_BLOCKED"
+                        | "RUNTIME_STOP_UNSETTLED"
+                        | "RUNTIME_QUIESCENCE_UNKNOWN"
+                        | "DEPENDENCY_UNAVAILABLE"
+                        | "RUNTIME_UNAVAILABLE"
+                )
+                || blocker.safe_message.trim().is_empty()
+                || blocker.safe_message.len() > 1024
+                || blocker.resolution_hint.trim().is_empty()
+                || blocker.resolution_hint.len() > 1024
+                || !valid_timestamp(&blocker.created_at)
+            {
+                return Err(invalid());
+            }
+            Ok(RuntimeLifecycleBlockerView {
+                blocker_id: blocker.blocker_id,
+                code: blocker.code,
+                safe_message: blocker.safe_message,
+                resolution_hint: blocker.resolution_hint,
+                created_at: blocker.created_at,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(RuntimeDrainReceiptView {
+        runtime_id: wire.runtime_id,
+        runtime_incarnation_id: wire.runtime_incarnation_id,
+        accepted: wire.accepted,
+        affected_task_ids: wire.affected_task_ids,
+        affected_automation_ids: wire.affected_automation_ids,
+        blockers,
+    })
+}
+
+/// Authenticated Operator stop (`requestLocalRuntimeStop`). The daemon gates
+/// on its durable stop preview: BLOCKED work and UNKNOWN previews refuse for
+/// CANCEL/HANDOFF_ELIGIBLE; an accepted receipt means the bounded drain path
+/// was signalled, not that the Runtime has already stopped.
+#[tauri::command]
+pub(crate) async fn request_local_runtime_stop(
+    app: AppHandle,
+    runtime_id: String,
+    incarnation_id: String,
+    drain_choice: String,
+    expected_version: u64,
+    idempotency_key: String,
+) -> Result<RuntimeDrainReceiptView, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        fetch_runtime_stop(
+            &app,
+            &runtime_id,
+            &incarnation_id,
+            &drain_choice,
+            expected_version,
+            &idempotency_key,
+        )
+    })
+    .await
+    .map_err(|_| "Runtime stop request did not complete".to_owned())?
+}
 fn update_quiescence_from_preview(preview: &RuntimeStopPreviewView) -> UpdateQuiescenceView {
     if preview.verdict == "QUIESCENT" {
         return UpdateQuiescenceView::PositiveQuiescence;

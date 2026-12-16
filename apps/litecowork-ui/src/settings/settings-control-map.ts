@@ -41,7 +41,9 @@ export const SETTINGS_CONTROL_MAP: Readonly<Record<string, SettingsControlEntry>
   "runtime-refresh": { class: "OperatorServed", effect: "getLocalRuntimeLifecycle" },
   "runtime-enroll": { class: "OperatorServed", effect: "enroll_local_runtime desktop bridge (Workspace runtime binding)" },
   "runtime-enrollment-refresh": { class: "OperatorServed", effect: "list_workspace_runtime_bindings desktop bridge" },
-  "runtime-stop-preview": { class: "OperatorServed", effect: "previewLocalRuntimeStop (read-only; Stop safely renders as text until requestLocalRuntimeStop is mounted)" },
+  "runtime-stop-preview": { class: "OperatorServed", effect: "previewLocalRuntimeStop (read-only)" },
+  "runtime-stop": { class: "Native", effect: "opens stop confirmation; daemon re-checks preview (requestLocalRuntimeStop)" },
+  "runtime-stop-confirm": { class: "Native", effect: "request_local_runtime_stop desktop bridge with STOP_ANYWAY (daemon-gated)" },
 };
 
 /**

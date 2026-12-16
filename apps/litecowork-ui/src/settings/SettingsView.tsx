@@ -17,7 +17,7 @@ import type { WorkspaceListState } from "../workspaces/WorkspaceFirstRun";
 import type { RuntimeInventoryStreamStatus } from "../runtime/runtime-inventory-stream";
 import { deriveRuntimeHealthRows } from "../runtime/runtime-health";
 import { RuntimeStopPreviewPanel } from "../runtime/RuntimeStopPreviewPanel";
-import type { StopPreviewState } from "../runtime/runtime-stop-state";
+import type { RuntimeStopState, StopPreviewState } from "../runtime/runtime-stop-state";
 import type { LocalPreferences } from "./local-preferences";
 import { agentSettingsDescription } from "./agents-heading";
 import { MigrationImporterPanel } from "./MigrationImporterPanel";
@@ -48,6 +48,9 @@ export type SettingsViewProps = {
   /** Stop preview (previewLocalRuntimeStop). Optional so hosts without the bridge render it disabled. */
   stopPreview?: StopPreviewState;
   onPreviewStop?: () => Promise<void>;
+  /** Authenticated stop (requestLocalRuntimeStop). Optional so hosts without the bridge render no stop control. */
+  onStopRuntime?: () => Promise<void>;
+  runtimeStop?: RuntimeStopState;
   agents: AgentInstallationView[];
   agentError: string | null;
   refreshAgents: () => Promise<void>;
@@ -112,6 +115,7 @@ export function SettingsView(props: SettingsViewProps) {
   const [archiveConfirmationFor, setArchiveConfirmationFor] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<{ workspaceId: string; text: string } | null>(null);
   const [localPreferenceSaveFailed, setLocalPreferenceSaveFailed] = useState(false);
+  const [stopConfirm, setStopConfirm] = useState(false);
   useEffect(() => {
     if (!props.categoryRequest) return;
     setActiveCategory(props.categoryRequest.category);
@@ -890,6 +894,47 @@ export function SettingsView(props: SettingsViewProps) {
                     runtimeId={props.runtime?.runtimeId ?? null}
                     incarnationId={props.runtime?.localIncarnationId ?? null}
                   />
+                  {props.stopPreview?.status === "READY" && props.stopPreview.preview.verdict !== "BLOCKED" && props.onStopRuntime && props.runtimeStop?.status !== "BUSY" && props.runtimeStop?.status !== "DONE" && (
+                    stopConfirm ? (
+                      <div className="runtime-stop-confirm">
+                        <p>
+                          {props.stopPreview.preview.verdict === "UNKNOWN"
+                            ? "Live sessions and processes cannot be observed yet. The Runtime re-checks its durable preview before draining and refuses while durable work is running. Stop anyway?"
+                            : "The Runtime re-checks what is running before draining. Continue?"}
+                        </p>
+                        <button data-control-id="runtime-stop-confirm" className="settings-btn" type="button"
+                          onClick={() => { setStopConfirm(false); void props.onStopRuntime?.(); }}>
+                          Stop anyway
+                        </button>
+                        <button className="settings-btn" type="button" onClick={() => setStopConfirm(false)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button data-control-id="runtime-stop" className="settings-btn" type="button"
+                        disabled={!props.runtime?.operatorReady}
+                        onClick={() => setStopConfirm(true)}>
+                        Stop Runtime…
+                      </button>
+                    )
+                  )}
+                  {props.runtimeStop?.status === "BUSY" && (
+                    <p role="status">Requesting Runtime stop…</p>
+                  )}
+                  {props.runtimeStop?.status === "ERROR" && (
+                    <p role="alert">{props.runtimeStop.message}</p>
+                  )}
+                  {props.runtimeStop?.status === "DONE" && (
+                    props.runtimeStop.receipt.accepted ? (
+                      <p role="status" data-stop-receipt="accepted">
+                        Stop accepted: the Runtime is draining and reports stopped only after admitted work settles.
+                      </p>
+                    ) : (
+                      <p role="alert" data-stop-receipt="refused">
+                        Stop refused by the Runtime: {props.runtimeStop.receipt.blockers.map((blocker) => blocker.safeMessage).join(" ")}
+                      </p>
+                    )
+                  )}
                 </div>
 
                 {props.runtimeLifecycle?.blockers && props.runtimeLifecycle.blockers.length > 0 && (

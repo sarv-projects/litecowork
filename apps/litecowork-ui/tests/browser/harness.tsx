@@ -417,6 +417,7 @@ const conversationCommands = new Set([
   "subscribe_conversation_stream",
   "acknowledge_conversation_stream_frame",
   "unsubscribe_conversation_stream",
+  "cancel_conversation_turn",
 ]);
 const resourceRevisionReadCommands = new Set([
   "get_resource_detail",
@@ -440,6 +441,8 @@ const state = {
   conversationListPending: [] as Deferred<unknown>[],
   emptyConversationSnapshot: false,
   activeConversationTurn: null as { turn_id: string; version: number; status: string; retry_ordinal: number } | null,
+  conversationCancelMode: "success" as "success" | "reject",
+  lastConversationTurnId: "turn-live-a",
   conversationActivity: null as { turn_id: string; retry_ordinal: number; attribution: "REPORTED"; items: unknown[] } | null,
   activeStream: null as { sessionId: string; workspaceId: string; conversationId: string } | null,
   resourceReadDeferral: null as ResourceReadCommand | null,
@@ -1321,6 +1324,13 @@ mockIPC((rawCommand, rawArgs) => {
     if (state.activeStream?.sessionId === String(args.sessionId)) state.activeStream = null;
     return null;
   }
+  if (command === "cancel_conversation_turn") {
+    if (state.conversationCancelMode === "reject") return Promise.reject(new Error("CONFLICT: stale turn version"));
+    if (state.activeConversationTurn && state.activeConversationTurn.turn_id === String(args.turnId)) {
+      state.activeConversationTurn = { ...state.activeConversationTurn, status: "CANCEL_REQUESTED", version: state.activeConversationTurn.version + 1 };
+    }
+    return { turn_id: args.turnId, status: "CANCEL_REQUESTED" };
+  }
   if (command === "list_needs_you") return { items: [], nextCursor: null };
   if (command === "list_workspace_live_conversation_permissions") {
     return { workspace_id: String(args.workspaceId), items: [] };
@@ -1354,6 +1364,8 @@ type HarnessApi = {
   calls: () => Call[];
   configureConversation: (workspaceId: string, richMode: "success" | "defer" | "reject", availability: string, operatorReady?: boolean, messageId?: string, emptySnapshot?: boolean) => true;
   configureConversationRun: (turnId: string, status: string, retryOrdinal?: number) => true;
+  setConversationCancelMode: (mode: "success" | "reject") => true;
+  emitActiveTurnSnapshot: (status: string | null, version: number, revision: number) => Promise<true>;
   setConversationOperatorReady: (operatorReady: boolean) => true;
   setRichMode: (mode: "success" | "defer" | "reject") => true;
   resolveRich: () => true;
@@ -1680,6 +1692,7 @@ function Harness() {
       state.activeStream = null;
       state.emptyConversationSnapshot = emptySnapshot;
       state.activeConversationTurn = null;
+      state.conversationCancelMode = "success";
       state.conversationActivity = null;
       state.appScenario = null;
       setShowProductionApp(false);
@@ -1689,7 +1702,32 @@ function Harness() {
       setConversationMount(value => value + 1);
       return true;
     },
+    setConversationCancelMode(mode) { state.conversationCancelMode = mode; return true; },
+    async emitActiveTurnSnapshot(status, version, revision) {
+      state.activeConversationTurn = status === null
+        ? null
+        : { turn_id: state.activeConversationTurn?.turn_id ?? state.lastConversationTurnId, retry_ordinal: state.activeConversationTurn?.retry_ordinal ?? 0, status, version };
+      const messageRich = await richDocument(conversationMessage.message_id);
+      const snapshot = conversationSnapshot("workspace-a", state.richAvailability, messageRich.reference, "conversation-a");
+      await emitStreamFrame({
+        type: "projection",
+        workspace_id: "workspace-a",
+        projection_type: "conversation_presentation",
+        projection_revision: revision,
+        cursor: `rendered-cursor-${revision}`,
+        payload: {
+          conversation_id: "conversation-a",
+          stream_cursor: `conversation-history-conversation-a-${revision}`,
+          origin_sequence: String(revision),
+          items: snapshot.items,
+          next_cursor: null,
+          active_turn: state.activeConversationTurn ? structuredClone(state.activeConversationTurn) : null,
+        },
+      });
+      return true;
+    },
     configureConversationRun(turnId, status, retryOrdinal = 0) {
+      state.lastConversationTurnId = turnId;
       state.activeConversationTurn = { turn_id: turnId, version: 3, status, retry_ordinal: retryOrdinal };
       state.conversationActivity = {
         turn_id: turnId,
@@ -1808,14 +1846,14 @@ function Harness() {
     async emitTurnDelta(turnId, sequence, textDelta) {
       await emitStreamFrame({
         type: "turn.delta", workspace_id: "workspace-a", conversation_id: "conversation-a",
-        turn_id: turnId, retry_ordinal: 0, sequence, text_delta: textDelta,
+        turn_id: turnId, retry_ordinal: 0, agent_session_id: "session-a", sequence, text_delta: textDelta,
       });
       return true;
     },
     async emitTurnSettled(turnId, retryOrdinal, committedMessageId) {
       await emitStreamFrame({
         type: "turn.settled", workspace_id: "workspace-a", conversation_id: "conversation-a",
-        turn_id: turnId, retry_ordinal: retryOrdinal,
+        turn_id: turnId, retry_ordinal: retryOrdinal, agent_session_id: "session-a",
         ...(committedMessageId ? { committed_message_id: committedMessageId } : {}),
       });
       return true;
@@ -1931,6 +1969,7 @@ function Harness() {
         ...resourceDetails["resource-b"], currentRevisionId: "revision-b1", version: 1,
       };
       state.activeConversationTurn = null;
+      state.conversationCancelMode = "success";
       state.conversationActivity = null;
       state.activeStream = null;
       state.calls.length = 0;

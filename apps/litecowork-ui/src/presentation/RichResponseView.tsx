@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { StructuredTextPreview } from "../artifacts/StructuredTextPreview";
+import { TablePlot } from "./TablePlot";
 import { ChartBlock } from "./ChartBlock";
 import { MetricBlock } from "./MetricBlock";
 import { SafeCalculatorBlock } from "./SafeCalculatorBlock";
@@ -24,6 +25,7 @@ function renderBlock(block: RichBlock, key: string): ReactNode {
             <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>{row.map((cell, cellIndex) => <td key={cellIndex}>{cell === null ? "—" : String(cell)}</td>)}</tr>)}</tbody>
           </table>
         </div>
+        <TablePlot table={block} />
       </figure>;
     case "METRIC":
       return <MetricBlock key={key} model={block} />;
@@ -55,7 +57,7 @@ export function RichResponseView({ semanticText, presentation, richPresentationE
     {safePresentation && safePresentation.rootBlocks.length > 0 ? <>
       {safePresentation.accessibilitySummary && <p className="rich-response-accessibility-summary">{safePresentation.accessibilitySummary}</p>}
       <div className="rich-response-blocks" aria-label="Formatted response" data-testid="rich-answer">
-        {safePresentation.rootBlocks.map((block, index) => renderBlock(block, `root.${index}`))}
+        {safePresentation.rootBlocks.map((block, index) => renderBlock(block, `${safePresentation.presentationId}.${safePresentation.semanticContentDigest}.${index}`))}
       </div>
       <details className="rich-response-semantic-fallback">
         <summary>Read the original response</summary>

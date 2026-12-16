@@ -487,6 +487,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/conversations/{conversationId}/turns/{turnId}/context-used": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Served (read-only, Feature 003 T12). Returns the Context Used projection for one turn from committed ContextAttachments and the retrieval receipt only — never bare search snippets. Receipt is null when no grounded retrieval was admitted for the turn; attachments are the exact pinned revisions admitted with the turn. */
+        get: operations["getConversationTurnContextUsed"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/conversations/{conversationId}/turns/{turnId}/permissions": {
         parameters: {
             query?: never;
@@ -791,6 +808,23 @@ export type paths = {
         get: operations["getTaskProposedPlan"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tasks/{taskId}/planning-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Served (Feature 005 T05/T10). Starts one qualified native planning turn for the exact Task version pinned by If-Match: isolation proof and planning preflight blockers refuse before any session row exists; on success the completed native output is staged as the pending proposal and returned in the ProposedPlanResponse shape (201). Owner Accept remains the separate submitTaskPlan operation. */
+        post: operations["startTaskPlanning"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1497,7 +1531,7 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** @description Target-only until Task/Attempt, Effect, lease and local service-reference settlement is proven. Authenticated, idempotent, If-Match on the current incarnation version. Admission is fenced before DRAINING; STOPPED is never reported while any settlement item is unsettled or UNKNOWN. */
+        /** @description Served. Authenticated, idempotent, If-Match on the current incarnation version. Gates on the durable stop preview: durable BLOCKED work refuses for every drain_choice (202 accepted=false); an UNKNOWN preview (no live-work observer yet) refuses except STOP_ANYWAY, whose 202 receipt records the RUNTIME_QUIESCENCE_UNKNOWN blocker. Accepted stops signal the lifecycle drain, which fences admission before persisting DRAINING; STOPPED is reached only after admitted handlers settle within their bound. */
         post: operations["requestLocalRuntimeStop"];
         delete?: never;
         options?: never;
@@ -4725,6 +4759,8 @@ export type components = {
             acceptance_criteria: components["schemas"]["AcceptanceCriterion"][];
         };
         ProposedPlanStep: {
+            required_capabilities: components["schemas"]["CapabilityRequirement"][];
+            acceptance_criteria: components["schemas"]["AcceptanceCriterion"][];
             title: string;
             objective: string;
             logical_key?: string | null;
@@ -4732,9 +4768,10 @@ export type components = {
         };
         ProposedPlanResponse: {
             items: components["schemas"]["ProposedPlanStep"][];
-            task_spec_revision?: number | null;
-            agent_session_id?: string | null;
-        };
+            task_spec_revision: number | null;
+            agent_session_id: string | null;
+            proposal_digest: string | null;
+        } & unknown;
         PlanRevision: {
             task_id: string;
             revision: number;
@@ -4749,6 +4786,8 @@ export type components = {
         SubmitPlanRequest: {
             /** @description Must equal the current TaskSpec revision and the producer's authorized planning scope. */
             task_spec_revision: number;
+            /** @description Digest returned by getTaskProposedPlan; binds acceptance to the exact proposal reviewed by the owner. */
+            proposal_digest: string;
             steps: components["schemas"]["PlannedStep"][];
             reason_for_revision?: string | null;
         };
@@ -5958,6 +5997,40 @@ export type components = {
             attribution: "REPORTED";
             items: components["schemas"]["ConversationTurnActivityRecord"][];
         };
+        ContextUsedView: {
+            receipt: components["schemas"]["RetrievalReceiptRecord"] | null;
+            attachments: components["schemas"]["ContextAttachmentRecord"][];
+        };
+        RetrievalReceiptRecord: {
+            retrieval_receipt_id: string;
+            workspace_id: string;
+            conversation_id: string;
+            turn_id: string;
+            query_digest: string;
+            provider_id: string;
+            cited_revisions: components["schemas"]["CitedRevision"][];
+            /** @enum {string} */
+            outcome: "GROUNDED" | "INSUFFICIENT_EVIDENCE" | "PROVIDER_UNAVAILABLE";
+            created_at: string;
+            idempotency_key: string;
+        };
+        CitedRevision: {
+            resource_id: string;
+            resource_revision_id: string;
+        };
+        ContextAttachmentRecord: {
+            context_attachment_id: string;
+            workspace_id: string;
+            conversation_id: string;
+            turn_id: string;
+            resource_id: string;
+            resource_revision_id: string;
+            content_digest: string;
+            root_id: string | null;
+            retrieval_receipt_id: string | null;
+            created_at: string;
+            idempotency_key: string;
+        };
         ConversationTurnActivityRecord: {
             turn_id: string;
             retry_ordinal: number;
@@ -6965,7 +7038,7 @@ export type components = {
             insufficientReason?: "NO_AUTHORIZED_MATCH" | "PINNED_REVISION_NOT_INDEXED" | "EMPTY_SCOPE" | "ALL_CANDIDATES_REVOKED" | null;
             scannedCandidates: number;
             truncated: boolean;
-        };
+        } & (unknown & unknown);
         GroundedRetrievalCitation: {
             citationId: string;
             resourceId: string;
@@ -9123,6 +9196,30 @@ export interface operations {
             default: components["responses"]["Error"];
         };
     };
+    getConversationTurnContextUsed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversationId: components["parameters"]["ConversationId"];
+                turnId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Committed context for the turn */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ContextUsedView"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
     listLiveConversationTurnPermissions: {
         parameters: {
             query?: never;
@@ -9756,6 +9853,38 @@ export interface operations {
                     "application/json": components["schemas"]["ProposedPlanResponse"];
                 };
             };
+            503: components["responses"]["Error"];
+            default: components["responses"]["Error"];
+        };
+    };
+    startTaskPlanning: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+                /** @description Expected aggregate version as a decimal integer for optimistic concurrency. Current Operator parsers also accept a decimal value surrounded by double quotes. */
+                "If-Match": components["parameters"]["IfMatch"];
+            };
+            path: {
+                taskId: components["parameters"]["TaskId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Planning turn completed and proposal staged */
+            201: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProposedPlanResponse"];
+                };
+            };
+            404: components["responses"]["Error"];
+            409: components["responses"]["Error"];
+            503: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };
     };
@@ -10197,9 +10326,7 @@ export interface operations {
             header: {
                 "Idempotency-Key": components["parameters"]["IdempotencyKey"];
             };
-            path: {
-                workspaceId: components["parameters"]["WorkspaceId"];
-            };
+            path?: never;
             cookie?: never;
         };
         requestBody: {

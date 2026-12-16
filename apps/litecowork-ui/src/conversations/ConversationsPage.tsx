@@ -34,6 +34,7 @@ import {
 } from "./conversation-turn-state";
 import { addAttachment, attachmentChipLabel, attachmentRefusalNotice, classifyAttachmentCursor, mergeAttachmentCandidates, removeAttachment, toResourceRefs, type AttachmentCandidate, type AttachmentChip } from "./conversation-attachments";
 import { TurnActivityView } from "./TurnActivityView";
+import { parseContextUsed, contextUsedRows, contextUsedReceiptLabel, type ContextUsedView } from "./context-used";
 import { shouldAutoSelectFirstConversation } from "./conversation-selection";
 import { mergeActivity, parseActivityPage, type ActivityEntry } from "./turn-activity";
 import { NativePermissionCard } from "../needs-you/NativePermissionCard";
@@ -1494,6 +1495,32 @@ export function ConversationsPage({
     [activityKey, storedActivity?.entries, storedActivity?.key, liveActivity],
   );
 
+  // Context Used (003-T12): lazy read-only projection for the latest turn,
+  // loaded only when the disclosure opens. Committed receipts/attachments
+  // only; a failed read shows a retry, never an invented empty list.
+  const [contextUsedOpen, setContextUsedOpen] = useState(false);
+  const [contextUsedReload, setContextUsedReload] = useState(0);
+  const [storedContextUsed, setStoredContextUsed] = useState<{ key: string; view: ContextUsedView } | null>(null);
+  const [contextUsedError, setContextUsedError] = useState(false);
+  const contextUsedKey = activityTurnId && selectedId ? JSON.stringify([workspaceId, selectedId, activityTurnId]) : null;
+  useEffect(() => {
+    if (!contextUsedOpen || !workspaceId || !selectedId || !activityTurnId || !contextUsedKey) return;
+    if (storedContextUsed?.key === contextUsedKey && !contextUsedError) return;
+    let current = true;
+    invoke<unknown>("get_conversation_turn_context_used", {
+      workspaceId, conversationId: selectedId, turnId: activityTurnId,
+    }).then(value => {
+      const view = parseContextUsed(value, selectedId, activityTurnId);
+      if (!current) return;
+      if (view) { setStoredContextUsed({ key: contextUsedKey, view }); setContextUsedError(false); }
+      else setContextUsedError(true);
+    }).catch(() => { if (current) setContextUsedError(true); });
+    return () => { current = false; };
+  }, [workspaceId, selectedId, activityTurnId, contextUsedKey, contextUsedOpen, contextUsedReload]); // eslint-disable-line react-hooks/exhaustive-deps
+  const contextUsedView = storedContextUsed && storedContextUsed.key === contextUsedKey ? storedContextUsed.view : null;
+  const contextUsedRowsForTurn = contextUsedView ? contextUsedRows(contextUsedView) : [];
+  const contextUsedReceipt = contextUsedView ? contextUsedReceiptLabel(contextUsedView) : null;
+
   const transientStreaming = transientTurns.some(t => t.state === "STREAMING" || t.state === "RECONNECTING");
   // Every nonterminal status, a visible streamed turn and an in-flight submit (including the gap
   // after the 202 and before OPEN is projected) occupy the composer (001-T18, AC-024).
@@ -2344,6 +2371,40 @@ export function ConversationsPage({
                 </article>
               )}
 
+              {activityTurnId && !retrying && (
+                <article className="message-row agent context-used-row">
+                  <div className="message-assistant-wrap"><div className="message-assistant-body">
+                    <details
+                      className="context-used-disclosure"
+                      onToggle={event => setContextUsedOpen(event.currentTarget.open)}
+                    >
+                      <summary>Context used</summary>
+                      {contextUsedError ? (
+                        <p role="alert">Context used could not be loaded. <button type="button" className="quiet-button" disabled={!operatorReady}
+                          onClick={() => { setContextUsedError(false); setContextUsedReload(value => value + 1); }}>Try again</button></p>
+                      ) : !contextUsedView ? (
+                        <p role="status">Loading committed context…</p>
+                      ) : contextUsedRowsForTurn.length === 0 && !contextUsedReceipt ? (
+                        <p role="status">No grounded context was admitted for this turn.</p>
+                      ) : (
+                        <>
+                          {contextUsedReceipt && <p className="context-used-receipt">{contextUsedReceipt}</p>}
+                          <ul className="context-used-list">
+                            {contextUsedRowsForTurn.map(row => (
+                              <li key={row.key}>
+                                <span>{row.resourceLabel}</span>{" @ "}
+                                <span>{row.revisionLabel}</span>{" · "}
+                                <span title={row.digestLabel}>{row.digestLabel}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </>
+                      )}
+                    </details>
+                  </div></div>
+                </article>
+              )}
+
               {Object.values(currentNativePermissionState.prompts).sort((a, b) => a.sequence - b.sequence).map(prompt => (
                 <article className="message-row agent native-permission-row" key={`native-permission-${prompt.promptToken}`}>
                   <div className="message-assistant-wrap"><div className="message-assistant-body">
@@ -2377,7 +2438,20 @@ export function ConversationsPage({
                   <div className="message-assistant-wrap">
                     <div className="message-assistant-body">
                       {turn.text}
-                      <span className="assistant-streaming-cursor" />
+                      {turn.state === "STREAMING" || turn.state === "RECONNECTING"
+                        ? <span className="assistant-streaming-cursor" />
+                        : null}
+                      {turn.state === "INCOMPLETE" && turn.recoveryState === "STOP_UNCONFIRMED" && (
+                        <p role="status">
+                          <strong>Stop was not confirmed.</strong> The agent has not confirmed it
+                          stopped, so this turn has not been cancelled. LiteCowork keeps it in a
+                          stop-unconfirmed state instead of showing a completed or cancelled result.
+                        </p>
+                      )}
+                      {turn.state === "INCOMPLETE" && turn.recoveryState !== "STOP_UNCONFIRMED" && (
+                        <p role="status">This response is incomplete. The committed history above is the
+                          record; transient text that was not settled is not shown as an answer.</p>
+                      )}
                     </div>
                   </div>
                 </article>

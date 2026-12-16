@@ -610,6 +610,12 @@ h1 { margin: 9px 0 8px; font-size: 32px; line-height: 1.2; letter-spacing: -.035
 .task-planning-readiness-result p + p { margin-top: 8px; }
 .task-execution-panel { margin-top: 16px; padding: 13px 14px; border: 1px solid var(--color-border); border-radius: 9px; background: var(--color-surface); display: flex; flex-direction: column; gap: 10px; }
 .task-execution-panel h4 { margin: 0; font-size: 12px; }
+.task-proposal-review { min-width: 0; overflow-wrap: anywhere; }
+.task-proposal-review summary { cursor: pointer; }
+.task-proposal-review ol { padding-inline-start: 1.5rem; }
+.task-proposal-review li { padding: 8px 0; border-top: 1px solid var(--color-border); }
+.task-proposal-review li p { white-space: pre-wrap; margin: 4px 0; }
+.task-proposal-review small { display: block; color: var(--color-text-subtle); }
 .task-execution-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .task-execution-list li { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-top: 1px solid var(--color-border); font-size: 12px; }
 .task-execution-list li:first-child { border-top: 0; }

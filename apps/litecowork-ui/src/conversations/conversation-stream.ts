@@ -36,6 +36,31 @@ function validEnvelope(value: unknown): value is StreamEnvelope {
   return false;
 }
 
+/** Schedules one paint callback; the returned handle cancels it. Injectable for tests. */
+export interface PaintScheduler {
+  schedule(callback: () => void): { cancel(): void };
+}
+
+const defaultPaintScheduler: PaintScheduler = {
+  schedule(callback) {
+    const raf = (globalThis as { requestAnimationFrame?: (cb: () => void) => number }).requestAnimationFrame;
+    if (typeof raf === "function") {
+      const id = raf.call(globalThis, callback);
+      const cancelRaf = (globalThis as { cancelAnimationFrame?: (id: number) => void }).cancelAnimationFrame;
+      return { cancel: () => { if (typeof cancelRaf === "function") cancelRaf.call(globalThis, id); } };
+    }
+    const timer = setTimeout(callback, 16);
+    return { cancel: () => clearTimeout(timer) };
+  },
+};
+
+/**
+ * Paint coalescing (001-T34, A-127): every ordered IPC frame is reduced into state
+ * immediately and in order, but `turn.delta` paint notifications are coalesced to
+ * the next animation frame. Control frames (ready/projection/resync/settled/
+ * permission/draft) flush any pending delta paint first and then deliver
+ * immediately, so ordering and provenance are preserved and nothing is faked.
+ */
 export class ConversationStreamController {
   private currentState: PresentationStreamState = emptyPresentationStream;
   private currentStatus: ConversationStreamStatus = "CONNECTING";
@@ -47,6 +72,9 @@ export class ConversationStreamController {
   private closeCurrent: (() => void) | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryWake: (() => void) | null = null;
+  private pendingPaint: { state: PresentationStreamState; frame: unknown } | null = null;
+  private paintHandle: { cancel(): void } | null = null;
+  private readonly paintScheduler: PaintScheduler;
 
   constructor(
     private readonly workspaceId: string,
@@ -57,7 +85,35 @@ export class ConversationStreamController {
     private readonly delay: (milliseconds: number) => Promise<void> = wait,
     private readonly onFrame: (frame: unknown) => void = () => {},
     private readonly onReconnect: () => void = () => {},
-  ) {}
+    options: { paintScheduler?: PaintScheduler } = {},
+  ) {
+    this.paintScheduler = options.paintScheduler ?? defaultPaintScheduler;
+  }
+
+  private flushPendingPaint(): void {
+    if (!this.pendingPaint) return;
+    const pending = this.pendingPaint;
+    this.pendingPaint = null;
+    if (this.paintHandle) { this.paintHandle.cancel(); this.paintHandle = null; }
+    this.onState(pending.state, pending.frame);
+  }
+
+  private notifyState(state: PresentationStreamState, frame: unknown): void {
+    const isDelta = !!frame && typeof frame === "object" && !Array.isArray(frame)
+      && (frame as Record<string, unknown>).type === "turn.delta";
+    if (!isDelta) {
+      this.flushPendingPaint();
+      this.onState(state, frame);
+      return;
+    }
+    this.pendingPaint = { state, frame };
+    if (!this.paintHandle) {
+      this.paintHandle = this.paintScheduler.schedule(() => {
+        this.paintHandle = null;
+        this.flushPendingPaint();
+      });
+    }
+  }
 
   get state(): PresentationStreamState { return this.currentState; }
   get status(): ConversationStreamStatus { return this.currentStatus; }
@@ -73,6 +129,9 @@ export class ConversationStreamController {
     if (!this.active && !this.runTask) return;
     this.active = false;
     this.generation += 1;
+    this.paintHandle?.cancel();
+    this.paintHandle = null;
+    this.pendingPaint = null;
     this.closeCurrent?.();
     this.wakeRetry();
     this.unlisten?.();
@@ -126,7 +185,7 @@ export class ConversationStreamController {
                 if (next !== this.currentState) {
                   this.currentState = next;
                   if (next.ready) this.setStatus("LIVE");
-                  this.onState(next, value.frame);
+                  this.notifyState(next, value.frame);
                 }
                 try { this.onFrame(value.frame); } catch { /* auxiliary consumers cannot interrupt stream credit */ }
                 const frame = value.frame as Record<string, unknown>;

@@ -103,6 +103,40 @@ pub(crate) async fn accept_task_plan(
 
 /// Start/admit a Task Attempt. Daemon fail-closes without IsolationAttestation.
 #[tauri::command]
+pub(crate) async fn start_task_planning(
+    app: AppHandle,
+    workspace_id: String,
+    task_id: String,
+    expected_task_version: u64,
+    request_id: String,
+) -> Result<TaskExecutionResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_id(&workspace_id)
+            || !valid_id(&task_id)
+            || expected_task_version == 0
+            || !valid_idempotency_key(&request_id)
+        {
+            return Err("Task planning request is invalid".to_owned());
+        }
+        let (client, workspace_url) = operator_client(&app)?;
+        let response = client
+            .post(format!(
+                "{}/tasks/{}/planning-sessions",
+                operator_base(&workspace_url),
+                encode_path_component(&task_id)
+            ))
+            .header("X-Workspace-ID", &workspace_id)
+            .header("Idempotency-Key", &request_id)
+            .header("If-Match", expected_task_version.to_string())
+            .send()
+            .map_err(|_| "Local Task planning service is unavailable".to_owned())?;
+        response_from(response)
+    })
+    .await
+    .map_err(|_| "Task planning request did not complete".to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn start_task_attempt(
     app: AppHandle,
     workspace_id: String,

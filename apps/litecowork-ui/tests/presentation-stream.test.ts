@@ -159,7 +159,7 @@ test("ignores resync frames with fields outside the wire schema", () => {
 
 test("rejects turn.delta sequence zero, matching the stream schema", () => {
   const state = reducePresentationFrame(ready(), {
-    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0, sequence: 0, text_delta: "bad",
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0, agent_session_id: agentSessionId, sequence: 0, text_delta: "bad",
   });
   assert.deepEqual(state.turns, {});
 });
@@ -338,7 +338,7 @@ test("rejects turn and rich-draft frames with fields outside their wire schemas"
   const initial = ready();
   const turn = reducePresentationFrame(initial, {
     type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId,
-    retry_ordinal: 0, sequence: 1, text_delta: "answer", trusted: true,
+    retry_ordinal: 0, agent_session_id: agentSessionId, sequence: 1, text_delta: "answer", trusted: true,
   });
   assert.deepEqual(turn.turns, {});
 
@@ -412,7 +412,7 @@ test("settlement, resync, mismatched workspace, and over-budget text fence draft
 
   state = ready();
   state = reducePresentationFrame(state, draftFrame("DRAFT_STARTED", {}, 1));
-  state = reducePresentationFrame(state, { type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0, committed_message_id: "message-1" });
+  state = reducePresentationFrame(state, { type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0, agent_session_id: agentSessionId, committed_message_id: "message-1" });
   assert.equal(Object.keys(state.drafts).length, 0);
   state = reducePresentationFrame(state, draftFrame("DRAFT_STARTED", {}, 1));
   state = reducePresentationFrame(state, { type: "stream.resync_required", workspace_id: workspaceId, reason: "CURSOR_EXPIRED" });
@@ -457,12 +457,12 @@ test("bounds concurrently retained rich drafts", () => {
 test("fences late draft starts after settlement without clearing a newer retry", () => {
   let state = ready();
   state = reducePresentationFrame(state, draftFrame("DRAFT_STARTED", {}, 1));
-  state = reducePresentationFrame(state, { type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0 });
+  state = reducePresentationFrame(state, { type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0, agent_session_id: agentSessionId });
   state = reducePresentationFrame(state, draftFrame("DRAFT_STARTED", {}, 1));
   assert.equal(Object.keys(state.drafts).length, 0);
 
   state = reducePresentationFrame(state, draftFrame("DRAFT_STARTED", {}, 1, { retry_ordinal: 1, agent_session_id: "session-2", draft_id: "draft-2" }));
-  state = reducePresentationFrame(state, { type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0 });
+  state = reducePresentationFrame(state, { type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0, agent_session_id: agentSessionId });
   assert.equal(state.drafts[JSON.stringify([conversationId, turnId])]?.retryOrdinal, 1);
 });
 
@@ -470,11 +470,11 @@ test("ignores turn settlement frames from another Workspace", () => {
   let state = ready();
   state = reducePresentationFrame(state, {
     type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId,
-    retry_ordinal: 0, sequence: 1, text_delta: "partial",
+    retry_ordinal: 0, agent_session_id: agentSessionId, sequence: 1, text_delta: "partial",
   });
   const foreign = reducePresentationFrame(state, {
     type: "turn.settled", workspace_id: "workspace-foreign", conversation_id: conversationId,
-    turn_id: turnId, retry_ordinal: 0,
+    turn_id: turnId, retry_ordinal: 0, agent_session_id: agentSessionId,
   });
   assert.equal(foreign.turns[JSON.stringify([conversationId, turnId, 0])]?.state, "STREAMING");
 });
@@ -484,7 +484,7 @@ test("bounds concurrent transient turns and rejects additional turn identities",
   for (let index = 1; index <= 5; index += 1) {
     state = reducePresentationFrame(state, {
       type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
-      turn_id: `turn-${index}`, retry_ordinal: 0, sequence: 1, text_delta: `response-${index}`,
+      turn_id: `turn-${index}`, retry_ordinal: 0, agent_session_id: agentSessionId, sequence: 1, text_delta: `response-${index}`,
     });
   }
   assert.equal(Object.keys(state.turns).length, 4);
@@ -496,7 +496,7 @@ test("bounds transient response bytes by UTF-8 size rather than JavaScript strin
   for (let sequence = 1; sequence <= 5; sequence += 1) {
     state = reducePresentationFrame(state, {
       type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
-      turn_id: turnId, retry_ordinal: 0, sequence, text_delta: "🙂".repeat(16_000),
+      turn_id: turnId, retry_ordinal: 0, agent_session_id: agentSessionId, sequence, text_delta: "🙂".repeat(16_000),
     });
   }
   const turn = state.turns[JSON.stringify([conversationId, turnId, 0])];
@@ -507,9 +507,87 @@ test("bounds transient response bytes by UTF-8 size rather than JavaScript strin
 test("marks an oversized single UTF-8 delta as reconnecting instead of leaving a silent spinner", () => {
   const state = reducePresentationFrame(ready(), {
     type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
-    turn_id: turnId, retry_ordinal: 0, sequence: 1, text_delta: "界".repeat(22_000),
+    turn_id: turnId, retry_ordinal: 0, agent_session_id: agentSessionId, sequence: 1, text_delta: "界".repeat(22_000),
   });
   const turn = state.turns[JSON.stringify([conversationId, turnId, 0])];
   assert.equal(turn?.state, "RECONNECTING");
   assert.equal(turn?.text, "");
+});
+
+test("turn.delta requires agent_session_id and fences foreign-session frames (001-T13)", () => {
+  const missing = reducePresentationFrame(ready(), {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId,
+    retry_ordinal: 0, sequence: 1, text_delta: "no-session",
+  });
+  assert.deepEqual(missing.turns, {}, "a frame without agent_session_id is outside the wire schema");
+
+  let state = reducePresentationFrame(ready(), {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId,
+    retry_ordinal: 0, agent_session_id: agentSessionId, sequence: 1, text_delta: "mine",
+  });
+  state = reducePresentationFrame(state, {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId,
+    retry_ordinal: 0, agent_session_id: "session-foreign", sequence: 2, text_delta: "foreign",
+  });
+  const turn = state.turns[JSON.stringify([conversationId, turnId, 0])];
+  assert.equal(turn?.text, "mine", "foreign-session text is never concatenated");
+  assert.equal(turn?.agentSessionId, agentSessionId);
+});
+
+test("turn.settled STOP_UNCONFIRMED recovery state is typed and never committed (001-T07)", () => {
+  let state = reducePresentationFrame(ready(), {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId,
+    retry_ordinal: 0, agent_session_id: agentSessionId, sequence: 1, text_delta: "partial",
+  });
+  state = reducePresentationFrame(state, {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId,
+    retry_ordinal: 0, agent_session_id: agentSessionId, recovery_state: "STOP_UNCONFIRMED",
+  });
+  const turn = state.turns[JSON.stringify([conversationId, turnId, 0])];
+  assert.equal(turn?.state, "INCOMPLETE");
+  assert.equal(turn?.recoveryState, "STOP_UNCONFIRMED");
+  assert.equal(turn?.text, "partial");
+
+  // recovery_state alongside a committed message is outside the schema and ignored wholesale.
+  const bogus = reducePresentationFrame(ready(), {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId,
+    retry_ordinal: 0, agent_session_id: agentSessionId, committed_message_id: "message-1", recovery_state: "STOP_UNCONFIRMED",
+  });
+  assert.deepEqual(bogus.turns, {});
+  assert.equal(bogus.settledRetries[JSON.stringify([conversationId, turnId])] ?? -1, -1);
+});
+
+const attempt = { workspace_id: workspaceId, conversation_id: conversationId, turn_id: turnId, retry_ordinal: 0, agent_session_id: agentSessionId };
+const firstText = { ...attempt, type: "turn.delta", sequence: 1, text_delta: "valid" };
+const commitFrame = { ...attempt, type: "turn.settled", committed_message_id: "message-1" };
+const uncertainStop = { ...attempt, type: "turn.settled", recovery_state: "STOP_UNCONFIRMED" };
+
+test("committed reply cannot regress to an unconfirmed stop", () => {
+  const live = reducePresentationFrame(ready(), firstText);
+  const done = reducePresentationFrame(live, commitFrame);
+  assert.deepEqual(reducePresentationFrame(done, uncertainStop).turns, {});
+  assert.deepEqual(reducePresentationFrame(done, firstText).turns, {});
+});
+test("settlement before text fences only its own session", () => {
+  for (const frame of [commitFrame, uncertainStop]) {
+    const state = reducePresentationFrame(ready(), { ...frame, agent_session_id: "other" });
+    const live = reducePresentationFrame(state, firstText);
+    assert.equal(Object.values(live.turns)[0]?.text, "valid");
+  }
+  const early = reducePresentationFrame(ready(), commitFrame);
+  assert.deepEqual(reducePresentationFrame(early, firstText).turns, {});
+  assert.deepEqual(reducePresentationFrame(early, uncertainStop).turns, {});
+});
+test("foreign settlement cannot discard a rich draft", () => {
+  const active = reducePresentationFrame(ready(), draftFrame("DRAFT_STARTED", {}, 1));
+  assert.equal(reducePresentationFrame(active, { ...commitFrame, agent_session_id: "other" }), active);
+});
+test("late recovery for a superseded retry stays hidden", () => {
+  const newer = reducePresentationFrame(ready(), { ...firstText, retry_ordinal: 1 });
+  assert.equal(reducePresentationFrame(newer, uncertainStop), newer);
+});
+test("commit resolves an earlier unconfirmed stop without text", () => {
+  const warning = reducePresentationFrame(ready(), uncertainStop);
+  assert.equal(Object.values(warning.turns)[0]?.recoveryState, "STOP_UNCONFIRMED");
+  assert.deepEqual(reducePresentationFrame(warning, commitFrame).turns, {});
 });

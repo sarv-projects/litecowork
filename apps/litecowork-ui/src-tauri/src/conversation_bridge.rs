@@ -1224,6 +1224,58 @@ pub(crate) async fn reply_conversation_permission(
 }
 
 #[tauri::command]
+pub(crate) async fn get_conversation_turn_context_used(
+    app: AppHandle,
+    workspace_id: String,
+    conversation_id: String,
+    turn_id: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !valid_id(&workspace_id) || !valid_id(&conversation_id) || !valid_id(&turn_id) {
+            return Err("Context used selection is invalid".to_owned());
+        }
+        let (client, _) = operator_client(&app)?;
+        let value = read_json(
+            client
+                .get(format!(
+                    "/v1/conversations/{conversation_id}/turns/{turn_id}/context-used"
+                ))
+                .header("X-Workspace-ID", &workspace_id)
+                .send()
+                .map_err(|_| "Local Context Used is unavailable".to_owned())?,
+        )?;
+        let receipt_ok = match value.get("receipt") {
+            None | Some(serde_json::Value::Null) => true,
+            Some(receipt) => {
+                receipt.get("turn_id").and_then(serde_json::Value::as_str)
+                    == Some(turn_id.as_str())
+                    && receipt.get("conversation_id").and_then(serde_json::Value::as_str)
+                        == Some(conversation_id.as_str())
+            }
+        };
+        let attachments_ok = value
+            .get("attachments")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| {
+                items.iter().all(|item| {
+                    item.get("turn_id").and_then(serde_json::Value::as_str)
+                        == Some(turn_id.as_str())
+                        && item.get("conversation_id").and_then(serde_json::Value::as_str)
+                            == Some(conversation_id.as_str())
+                })
+            });
+        if !receipt_ok || !attachments_ok {
+            return Err(
+                "Local Runtime returned Context Used outside the selected turn".to_owned(),
+            );
+        }
+        Ok(value)
+    })
+    .await
+    .map_err(|_| "Context Used request did not complete".to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn get_conversation_presentation(
     app: AppHandle,
     workspace_id: String,

@@ -181,7 +181,11 @@ function decodeProvider(value: unknown): RetrievalProviderStatus | null {
  */
 export function decodeGroundedRetrieval(
   value: unknown,
-  expected: { workspaceId: string; requestId?: string },
+  expected: {
+    workspaceId: string;
+    requestId?: string;
+    scope?: readonly Pick<RetrievalCitation, "resourceId" | "resourceRevisionId" | "contentDigest">[];
+  },
 ): GroundedRetrievalResponse {
   if (!isRecord(value)) {
     throw new Error("The local Runtime returned an invalid grounded retrieval result.");
@@ -211,11 +215,26 @@ export function decodeGroundedRetrieval(
     throw new Error("The local Runtime returned a citation that is not bound to an exact revision.");
   }
   const decoded = citations as RetrievalCitation[];
+  const scope = expected.scope;
+  if (scope !== undefined && (scope.length === 0 || decoded.some((item) =>
+    !scope.some((pin) => pin.resourceId === item.resourceId &&
+      pin.resourceRevisionId === item.resourceRevisionId && pin.contentDigest === item.contentDigest)
+  ))) {
+    throw new Error("The retrieval result does not match the selected source scope.");
+  }
   if (status === "GROUNDED" && decoded.length === 0) {
     throw new Error("The local Runtime claimed a grounded answer without a source reference.");
   }
   if (status !== "GROUNDED" && decoded.length > 0) {
     throw new Error("The local Runtime returned a citation without a grounded answer.");
+  }
+  if (value.insufficientReason != null && (
+    status !== "INSUFFICIENT_EVIDENCE" ||
+    !["NO_AUTHORIZED_MATCH", "PINNED_REVISION_NOT_INDEXED", "EMPTY_SCOPE", "ALL_CANDIDATES_REVOKED"]
+      .includes(String(value.insufficientReason)) ||
+    typeof value.insufficientReason !== "string"
+  )) {
+    throw new Error("The local Runtime returned an inconsistent evidence reason.");
   }
   const insufficientReason = typeof value.insufficientReason === "string"
     ? (value.insufficientReason as InsufficientEvidenceReason)

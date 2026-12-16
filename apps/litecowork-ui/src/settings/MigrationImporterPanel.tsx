@@ -57,7 +57,7 @@ export function MigrationImporterPanel() {
     anchor.click();
     document.body.removeChild(anchor);
     URL.revokeObjectURL(url);
-    setStatusMessage("Downloaded normalized JSON preview locally.");
+    setStatusMessage("Downloaded sample excerpts locally. Keep the original export for migration.");
   };
 
   const handleClear = () => {
@@ -170,10 +170,14 @@ export function MigrationImporterPanel() {
               onClick={handleDownloadBundle}
               disabled={preview.itemCount === 0}
             >
-              Download normalized JSON
+              Download sample JSON
             </button>
           </div>
 
+          <p className="settings-card-subtitle">
+            This download contains excerpts from {preview.samples.length.toLocaleString()} of {preview.itemCount.toLocaleString()} items.
+            Keep your original export for a full transfer.
+          </p>
           <dl className="settings-details-grid">
             <div>
               <dt>Detected Format</dt>
@@ -241,7 +245,7 @@ export function MigrationImporterPanel() {
           {normalizedJson && preview.itemCount > 0 && (
             <details>
               <summary style={{ cursor: "pointer", fontSize: "12.5px", color: "#4b5563" }}>
-                Inspect normalized export JSON
+                Inspect sample JSON
               </summary>
               <pre
                 style={{

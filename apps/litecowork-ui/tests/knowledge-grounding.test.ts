@@ -244,3 +244,29 @@ test("the grounded view reports an unavailable provider instead of an answer", (
   if (view.kind !== "unavailable") return;
   assert.equal(view.reasonCode, "PROVIDER_INDEX_GENERATION_INCOMPATIBLE");
 });
+
+test("selected source pins bind every result to the exact resource, revision and digest", () => {
+  const pin = { resourceId: "resource-1", resourceRevisionId: "revision-1", contentDigest: digest };
+  const expected = { workspaceId, requestId, scope: [pin] };
+  assert.equal(decodeGroundedRetrieval(response(), expected).citations.length, 1);
+  assert.throws(() => decodeGroundedRetrieval(response(), { ...expected, scope: [] }), /scope/);
+  for (const mismatch of [
+    { resourceId: "other" },
+    { resourceRevisionId: "newer" },
+    { contentDigest: "sha256:" + "b".repeat(64) },
+  ]) {
+    const citations = [citation(), citation({ citationId: "second", ...mismatch })];
+    assert.throws(() => decodeGroundedRetrieval(response({ citations }), expected), /scope/);
+  }
+});
+
+test("unknown and conflicting evidence reasons are rejected", () => {
+  for (const payload of [
+    { status: "INSUFFICIENT_EVIDENCE", citations: [], insufficientReason: "UNKNOWN" },
+    { status: "PROVIDER_UNAVAILABLE", citations: [], insufficientReason: "EMPTY_SCOPE" },
+    { insufficientReason: "NO_AUTHORIZED_MATCH" },
+  ]) {
+    assert.throws(() => decodeGroundedRetrieval(response(payload), { workspaceId, requestId }),
+      /inconsistent evidence reason/);
+  }
+});

@@ -25,8 +25,25 @@ export type StopPreviewState =
   | { status: "ERROR"; message: string }
   | { status: "READY"; preview: RuntimeStopPreviewView };
 
-/** requestLocalRuntimeStop is not mounted (011-T13 blocked), so Stop safely can never be enabled. */
-export const STOP_COMMAND_AVAILABLE = false;
+/** requestLocalRuntimeStop is mounted (011-T13): the daemon gates every stop
+ * on its durable preview, so the UI may offer Stop safely on QUIESCENT and
+ * the explicit STOP_ANYWAY override on UNKNOWN. BLOCKED never offers a stop. */
+export const STOP_COMMAND_AVAILABLE = true;
+
+export type RuntimeDrainReceiptView = {
+  runtimeId: string;
+  runtimeIncarnationId: string;
+  accepted: boolean;
+  affectedTaskIds: string[];
+  affectedAutomationIds: string[];
+  blockers: { blockerId: string; code: string; safeMessage: string; resolutionHint: string; createdAt: string }[];
+};
+
+export type RuntimeStopState =
+  | { status: "IDLE" }
+  | { status: "BUSY" }
+  | { status: "ERROR"; message: string }
+  | { status: "DONE"; receipt: RuntimeDrainReceiptView };
 
 export type StopSummaryItem = { label: string; count: number };
 

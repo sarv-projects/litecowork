@@ -97,7 +97,8 @@ test("Accept plan stays fail-closed without proposed planning-session steps", ()
     hasAmbiguousEffect: false,
     hasRecoverableStep: false,
   });
-  assert.equal(allowed.acceptPlan.allowed, true);
+  assert.equal(allowed.acceptPlan.allowed, false);
+  assert.match(allowed.acceptPlan.reason, /Planning isolation/);
   assert.equal(allowed.prepareIsolation.allowed, false);
 });
 
@@ -155,4 +156,34 @@ test("isolationEnforcementView never invents ENFORCED without attestation", () =
       resourceLimit: "UNKNOWN",
     },
   );
+});
+
+import { decodePlanProposal } from "../src/tasks/task-execution-state.ts";
+
+test("plan review keeps session and revision and rejects partial proposals", () => {
+  const step = { title: "Read", objective: "Inspect", dependencies: [], required_capabilities: [], acceptance_criteria: [] };
+  const proposalDigest = "sha256:" + "b".repeat(64);
+  const valid = { items: [step], task_spec_revision: 3, agent_session_id: "planning", proposal_digest: proposalDigest };
+  assert.deepEqual(decodePlanProposal(valid), {
+    taskSpecRevision: 3, agentSessionId: "planning", proposalDigest, steps: [{ title: "Read", objective: "Inspect", dependencies: [], logicalKey: null, requiredCapabilities: [], acceptanceCriteria: [] }],
+  });
+  assert.equal(decodePlanProposal({ items: [], task_spec_revision: null, agent_session_id: null, proposal_digest: null }), null);
+  for (const patch of [{ items: [{ ...step, acceptance_criteria: undefined }] }, { items: [{ ...step, required_capabilities: [null] }] }, { items: [step, {}] }, { items: [] }, { task_spec_revision: 0 }, { task_spec_revision: 1.5 },
+    { agent_session_id: null }, { proposal_digest: null }, { proposal_digest: "sha256:bad" }, { proposal_digest: undefined },
+    { items: [{ ...step, dependencies: [1] }] }]) {
+    assert.throws(() => decodePlanProposal({ ...valid, ...patch }));
+  }
+});
+
+test("proposal bounds match the runtime store and operator contract", () => {
+  const step = { title: "Read", objective: "Inspect", dependencies: [], required_capabilities: [], acceptance_criteria: [] };
+  const proposal = { items: [step], task_spec_revision: 1, agent_session_id: "session", proposal_digest: "sha256:" + "c".repeat(64) };
+  for (const patch of [
+    { items: Array(101).fill(step) },
+    { items: [{ ...step, title: "x".repeat(513) }] },
+    { items: [{ ...step, objective: "x".repeat(16385) }] },
+    { items: [{ ...step, logical_key: "x".repeat(129) }] },
+    { items: [{ ...step, dependencies: ["x".repeat(129)] }] },
+  ]) assert.throws(() => decodePlanProposal({ ...proposal, ...patch }));
+  assert.equal(decodePlanProposal({ ...proposal, items: Array(100).fill(step) })?.steps.length, 100);
 });

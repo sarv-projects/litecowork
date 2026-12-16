@@ -1,3 +1,5 @@
+import { buildPlanSubmission, type AcceptPlanStepInput } from "./plan-submission.ts";
+import { decodePlanProposal, type PlanProposal } from "./task-execution-state.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { type OperatorBridgeResponse, operatorBridgeResponse } from "../api/operator-bridge.ts";
 
@@ -23,25 +25,24 @@ export type TaskVerificationRunListItem = {
   verifierKind: string;
 };
 
-export type AcceptPlanStepInput = {
-  title: string;
-  objective: string;
-  logicalKey?: string | null;
-  dependencies?: string[];
-  requiredCapabilities?: unknown[];
-  acceptanceCriteria?: unknown[];
-};
+export type { AcceptPlanStepInput } from "./plan-submission.ts";
 
 export type TaskExecutionApi = {
   listAttempts(signal?: AbortSignal): Promise<TaskAttemptListItem[]>;
   listEffects(signal?: AbortSignal): Promise<TaskEffectListItem[]>;
   listVerificationRuns(signal?: AbortSignal): Promise<TaskVerificationRunListItem[]>;
   /** Pending planning-session proposal. Empty when none staged; never invents steps. */
-  listProposedPlanSteps(signal?: AbortSignal): Promise<AcceptPlanStepInput[]>;
+  getProposedPlan(signal?: AbortSignal): Promise<PlanProposal | null>;
   acceptPlan(
     expectedTaskVersion: number,
     taskSpecRevision: number,
+    proposalDigest: string,
     steps: AcceptPlanStepInput[],
+    requestId: string,
+    signal?: AbortSignal,
+  ): Promise<Response>;
+  startPlanning(
+    expectedTaskVersion: number,
     requestId: string,
     signal?: AbortSignal,
   ): Promise<Response>;
@@ -165,7 +166,7 @@ export function desktopTaskExecutionApi(workspaceId: string, taskId: string): Ta
       return parseVerificationRuns(await response.json());
     },
 
-    async listProposedPlanSteps(signal) {
+    async getProposedPlan(signal) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const bridge = await invoke<OperatorBridgeResponse>("get_task_proposed_plan", {
         workspaceId,
@@ -174,44 +175,29 @@ export function desktopTaskExecutionApi(workspaceId: string, taskId: string): Ta
       const response = decodeBridge(bridge, signal);
       if (!response.ok) throw new Error("Proposed plan could not be loaded from the local Runtime.");
       const body = asRecord(await response.json());
-      const items = body && Array.isArray(body.items) ? body.items : [];
-      const out: AcceptPlanStepInput[] = [];
-      for (const entry of items) {
-        const row = asRecord(entry);
-        if (!row) continue;
-        const title = typeof row.title === "string" ? row.title : null;
-        const objective = typeof row.objective === "string" ? row.objective : null;
-        if (!title || !objective) continue;
-        const logicalKey = typeof row.logical_key === "string" ? row.logical_key
-          : typeof row.logicalKey === "string" ? row.logicalKey : null;
-        const dependencies = Array.isArray(row.dependencies)
-          ? row.dependencies.filter((value): value is string => typeof value === "string")
-          : [];
-        out.push({ title, objective, logicalKey, dependencies });
-      }
-      return out;
+      return decodePlanProposal(body);
     },
 
-    async acceptPlan(expectedTaskVersion, taskSpecRevision, steps, requestId, signal) {
+    async acceptPlan(expectedTaskVersion, taskSpecRevision, proposalDigest, steps, requestId, signal) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-      const planBody = {
-        task_spec_revision: taskSpecRevision,
-        steps: steps.map(step => ({
-          title: step.title,
-          objective: step.objective,
-          logical_key: step.logicalKey ?? null,
-          dependencies: step.dependencies ?? [],
-          required_capabilities: step.requiredCapabilities ?? [],
-          acceptance_criteria: step.acceptanceCriteria ?? [],
-        })),
-        reason_for_revision: null,
-      };
+      const planBody = buildPlanSubmission(taskSpecRevision, proposalDigest, steps);
       const bridge = await invoke<OperatorBridgeResponse>("accept_task_plan", {
         workspaceId,
         taskId,
         expectedTaskVersion,
         requestId,
         planBody,
+      });
+      return decodeBridge(bridge, signal);
+    },
+
+    async startPlanning(expectedTaskVersion, requestId, signal) {
+      if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const bridge = await invoke<OperatorBridgeResponse>("start_task_planning", {
+        workspaceId,
+        taskId,
+        expectedTaskVersion,
+        requestId,
       });
       return decodeBridge(bridge, signal);
     },

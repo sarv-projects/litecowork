@@ -41,14 +41,50 @@ export type ExecutionActionAvailability = {
   recover: { allowed: boolean; reason: string };
 };
 
-export type ProposedPlanStep = {
-  title: string;
-  objective: string;
-  logicalKey?: string | null;
-  dependencies?: string[];
-  requiredCapabilities?: unknown[];
-  acceptanceCriteria?: unknown[];
+export type PlanProposal = {
+  taskSpecRevision: number;
+  agentSessionId: string;
+  proposalDigest: string;
+  steps: ProposedPlanStep[];
 };
+
+export function decodePlanProposal(value: unknown): PlanProposal | null {
+  const invalid = (): never => { throw new Error("Invalid planning session proposal."); };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
+  const {
+    items,
+    task_spec_revision: revision,
+    agent_session_id: session,
+    proposal_digest: digest,
+  } = value as Record<string, unknown>;
+  if (!Array.isArray(items) || items.length > 100) return invalid();
+  if (!items.length && revision === null && session === null && digest === null) return null;
+  if (!items.length || typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1
+    || typeof session !== "string" || !session.trim()
+    || typeof digest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(digest)) return invalid();
+  const steps = items.map((item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return invalid();
+    const { title, objective, logical_key: logicalKey, dependencies } = item as Record<string, unknown>;
+    if (typeof title !== "string" || !title.trim() || typeof objective !== "string" || !objective.trim()
+      || Array.from(title).length > 512 || Array.from(objective).length > 16384
+      || (logicalKey != null && (typeof logicalKey !== "string" || Array.from(logicalKey).length > 128))
+      || !Array.isArray(dependencies) || dependencies.some(id => typeof id !== "string" || !id.trim() || Array.from(id).length > 128)) return invalid();
+    const { required_capabilities: capabilities, acceptance_criteria: criteria } = item as Record<string, unknown>;
+    if (!Array.isArray(capabilities) || capabilities.length > 32 || capabilities.some(cap =>
+      !cap || typeof cap.semantic_requirement !== "string" || !cap.semantic_requirement.trim()
+      || !Array.isArray(cap.operation_ids) || cap.operation_ids.some((id: unknown) => typeof id !== "string"))
+      || !Array.isArray(criteria) || criteria.length > 32 || criteria.some(rule =>
+        !rule || typeof rule.criterion_id !== "string" || !rule.criterion_id.trim()
+        || typeof rule.description !== "string" || !rule.description.trim()
+        || typeof rule.mandatory !== "boolean"
+        || !["REPORTED", "OBSERVED", "VERIFIED"].includes(rule.required_evidence))) return invalid();
+    return { title, objective, logicalKey: logicalKey ?? null, dependencies,
+      requiredCapabilities: capabilities, acceptanceCriteria: criteria };
+  });
+  return { taskSpecRevision: revision, agentSessionId: session, proposalDigest: digest, steps };
+}
+
+export type ProposedPlanStep = import("./plan-submission.ts").AcceptPlanStepInput;
 
 const EFFECT_STATES: readonly EffectStateView[] = [
   "PROPOSED",
@@ -198,10 +234,8 @@ export function executionActionAvailability(input: {
           reason: "No proposed plan from a planning session is available to accept.",
         };
       }
-      return {
-        allowed: true,
-        reason: "",
-      };
+      // submit_task_plan fails closed until the daemon admits planning isolation.
+      return { allowed: false, reason: "Planning isolation admission is unavailable." };
     })(),
     prepareIsolation: {
       allowed: input.hasAcceptedPlan && !terminalTask && !attemptActive,

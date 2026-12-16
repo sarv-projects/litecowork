@@ -147,3 +147,19 @@ test("migration importer modules perform zero network or Tauri invoke calls", as
     assert.doesNotMatch(source, /\bfetch\s*\(|XMLHttpRequest|WebSocket|\binvoke\s*\(/);
   }
 });
+
+
+test("large exports report exactly which preview data was included", () => {
+  const data = Array.from({ length: 10000 }, (_, index) => ({
+    title: "Thread " + index, mapping: { m: { message: { content: { parts: ["long text ".repeat(30)] } } } },
+  }));
+  const preview = parseMigrationInput(JSON.stringify(data), "conversations.json");
+  const bundle = buildNormalizedExportBundle(preview);
+  assert.equal(bundle.summary.itemCount, 10000);
+  assert.equal(bundle.summary.includedSamples, 25);
+  assert.equal(bundle.summary.omittedItems, 9975);
+  assert.equal(bundle.summary.previewOnly, true);
+  assert.equal(bundle.items.length, 25);
+  assert.equal(buildNormalizedExportBundle(parseMigrationInput(JSON.stringify(data.slice(0, 1)),
+    "one.json")).summary.previewOnly, true);
+});

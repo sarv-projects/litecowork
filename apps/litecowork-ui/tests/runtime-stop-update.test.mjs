@@ -46,11 +46,11 @@ function preview(overrides = {}) {
   };
 }
 
-test("Stop safely is never enabled while the stop command is unmounted, even on QUIESCENT", () => {
-  assert.equal(STOP_COMMAND_AVAILABLE, false);
+test("QUIESCENT enables Stop safely now that the authenticated stop command is mounted", () => {
+  assert.equal(STOP_COMMAND_AVAILABLE, true);
   const summary = summarizeStopPreview(preview({ verdict: "QUIESCENT", blockers: [] }), expected);
-  assert.equal(summary.stopEnabled, false);
-  assert.match(summary.stopReason, /unavailable until the authenticated stop command exists/);
+  assert.equal(summary.stopEnabled, true);
+  assert.equal(summary.stopReason, "");
 });
 
 test("BLOCKED lists what is running and refuses stop and update (AC-014, AC-015)", () => {
@@ -104,6 +104,7 @@ test("panel renders the verdict, reasons, disabled Stop safely text and refused 
 test("Settings renders Stop safely as text and the preview control is mapped", async () => {
   const source = await readFile(new URL("../src/settings/SettingsView.tsx", import.meta.url), "utf8");
   assert.match(source, /data-control-id="runtime-stop-preview"/);
-  assert.doesNotMatch(source, /data-control-id="runtime-stop-safely"/);
+  assert.match(source, /data-control-id="runtime-stop"/);
+  assert.match(source, /data-control-id="runtime-stop-confirm"/);
   assert.doesNotMatch(source, /Runtime stopped/);
 });

@@ -13,8 +13,10 @@ import {
   executionSummaryLabel,
   isolationEnforcementView,
   verificationRunView,
-  type ProposedPlanStep,
+  type PlanProposal,
 } from "./task-execution-state.ts";
+
+import { ProposedPlanReview } from "./ProposedPlanReview.tsx";
 
 type Props = {
   api: TaskExecutionApi;
@@ -24,7 +26,6 @@ type Props = {
   taskSpecRevision: number;
   currentPlanRevision: number | null;
   plannedStepIds: string[];
-  proposedPlanSteps: ProposedPlanStep[];
   windowsProviderUnavailable: boolean;
   onTaskMutated: () => void;
   onOpenNeedsYou?: () => void;
@@ -34,10 +35,14 @@ type LoadState =
   | { kind: "loading" }
   | {
       kind: "ready";
+      source: TaskExecutionApi;
+      taskVersion: number;
+      taskSpecRevision: number;
+      retryNonce: number;
       attempts: TaskAttemptListItem[];
       effects: TaskEffectListItem[];
       verificationRuns: TaskVerificationRunListItem[];
-      proposedPlanSteps: ProposedPlanStep[];
+      proposal: PlanProposal | null | "unavailable";
     }
   | { kind: "error"; message: string };
 
@@ -49,18 +54,21 @@ export function TaskExecutionPanel({
   taskSpecRevision,
   currentPlanRevision,
   plannedStepIds,
-  proposedPlanSteps,
   windowsProviderUnavailable,
   onTaskMutated,
   onOpenNeedsYou,
 }: Props) {
-  const [load, setLoad] = useState<LoadState>({ kind: "loading" });
+  const [snapshot, setLoad] = useState<LoadState>({ kind: "loading" });
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
 
-  const fallbackProposedPlanStepsRef = useRef(proposedPlanSteps);
-  fallbackProposedPlanStepsRef.current = proposedPlanSteps;
+  // Suppress the previous Task immediately, before the next effect starts.
+  const load: LoadState = snapshot.kind === "ready" && (
+    !operatorReady || snapshot.source !== api || snapshot.taskVersion !== taskVersion ||
+    snapshot.taskSpecRevision !== taskSpecRevision || snapshot.retryNonce !== retryNonce
+  ) ? { kind: "loading" } : snapshot;
+
   const startAttemptRequestRef = useRef<{ scope: string; requestId: string } | null>(null);
 
   useEffect(() => {
@@ -74,18 +82,20 @@ export function TaskExecutionPanel({
       api.listAttempts(controller.signal),
       api.listEffects(controller.signal),
       api.listVerificationRuns(controller.signal),
-      api.listProposedPlanSteps(controller.signal),
+      api.getProposedPlan(controller.signal).catch(() => "unavailable" as const),
     ])
       .then(([attempts, effects, verificationRuns, loadedProposed]) => {
         if (!controller.signal.aborted) {
           setLoad({
             kind: "ready",
+            source: api,
+            taskVersion,
+            taskSpecRevision,
+            retryNonce,
             attempts,
             effects,
             verificationRuns,
-            // Prefer Runtime-local staged proposal; prop is test/fallback only and
-            // never invents steps when the Operator returns empty.
-            proposedPlanSteps: loadedProposed.length > 0 ? loadedProposed : fallbackProposedPlanStepsRef.current,
+            proposal: loadedProposed,
           });
         }
       })
@@ -93,12 +103,12 @@ export function TaskExecutionPanel({
         if (!controller.signal.aborted) {
           setLoad({
             kind: "error",
-            message: "Attempts, Effects, VerificationRuns, and proposed plan could not be read from the local Runtime.",
+            message: "Attempts, Effects, and VerificationRuns could not be read from the local Runtime.",
           });
         }
       });
     return () => controller.abort();
-  }, [api, operatorReady, retryNonce]);
+  }, [api, operatorReady, retryNonce, taskSpecRevision, taskVersion]);
 
   const latestAttempt = load.kind === "ready" ? load.attempts[0] ?? null : null;
   const attemptStatus = attemptStateView(latestAttempt?.status);
@@ -110,14 +120,18 @@ export function TaskExecutionPanel({
       ?? plannedStepIds[0]
       ?? null
     : plannedStepIds[0] ?? null;
-  const activeProposedPlanSteps = load.kind === "ready" ? load.proposedPlanSteps : proposedPlanSteps;
+  const proposal = load.kind === "ready" ? load.proposal : null;
+  const currentProposal = proposal && proposal !== "unavailable" && proposal.taskSpecRevision === taskSpecRevision
+    ? proposal : null;
+  const proposalError = proposal === "unavailable" ? "The proposed plan could not be read."
+    : proposal && !currentProposal ? "The proposed plan belongs to an earlier or different Task revision." : null;
 
   const actions = useMemo(
     () => executionActionAvailability({
       operatorReady,
       taskStatus,
       hasAcceptedPlan: currentPlanRevision !== null,
-      hasProposedPlanSteps: activeProposedPlanSteps.length > 0,
+      hasProposedPlanSteps: currentProposal !== null,
       windowsProviderUnavailable,
       attemptStatus,
       hasAmbiguousEffect,
@@ -127,7 +141,7 @@ export function TaskExecutionPanel({
       operatorReady,
       taskStatus,
       currentPlanRevision,
-      activeProposedPlanSteps.length,
+      currentProposal,
       windowsProviderUnavailable,
       attemptStatus,
       hasAmbiguousEffect,
@@ -268,18 +282,37 @@ export function TaskExecutionPanel({
         </>
       )}
 
+      {currentProposal && (
+        <ProposedPlanReview key={currentProposal.agentSessionId} proposal={currentProposal} />
+      )}
+
       <div className="task-execution-actions" role="group" aria-label="Execution actions">
         <button
           type="button"
           className="quiet-button"
-          disabled={!actions.acceptPlan.allowed || busy}
+          disabled={busy || !operatorReady || !!currentProposal || currentPlanRevision !== null || windowsProviderUnavailable}
           aria-describedby="task-exec-accept-reason"
-          onClick={() => void runAction("Accept plan", () =>
-            api.acceptPlan(taskVersion, taskSpecRevision, activeProposedPlanSteps, crypto.randomUUID()))}
+          onClick={() => void runAction("Start planning", () =>
+            api.startPlanning(taskVersion, crypto.randomUUID()))}
+        >
+          Plan with agent
+        </button>
+        <button
+          type="button"
+          className="quiet-button"
+          disabled={!currentProposal || !actions.acceptPlan.allowed || busy}
+          aria-describedby="task-exec-accept-reason"
+          onClick={() => currentProposal && void runAction("Accept plan", () =>
+            api.acceptPlan(taskVersion, currentProposal.taskSpecRevision, currentProposal.proposalDigest, currentProposal.steps, crypto.randomUUID()))}
         >
           Accept plan
         </button>
-        <small id="task-exec-accept-reason">{actions.acceptPlan.reason || "Commits PlanRevision + Steps with If-Match; requires planning producer admission."}</small>
+        <small id="task-exec-accept-reason">{proposalError ?? actions.acceptPlan.reason}</small>
+        {proposalError && (
+          <button type="button" disabled={busy || !operatorReady} onClick={() => setRetryNonce(current => current + 1)}>
+            Retry plan lookup
+          </button>
+        )}
 
         <button
           type="button"

@@ -867,6 +867,11 @@
   }
 }
 
+.context-used-disclosure { font-size: 0.85em; }
+.context-used-disclosure summary { cursor: pointer; }
+.context-used-list { margin: 0.25rem 0 0; padding-left: 1.1rem; }
+.context-used-receipt { margin: 0.25rem 0 0; opacity: 0.85; }
+
 @media (prefers-reduced-motion: reduce) {
   .assistant-streaming-cursor {
     animation: none;

@@ -7,8 +7,8 @@ export type PresentationFrame =
   | { type: "stream.ready"; workspace_id: string; projection_version: number; cursor: string; max_frame_bytes: number }
   | { type: "projection"; workspace_id: string; projection_type: "conversation_presentation" | "task_presentation" | "runtime_inventory"; projection_revision: number; cursor: string; payload: Record<string, unknown> }
   | { type: "stream.resync_required"; workspace_id: string; reason: string }
-  | { type: "turn.delta"; workspace_id: string; conversation_id: string; turn_id: string; retry_ordinal: number; sequence: number; text_delta: string }
-  | { type: "turn.settled"; workspace_id: string; conversation_id: string; turn_id: string; retry_ordinal: number; committed_message_id?: string }
+  | { type: "turn.delta"; workspace_id: string; conversation_id: string; turn_id: string; retry_ordinal: number; agent_session_id: string; sequence: number; text_delta: string }
+  | { type: "turn.settled"; workspace_id: string; conversation_id: string; turn_id: string; retry_ordinal: number; agent_session_id: string; committed_message_id?: string; recovery_state?: "STOP_UNCONFIRMED" }
   | { type: "turn.activity"; workspace_id: string; conversation_id: string; turn_id: string; retry_ordinal: number; sequence: number; kind: string; status: string; call_ref: string | null; label: string | null }
   | { type: "rich.draft"; workspace_id: string; conversation_id: string; turn_id: string; retry_ordinal: number; agent_session_id: string; draft_id: string; sequence: number; event: string; payload: unknown };
 
@@ -16,9 +16,12 @@ export type TransientTurn = {
   conversationId: string;
   turnId: string;
   retryOrdinal: number;
+  agentSessionId: string;
   text: string;
   lastSequence: number;
   state: "STREAMING" | "RECONNECTING" | "INCOMPLETE";
+  /** Typed recovery projection (001-T07): a Stop the provider never confirmed. Never renders as cancelled. */
+  recoveryState?: "STOP_UNCONFIRMED";
 };
 
 /** REPORTED activity for one turn attempt; transient until read back from the stored records. */
@@ -100,6 +103,11 @@ function text(value: unknown, max: number): value is string {
 function validCursor(value: unknown): value is string { return text(value, 2048); }
 function turnKey(conversationId: string, turnId: string, retryOrdinal?: number): string {
   return retryOrdinal === undefined ? JSON.stringify([conversationId, turnId]) : JSON.stringify([conversationId, turnId, retryOrdinal]);
+}
+// A settlement can arrive before any text or draft identifies the producer.
+// In that case only fence the reporting session, never every future producer.
+function sessionKey(conversation: string, turn: string, session: string): string {
+  return JSON.stringify([conversation, turn, session]);
 }
 function setRetryFence(fences: Record<string, number>, key: string, retryOrdinal: number): Record<string, number> {
   if ((fences[key] ?? -1) >= retryOrdinal) return fences;
@@ -254,17 +262,25 @@ export function reducePresentationFrame(
     return { ...state, projectionRevision: f.projection_revision as number, cursor: f.cursor, items, itemRevisions };
   }
   if (f.type === "turn.delta") {
-    if (!exactKeys(f, ["type", "workspace_id", "conversation_id", "turn_id", "retry_ordinal", "sequence", "text_delta"]) || !state.snapshotReady) return state;
+    if (!exactKeys(f, ["type", "workspace_id", "conversation_id", "turn_id", "retry_ordinal", "agent_session_id", "sequence", "text_delta"]) || !state.snapshotReady) return state;
     if (f.workspace_id !== state.workspaceId || !text(f.conversation_id, 256)
       || (expectedScope !== undefined && f.conversation_id !== expectedScope.conversationId)
-      || !text(f.turn_id, 256) || !Number.isSafeInteger(f.retry_ordinal) || (f.retry_ordinal as number) < 0
+      || !text(f.turn_id, 256) || !text(f.agent_session_id, 256) || !Number.isSafeInteger(f.retry_ordinal) || (f.retry_ordinal as number) < 0
       || !Number.isSafeInteger(f.sequence) || (f.sequence as number) < 1 || !text(f.text_delta, 32 * 1024)) return state;
     const baseKey = turnKey(f.conversation_id, f.turn_id);
     const latestRetry = state.retryFences[baseKey] ?? -1;
-    const settledRetry = state.settledRetries[baseKey] ?? -1;
+    const settledRetry = Math.max(state.settledRetries[baseKey] ?? -1,
+      state.settledRetries[sessionKey(f.conversation_id, f.turn_id, f.agent_session_id)] ?? -1);
     if ((f.retry_ordinal as number) < latestRetry || (f.retry_ordinal as number) <= settledRetry) return state;
     const key = turnKey(f.conversation_id, f.turn_id, f.retry_ordinal as number);
-    const previous = state.turns[key];
+    const draft = state.drafts[baseKey];
+    if (draft?.retryOrdinal === f.retry_ordinal && draft.agentSessionId !== f.agent_session_id) return state;
+    const retained = state.turns[key];
+    const previous = retained?.recoveryState === "STOP_UNCONFIRMED" && retained.lastSequence === 0
+      && retained.agentSessionId !== f.agent_session_id ? undefined : retained;
+    // Session fence (001-T13/B-05): a delta from a different AgentSession than the
+    // one streaming this attempt is foreign and dropped, never concatenated.
+    if (previous && previous.agentSessionId !== f.agent_session_id) return state;
     if (previous && previous.state !== "STREAMING") return state;
     if (previous && (f.sequence as number) <= previous.lastSequence) return state;
     if (previous && (f.sequence as number) !== previous.lastSequence + 1) {
@@ -286,6 +302,7 @@ export function reducePresentationFrame(
         conversationId: f.conversation_id,
         turnId: f.turn_id,
         retryOrdinal: f.retry_ordinal as number,
+        agentSessionId: f.agent_session_id,
         text: "",
         lastSequence: f.sequence as number,
         state: "RECONNECTING",
@@ -302,7 +319,7 @@ export function reducePresentationFrame(
       if (!previous) return state;
       return { ...state, turns: { ...turns, [key]: { ...previous, text: "", state: "RECONNECTING" } } };
     }
-    const turn: TransientTurn = { conversationId: f.conversation_id, turnId: f.turn_id, retryOrdinal: f.retry_ordinal as number, text: nextText, lastSequence: f.sequence as number, state: "STREAMING" };
+    const turn: TransientTurn = { conversationId: f.conversation_id, turnId: f.turn_id, retryOrdinal: f.retry_ordinal as number, agentSessionId: f.agent_session_id, text: nextText, lastSequence: f.sequence as number, state: "STREAMING" };
     turns[key] = turn;
     const drafts = { ...state.drafts };
     const activeDraft = drafts[baseKey];
@@ -332,24 +349,45 @@ export function reducePresentationFrame(
     return { ...state, activities: { ...state.activities, [key]: next } };
   }
   if (f.type === "turn.settled") {
-    if (!exactKeys(f, ["type", "workspace_id", "conversation_id", "turn_id", "retry_ordinal", ...(Object.hasOwn(f, "committed_message_id") ? ["committed_message_id"] : [])])
+    if (!exactKeys(f, ["type", "workspace_id", "conversation_id", "turn_id", "retry_ordinal", "agent_session_id",
+      ...(Object.hasOwn(f, "committed_message_id") ? ["committed_message_id"] : []),
+      ...(Object.hasOwn(f, "recovery_state") ? ["recovery_state"] : [])])
       || f.workspace_id !== state.workspaceId || !text(f.conversation_id, 256) || !text(f.turn_id, 256)
       || (expectedScope !== undefined && f.conversation_id !== expectedScope.conversationId)
+      || !text(f.agent_session_id, 256)
       || !Number.isSafeInteger(f.retry_ordinal) || (f.retry_ordinal as number) < 0
-      || (Object.hasOwn(f, "committed_message_id") && !text(f.committed_message_id, 256))) return state;
+      || (Object.hasOwn(f, "committed_message_id") && !text(f.committed_message_id, 256))
+      || (Object.hasOwn(f, "recovery_state") && (f.recovery_state !== "STOP_UNCONFIRMED" || Object.hasOwn(f, "committed_message_id")))) return state;
     const key = turnKey(f.conversation_id, f.turn_id, f.retry_ordinal as number);
+    const baseKey = turnKey(f.conversation_id, f.turn_id);
+    const ordinal = f.retry_ordinal as number;
+    const producer = sessionKey(f.conversation_id, f.turn_id, f.agent_session_id);
     const current = state.turns[key];
+    const draft = state.drafts[baseKey];
+    if (draft?.retryOrdinal === ordinal && draft.agentSessionId !== f.agent_session_id) return state;
+    const bound = (current !== undefined && current.lastSequence > 0) || draft?.retryOrdinal === ordinal;
+    const settled = Math.max(state.settledRetries[baseKey] ?? -1, state.settledRetries[producer] ?? -1);
+    if (ordinal < (state.retryFences[baseKey] ?? -1) && !current) return state;
+    if (ordinal <= settled && !(current && typeof f.committed_message_id === "string")) return state;
+    // Session fence: a settled frame from a different AgentSession cannot settle this attempt.
+    if (current && current.agentSessionId !== f.agent_session_id) return state;
     const turns = { ...state.turns };
     if (current) {
       if (typeof f.committed_message_id === "string" && f.committed_message_id.length > 0) delete turns[key];
-      else turns[key] = { ...current, state: "INCOMPLETE" };
+      else turns[key] = { ...current, state: "INCOMPLETE", ...(f.recovery_state === "STOP_UNCONFIRMED" ? { recoveryState: "STOP_UNCONFIRMED" as const } : {}) };
+    } else if (f.recovery_state === "STOP_UNCONFIRMED" && Object.keys(turns).length < MAX_RETAINED_TURNS) {
+      // No transient text was retained (e.g. after reconnect): still surface the typed
+      // recovery state so the turn never reads as cancelled/completed.
+      turns[key] = {
+        conversationId: f.conversation_id, turnId: f.turn_id, retryOrdinal: f.retry_ordinal as number,
+        agentSessionId: f.agent_session_id, text: "", lastSequence: 0, state: "INCOMPLETE", recoveryState: "STOP_UNCONFIRMED",
+      };
     }
     const drafts = { ...state.drafts };
-    const baseKey = turnKey(f.conversation_id, f.turn_id);
-    const activeDraft = drafts[baseKey];
-    if (activeDraft && activeDraft.retryOrdinal <= (f.retry_ordinal as number)) delete drafts[baseKey];
-    const settledRetries = setRetryFence(state.settledRetries, baseKey, f.retry_ordinal as number);
-    return { ...state, turns, drafts, retryFences: setRetryFence(state.retryFences, baseKey, f.retry_ordinal as number), settledRetries };
+    if (draft?.retryOrdinal === ordinal) delete drafts[baseKey];
+    const settledRetries = setRetryFence(state.settledRetries, bound ? baseKey : producer, ordinal);
+    const retryFences = bound ? setRetryFence(state.retryFences, baseKey, ordinal) : state.retryFences;
+    return { ...state, turns, drafts, retryFences, settledRetries };
   }
   if (f.type === "rich.draft") {
     if (!exactKeys(f, ["type", "workspace_id", "conversation_id", "turn_id", "retry_ordinal", "agent_session_id", "draft_id", "sequence", "event", "payload"])) return state;
@@ -371,7 +409,10 @@ function reduceRichDraft(state: PresentationStreamState, frame: Record<string, u
   const sequence = frame.sequence as number;
   const existing = state.drafts[key];
   const latestRetry = state.retryFences[key] ?? -1;
-  const settledRetry = state.settledRetries[key] ?? -1;
+  const settledRetry = Math.max(state.settledRetries[key] ?? -1,
+    state.settledRetries[sessionKey(conversationId, turnId, agentSessionId)] ?? -1);
+  const turn = state.turns[turnKey(conversationId, turnId, retryOrdinal)];
+  if (turn && turn.lastSequence > 0 && turn.agentSessionId !== agentSessionId) return state;
 
   if (frame.event === "DRAFT_STARTED") {
     if (!payload || Object.keys(payload).length !== 0 || sequence !== 1 || retryOrdinal < latestRetry || retryOrdinal <= settledRetry) return state;

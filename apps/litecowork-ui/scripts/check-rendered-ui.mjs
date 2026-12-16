@@ -1612,6 +1612,45 @@ async function runWorkbenchLayoutChecks() {
   assert.equal(await evaluate("document.querySelector('#main-content')?.innerText.includes('A conversation turn is running')"), true, "active-turn status remains in the central Conversation");
   checks.push("ordinary active Conversation status and Stop stay in chat while its companion workspace remains available");
 
+  // 001-T16 rendered Stop contract: keyboard reachability, projected id/version,
+  // Stopping state, settlement focus return, waiting-state honesty, stale refresh.
+  await evaluate("document.querySelector('.composer-submit-btn[aria-label=\"Stop responding\"]').focus()");
+  assert.equal(await evaluate("document.activeElement?.getAttribute('aria-label')"), "Stop responding", "Stop is keyboard reachable under its accessible name");
+  assert.equal(await evaluate("(() => { const b = document.querySelector('.composer-submit-btn[aria-label=\"Stop responding\"]'); if (!b) return false; b.click(); return true; })()"), true, "Stop activates from the rendered composer");
+  await waitFor(async () => (await currentCalls()).some(call => call.command === "cancel_conversation_turn"), "Stop sends cancel_conversation_turn");
+  const stopCall = (await currentCalls()).find(call => call.command === "cancel_conversation_turn");
+  assert.equal(stopCall?.args.workspaceId, "workspace-a", "Stop is scoped to the selected Workspace");
+  assert.equal(stopCall?.args.conversationId, "conversation-a", "Stop is scoped to the selected Conversation");
+  assert.equal(stopCall?.args.turnId, "turn-live-a", "Stop sends the projected turn id");
+  assert.equal(stopCall?.args.expectedVersion, 3, "Stop sends the projected aggregate version");
+  checks.push("Stop sends the projected turn id and aggregate version from the active-turn snapshot (001-T16)");
+
+  await clickHarness("emitReady");
+  await clickHarness("emitActiveTurnSnapshot", "CANCEL_REQUESTED", 4, 2);
+  await waitFor(() => evaluate("document.querySelector('.composer-submit-btn[aria-label=\"Stopping the response\"]') !== null"), "Stopping state after Stop");
+  assert.equal(await evaluate("document.querySelector('.composer-submit-btn[aria-label=\"Stopping the response\"]')?.disabled"), true, "Stopping cannot be requested twice");
+  checks.push("CANCEL_REQUESTED renders a disabled Stopping control instead of a fabricated cancelled state (001-T16)");
+
+  await clickHarness("emitActiveTurnSnapshot", null, 0, 3);
+  await waitFor(() => evaluate("document.querySelector('.composer-submit-btn[aria-label=\"Stop responding\"]') === null && document.querySelector('.composer-submit-btn[aria-label=\"Stopping the response\"]') === null"), "settled turn releases the composer fence");
+  await waitFor(() => evaluate("document.activeElement?.classList.contains('composer-textarea') === true"), "focus returns to the composer after settlement");
+  checks.push("turn settlement returns focus to the composer (001-T16)");
+
+  await clickHarness("emitActiveTurnSnapshot", "WAITING_USER", 3, 4);
+  await waitFor(() => evaluate("document.querySelector('.composer-submit-btn[aria-label=\"Preparing the response\"]') !== null"), "waiting turn has no Stop target");
+  assert.equal(await evaluate("document.querySelector('.composer-submit-btn[aria-label=\"Stop responding\"]') === null && document.querySelector('.composer-submit-btn[aria-label=\"Preparing the response\"]')?.disabled === true"), true, "Stop stays unavailable and disabled for WAITING_USER");
+  checks.push("WAITING_USER keeps Stop unavailable instead of advertising provider-aware cancellation (001-T16)");
+
+  await clickHarness("setConversationCancelMode", "reject");
+  await clickHarness("clearCalls");
+  await clickHarness("emitActiveTurnSnapshot", "RUNNING", 3, 5);
+  await waitFor(() => evaluate("document.querySelector('.composer-submit-btn[aria-label=\"Stop responding\"]') !== null"), "RUNNING again for the stale Stop check");
+  assert.equal(await evaluate("(() => { const b = document.querySelector('.composer-submit-btn[aria-label=\"Stop responding\"]'); if (!b) return false; b.click(); return true; })()"), true, "Stop activates for the stale-version check");
+  await waitFor(() => evaluate("document.querySelector('#main-content')?.innerText.includes('turn changed before Stop')"), "stale Stop shows a recoverable message");
+  await waitFor(async () => (await currentCalls()).some(call => call.command === "get_conversation_presentation"), "stale Stop refreshes the projected snapshot");
+  checks.push("a stale Stop version shows a recoverable message and refreshes the projection (001-T16)");
+  await clickHarness("setConversationCancelMode", "success");
+
   await clickHarness("clearCalls");
   await evaluate("window.localStorage.removeItem('litecowork.workbench.layout.v1')");
   await clickHarness("configureConversationList", "single");
