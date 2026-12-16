@@ -55,3 +55,8 @@ The UI renders LiteSPM inventory and receipts and sends typed commands. It never
 | View inventory | Installed / native tab | `package_inventory_request` | `GET /v1/package-inventory` | owner + Workspace | none | none | stateless | to be added |
 | Install to agent | row verb | `package_plan_request`, `package_approval_request`, `package_apply_request` | plans, approvals, apply | owner desktop principal only | tx-record-approval, tx-begin-apply, tx-settle-apply | approved, dispatched, settled | startup sweep | to be added |
 | Reconcile | receipt banner | `package_operation_reconcile` | reconcile | owner | tx-reconcile | reconciled | startup sweep | to be added |
+
+
+## Onboarding integration
+
+Use [the consumer flow](../../../docs/V1-EXECUTION-BLUEPRINT.md). Separate the local extension service, optional registration in this agent, package selection, account sign-in and use permission. If a host requires restart retain the draft and present Restart later. Do not close a live native turn automatically.

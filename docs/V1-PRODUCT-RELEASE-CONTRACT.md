@@ -111,3 +111,7 @@ Gate order inside V1: (A) real native Conversation; (B) one verified durable Tas
 ## Requested experience revision - 2026-11-12
 
 The [Workspace experience revision](WORKSPACE-EXPERIENCE-REVISION-2026-11.md) records the owner-requested compact navigation, contextual object workspace, selected computer live view and immediate takeover intent, real terminal defaults and inline-to-Canvas interaction. These requirements revise the former browser-only interpretation and remain subject to the recorded owner-review state. A live Computer tab remains provider-gated; listing the scope does not qualify capture/input or remove the Windows Task containment gate. Persistent interactive state is a proposed extension to the accepted view-local B-40 baseline, not silently included by prose. The 2026-11-14 universal-workspace direction is a product north star, not evidence that every object provider or external-application handoff is available in V1.
+
+## Personal work review (2026-12-12)
+
+Local Ask, Work and recurring watches share the existing owners. Device-off execution and inbound ChatGPT or Claude connectors remain deferred to 021/027. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

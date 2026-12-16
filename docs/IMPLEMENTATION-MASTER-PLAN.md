@@ -1,8 +1,16 @@
 # LiteCowork implementation master plan
 
+**Active goal** [Complete local V1 design, production contracts, experience and viability](V1-COMPLETION-GOAL.md). Track failures separately for each gate.
+
+See the [local implementation queue](IMPLEMENTATION-QUEUE.md) and [delivery checks](DELIVERY-CONTRACT.md) for outstanding work and separate holds.
+
 **Authority:** This plan orders delivery. Root ARCHITECTURE.md, PRODUCT.md, V1-PRODUCT-RELEASE-CONTRACT.md, domain owner contracts, accepted ADRs and docs/schemas remain normative. Current source evidence is maintained in IMPLEMENTATION-STATUS.md.
 
 See the [V1 release backlog](V1-RELEASE-BACKLOG.md) for the journey-by-journey view and the current audit follow-up.
+
+## December 12 execution sequence
+
+Start with the [execution blueprint](V1-EXECUTION-BLUEPRINT.md), [route selection](V1-BYOA-ROUTES.md) and [LiteSPM source map](V1-LITESPM-EXTENSION.md). Prioritize service discovery alongside Chat and qualify controlled writes separately. These work orders refine scheduling. Existing safety gates and feature lifecycle states remain in force.
 
 ## 1. Delivery rule
 
@@ -25,7 +33,7 @@ The sequence below is dependency-aware, not a claim that work is absent or alrea
 - Select the exact GA OS/build and first native agent/version/auth route.
 - Reconcile the 2026-11-23 superset design package against current owners and code using [the dated disposition](audit/SUPERSET-DESIGN-DISPOSITION-2026-11-23.md); do not carry forward its stale baseline, duplicate task IDs, unverified provider claims or migration numbers.
 
-**Current evidence (latest completed aggregate 2026-12-02):** from `apps/litecowork-ui`, `pnpm test` on WSL (Node **24.22.1** / pnpm **12.10.1**) completed **797 passed / 0 failed / 0 skipped**. This supersedes the prior completed red Windows aggregate **713 passed / 15 failed / 5 skipped** (2026-11-27). Route inventory remains **202 / 4 / 43** across 245 OpenAPI operations. This green UI baseline is CODE/UI on the host that ran it; it is not packaged Tauri INTEGRATED/QUALIFIED and does not replace Windows/Linux USER rows. LIVE Computer preview/control, managed Browser, Environment-bound Terminal and packaged provider journeys remain unserved/unqualified. Exact commands are in CURRENT-RUN.md and IMPLEMENTATION-STATUS.md.
+**Historical evidence (aggregate 2026-12-02):** from `apps/litecowork-ui`, `pnpm test` on WSL (Node **24.22.1** / pnpm **12.10.1**) completed **797 passed / 0 failed / 0 skipped**. This supersedes the prior completed red Windows aggregate **713 passed / 15 failed / 5 skipped** (2026-11-27). Route inventory remains **202 / 4 / 43** across 245 OpenAPI operations. This green UI baseline is CODE/UI on the host that ran it; it is not packaged Tauri INTEGRATED/QUALIFIED and does not replace Windows/Linux USER rows. LIVE Computer preview/control, managed Browser, Environment-bound Terminal and packaged provider journeys remain unserved/unqualified. Exact commands are in CURRENT-RUN.md and IMPLEMENTATION-STATUS.md.
 
 **Exit:** reproducible green baseline and explicit release matrix. The UI unit/SSR aggregate on this host is green; packaged desktop + provider QUALIFIED cells remain open.
 
@@ -260,8 +268,8 @@ Delivery follows the existing P0–P11 gates and feature dependencies:
    Runtime/mobile continuity remains V2 under the current release contract.
 
 Do not assign the supplied task IDs or SQLite v49/v50 slots. Existing 007/008/011/016 tasks
-already use many of those IDs, and the migration allocator is v40 wired (v37/v38 wired for Feature
-006, v39 wired for Feature 003, v40 wired for Feature 007; see `docs/STORAGE.md` and
+already use many of those IDs, and the migration allocator is v41 wired (v37/v38 wired for Feature
+006, v39 wired for Feature 003, v40 wired for Feature 007, v41 wired for Feature 005 (P0-06 plan consume); see `docs/STORAGE.md` and
 `docs/LITECOWORK-BUILD-TASKS.md` for remaining reserved/provisional slots). Each extension must add owner-specific tasks, allowed paths, cross-layer traces,
 acceptance and migration changes in the owning SDD before implementation.
 

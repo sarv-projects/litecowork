@@ -326,3 +326,16 @@ This package is IN_REVIEW and authorizes nothing yet. After acceptance, each tas
 | Release-row qualification | ACCEPTANCE, BENCHMARKS B18, B55, B61, B62, B72 | 020-T15 | AC-020 / AC-005 / AC-009 |
 | Documentation sync | IMPLEMENTATION-STATUS, register | 020-T16 | AC-019 |
 | Package VERIFIED | SPECIFICATION-STANDARD lifecycle | 020-T17 | AC-001 to AC-022 (AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007, AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021, AC-022) |
+
+
+## December 12 review — proposed checks
+
+Revoke a source after ranking. Expire dependent recommendations, embeddings and consolidation proposals before next display.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — K01, K03, K06, K07, K08, K09, K15, K16, PI01, PI02, PI03, PI04, PI05, PI06, PI07, PI08, PI09, PI10, PI11, PI14, PI15, PI16.
+
+## D12-SUGGESTIONS (draft review)
+
+See [data ownership](DATA-MODEL.md), [plan](PLAN.md), [control and recovery](contracts/ui-behavior.md) and [candidate wiring](WIRING.yaml).
+
+- [ ] Revoke a source after ranking but before acceptance. The card disappears and the existing owner rejects stale acceptance.

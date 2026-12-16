@@ -470,3 +470,8 @@ For each task append a row when it closes: task, code revision (SHA), exact comm
 - **Command:** `python .specify/scripts/validate_feature_package.py`
 - **Evidence:** owner decision record and validator output.
   - **Stop:** cross-owner review or canonical contract promotion is absent, source/deletion/receipt/version behavior drifts from the Saved View contract, or this decision is mistaken for T01 whole-feature acceptance.
+
+
+## December 12 implementation evidence and open work
+
+Reader-selected local plot from a validated table supports Bar, Line and Area with original values. Test missing, invalid and ambiguous selections. Still open: agent-intent publication, persistence, native replay and packaged accessibility.

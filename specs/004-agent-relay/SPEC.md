@@ -327,3 +327,10 @@ The line/hash and bounded source-range ledger is in [FEATURE-004-CURRENT-CROSSCH
 | Claude Code dispatch arm, fail closed otherwise (B-16) | AGENT-CONTROL, Feature 001 supervisor | 004-T05 | AC-013 | Supervisor dispatch test per OS |
 | Producer identity preserved in desktop types | API (ConversationMessage), PRESENTATION-RUNTIME | 004-T02 | AC-014 | Bridge + parser tests |
 | Picker gated on dispatchability and fresh descriptor | AGENT-CONTROL, NATIVE-COMPOSER-LLD | 004-T06 | AC-015 | Picker render test |
+
+
+## December 12 review — proposed checks
+
+Switch producers with explicit context preview and retain earlier attribution. Verify return to the original agent.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — CH11, CH13.

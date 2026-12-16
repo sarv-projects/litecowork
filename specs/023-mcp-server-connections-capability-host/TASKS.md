@@ -127,3 +127,8 @@
 - **Command:** feature-package and release-matrix validators plus required Windows/Linux packaged E2E evidence review.
 - **Evidence:** reviewed task/evidence index with exact build, OS, provider, authentication and user-journey references.
 - **Stop:** package verification never converts missing USER/OS evidence into a pass.
+
+
+## December 12 implementation evidence and open work
+
+The 18-tool LiteCowork gateway and the 13-tool upstream LiteSPM development bridge are separate. Do not bypass the gateway refusal with a direct unmediated capability invocation. Require independent grants and effect receipts.

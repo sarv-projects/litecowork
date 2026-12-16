@@ -107,3 +107,7 @@ Stop if any path reports PAUSED or CANCELLED without observed quiescence, admits
 ## 9. Handoff
 
 After T20 and T22 the package may move to VERIFIED; downstream consumers are Feature 010 (Automation-created Tasks use the same controls) and Feature 020 (Needs You items from `on_exhaustion`).
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

@@ -53,3 +53,9 @@ Bundles keep digests of screenshots and logs, not the content, in the repository
 ## 4. Migration
 
 None for the daemon. Schema files are versioned by `$id` and a `schema_version` field; a breaking change creates a new schema file.
+
+## D12-PERFORMANCE (draft review)
+
+Retain raw measurements with build, fixture and host hashes in test evidence. Never import benchmark records into runtime state.
+
+[Candidate records](../../docs/schemas/drafts/dec12/records.schema.json) - PerformanceRun. No migration number assigned.

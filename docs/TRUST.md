@@ -369,3 +369,14 @@ Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPO
 - **Scoped `ApprovalCorrelation` (`CA-002`):** Bind every pending approval to `(approval_id, agent_session_id, native_request_id, native_tool_call_id?, runtime_incarnation_id, attempt_generation?, intent_digest)`. Never resolve approvals globally by native tool-call ID.
 - **Decoupled Delivery vs. Decision Lifecycles & 5 Deadlines (`CA-001`, `CA-019`):** Persist `ApprovalDecisionState` (`Pending`, `Allowed`, `Denied`, `Expired`, `Cancelled`) independently of `ApprovalDeliveryState` (`PendingDelivery`, `Delivered`, `DeliveryFailed`, `AwaitingReconnect`) so synchronous callback throws or client disconnects cannot leak or corrupt pending approvals. Separate **5 independent deadlines**: `Client request`, `Observer wait`, `Approval decision`, `Invocation execution`, and `Task contract` (a single observer timeout must never cancel a multi-device approval).
 - **Exact Settlement & `CancellationOutcome` (`CA-009`, `CA-014`):** Approval transitions require exact affected-row (`== 1`) CAS + atomic receipt/event commit across SQLite and future distributed stores. Cancellation reports explicit `CancellationOutcome` (`NotDispatched`, `Quiescent`, `CancellationRequested`, `StillExecuting`, `ExternalOutcomeUnknown`), never claiming success on transport abort alone.
+
+
+## December 12 review — proposed checks
+
+On fork, resume, program restore or provider change, compare effective enforcement evidence and current policy to the reviewed scope. Revalidate every grant and disclosure. Block sensitive actions on unknown enforcement. Invalidate pending approval after material changes. A reference to a past grant carries no reusable authority.
+
+See [Recovery, activation and handoff](PORTABLE-EXECUTION-CHECKPOINT-LLD.md).
+
+## Personal work review (2026-12-12)
+
+Bind decisions to the exact reviewed payload and recheck before dispatch. Reconcile unknown outcomes before retries. Notification delivery never grants authority. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

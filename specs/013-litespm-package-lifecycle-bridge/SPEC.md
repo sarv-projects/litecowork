@@ -322,3 +322,10 @@ While IN_REVIEW, no implementation path is in bounds. After acceptance, each tas
 | Qualification (E2E-06, LSI rows) | ACCEPTANCE-AND-E2E-PLAN, LITESPM-INTEGRATION-PLAN section 8 | 013-T18 | AC-002 / AC-011 / AC-016 |
 | LiteSPM bridge pin and safety-contract mirror (P-17) | RESEARCH, AGENTS.md section 6 | 013-T20 | AC-021 |
 | Docs sync and VERIFIED transition | IMPLEMENTATION-STATUS | 013-T19 / 013-T21 | AC-001 to AC-021 (AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007, AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021) |
+
+
+## December 12 review — proposed checks
+
+Keep A-77 open pending a published pin and handshake. Test approval, installation, failed health check, rollback and separate activation.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — M01, M07, M08, M12.

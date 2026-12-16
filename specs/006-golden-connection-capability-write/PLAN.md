@@ -39,3 +39,7 @@ T01 wired `docs/schemas/sqlite-v37.sql` (connections rebuild with `REVOKED`/`rem
 - `python3 .specify/scripts/validate_feature_package.py`
 - B-20 owner acceptance recorded 2026-11-09. B-19 revision 1.0 is historical; revision 1.1 USER-DELEGATED direction is recorded 2026-11-20. Formal Connectors/Security ratification remains pending.
 - TASKS.md commands and denial, replay, restart and cancel cases
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

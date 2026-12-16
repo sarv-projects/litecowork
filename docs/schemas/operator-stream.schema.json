@@ -1109,6 +1109,7 @@
         "conversation_id",
         "turn_id",
         "retry_ordinal",
+        "agent_session_id",
         "sequence",
         "text_delta"
       ],
@@ -1134,6 +1135,11 @@
         "retry_ordinal": {
           "type": "integer",
           "minimum": 0
+        },
+        "agent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         },
         "sequence": {
           "type": "integer",
@@ -1328,7 +1334,8 @@
         "workspace_id",
         "conversation_id",
         "turn_id",
-        "retry_ordinal"
+        "retry_ordinal",
+        "agent_session_id"
       ],
       "properties": {
         "type": {
@@ -1353,10 +1360,20 @@
           "type": "integer",
           "minimum": 0
         },
+        "agent_session_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
         "committed_message_id": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256
+        },
+        "recovery_state": {
+          "enum": [
+            "STOP_UNCONFIRMED"
+          ]
         }
       },
       "additionalProperties": false

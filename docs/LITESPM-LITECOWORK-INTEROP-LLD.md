@@ -285,3 +285,8 @@ The V1 one-tap goal (install/adopt/control an MCP server, skill or plugin across
 **B5. Re-pin instruction.**
 - Before any further integration edit, re-pin this LLD against a stated LiteSPM revision and re-run the Appendix A checks; upstream moved 37 commits in one day, so a pin's age in days is not a proxy for stability. **[inferred: process recommendation]**
 
+
+
+## December 12 implementation review
+
+Use the verified 13-tool source pin and separate management from native host attachment. The older counts are historical. See [delivery details](V1-LITESPM-EXTENSION.md).

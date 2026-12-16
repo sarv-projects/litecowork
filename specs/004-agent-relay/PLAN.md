@@ -42,3 +42,7 @@ No migration is authorized by the current design crosswalk: the portable package
 - `python3 .specify/scripts/validate_feature_package.py`
 - Owner acceptance recorded 2026-11-09; owner USER sign-off still required for VERIFIED
 - TASKS.md commands and denial, replay, restart and cancel cases
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

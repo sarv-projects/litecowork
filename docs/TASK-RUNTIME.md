@@ -13,6 +13,19 @@ A child Attempt cannot consult a mutable setting to change its route.
 
 It does not own reasoning strategy, model routing, domain tools or external-agent private memory.
 
+## Owner review of a proposed plan
+
+The current implementation writes a pending proposal to an incarnation-scoped Runtime-local JSON store; that write does not create a PlanRevision, Steps, events, receipt or execution authority. The read projection includes the TaskSpec revision, producer session ID and an opaque `sha256:` digest over the complete staged record. The digest binds the Workspace/Task, Runtime incarnation, producer session, revision, validity window and ordered Step payload, including dependencies, capability requirements and acceptance criteria. This file-backed store is an interim preflight mechanism, not an authoritative acceptance store: a SQLite transaction cannot atomically compare-and-consume a file that can be replaced concurrently.
+
+The desktop keeps the proposal read-only and carries the digest with the exact Step
+payload if the owner invokes Accept. The Operator must authenticate the Workspace owner,
+load the current unexpired proposal and compare both the digest and every ordered Step
+field. A missing, expired or replaced proposal requires a fresh read/review. The current
+implementation performs this preflight comparison but still returns 503 because trusted
+planning-session admission and qualified isolation are unavailable.
+
+Before enabling Accept, migrate pending proposals to a SQLite v41 `pending_plan_proposals` table through TaskStore, carrying canonical proposal JSON, digest, Workspace/Task, Runtime/incarnation, producer session, TaskSpec revision, observed/expiry timestamps and pending state. Wire the actual qualified native planning-turn completion to this persistence path; `stage_plan_proposal_from_acp_outcome` currently has no production caller in the daemon. In one SQLite `IMMEDIATE` transaction, repeat the digest and ordered-content comparison, verify current Task version/TaskSpec head and trusted active producer session/lease/incarnation/expiry, then atomically commit Task, PlanRevision, Steps, events and idempotency receipt and consume/fence the pending proposal. A prior successful receipt must replay without re-running mutable producer admission, but a different request body under the same idempotency key must conflict. Add v40→v41 migration, backup/restore, replacement, expiry, concurrent Accept, revocation, rollback and restart tests. No read-time, UI-side or Runtime-file check can substitute for this commit-time compare-and-swap.
+
 ## Service contract
 
 ```text
@@ -58,6 +71,7 @@ The authenticated submit command is:
 ```text
 SubmitPlanRequest {
   task_spec_revision: u64
+  proposal_digest: string // sha256:<64 lowercase hex>; binds the exact owner-reviewed proposal
   steps: PlannedStep[]
   reason_for_revision: string?
 }
@@ -926,3 +940,27 @@ Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPO
 - **Resource-Region Concurrency Scheduler (`OperationConflictSet` — `CA-013`):** Schedules cross-agent operations concurrently only when `(reads, writes, exclusive_resources, external_effect_domains)` do not conflict, replacing blanket parallel-safe flags.
 - **Composed 6-Type Fork Taxonomy & `ExperimentBranch` (`CA-017`):** Explicitly distinguishes `Conversation`, `Context`, `Workspace`, `Task`, `Simulation`, and `Application` forks; `ExperimentBranch` (Parallel Reality Engine) isolates counterfactual branches with restricted `SimulationEffectPolicy` and requires separate authorized promotion.
 - **State-Valid Cross-Harness Recovery Planner (`CA-022`) & Adaptive Execution Portfolio (`DEC-15`):** Exposes only state-valid recovery actions (preserving failed Attempts; forbidding ordinary retry on `EFFECT_UNKNOWN` non-idempotent operations) and allows per-phase selection of native harnesses, deterministic tools (including zero-LLM steps), placement, and independent verifiers.
+
+
+## December 12 review — proposed checks
+
+Preserve the proposed plan identity, authenticated producing session and spec revision through preview and acceptance. Distinguish missing, expired, inaccessible and failed lookup. Retry reads without submitting. Check producer, expected version, approved steps, DAG and planning posture at the commit boundary. Keep Accept unavailable until ready. Bind actual workload to attestation. Journal dispatch before sending and independently verify each quality criterion. Expose partial artifacts with failed criteria and unresolved Effects visible.
+
+See [Recovery, activation and handoff](PORTABLE-EXECUTION-CHECKPOINT-LLD.md).
+
+## Personal work review (2026-12-12)
+
+Bind decisions to the exact reviewed payload and recheck before dispatch. Reconcile unknown outcomes before retries. Notification delivery never grants authority. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.
+
+
+## Q02 proposal review checkpoint
+
+The read-only proposal panel projects the current Task spec revision, planning session, ordered objectives and logical dependencies. Invalidate the snapshot on API identity, version, spec revision, retry or offline change. An empty lookup has no metadata. A current record has 1 to 100 steps and a nonblank session. Reject malformed stored data on write and read. Preserve a distinct unavailable state. The review never confers execution authority.
+
+The desktop submission builder maps dependencies to depends_on_logical_keys and requires a complete acyclic graph with unique keys. It preserves the submitted order and sends no claimed producer. A preview without keys can be viewed but cannot be submitted. Before enabling acceptance, resolve the exact reviewed revision and content against trusted producer evidence in the daemon, enforce planning isolation, resolve capabilities and acceptance criteria from the authoritative plan, persist the plan and steps atomically and verify replay after restart. HTTP 503 remains the expected admission response until then.
+
+Regression checks live in scripts/test_plan_review.py, the plan_proposal_store Rust tests and the UI task-execution-state, plan-submission and proposed-plan-render suites. This checkpoint does not establish packaged qualification.
+
+## Q02 review metadata
+
+Staging and owner lookup preserve required_capabilities and acceptance_criteria per step, including resource scope and evidence requirements. Each array is required even when empty and bounded to 32 entries. Older incomplete local records require a fresh proposal. The desktop displays requirement summaries, operation IDs and mandatory or optional criteria, and retains nested values through request conversion. It does not grant these capabilities. The server must compare authoritative scope and fresh producer proof before enabling acceptance. Full scoped approval and planning isolation remain open.

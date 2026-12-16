@@ -264,3 +264,10 @@ This is the structural gate only. The feature gates are the cargo and pnpm comma
 | Bounded quiescence deadline | RUNTIME-LIFECYCLE, FAILURE-RECOVERY | 012-T02 | AC-013 | Bounded quiescence timing test |
 
 Implementation tasks: T01 to T11 in [TASKS.md](TASKS.md).
+
+
+## December 12 review — proposed checks
+
+Branch selected text while streaming. Preserve original history and disclose fallback when native fork is unavailable.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — CH04, CH05, CH10.

@@ -404,3 +404,8 @@ For each task append a row when it closes: task, code revision (SHA), exact comm
 | Task | Revision | Command | Result | OS/build | Harness/version | Class | Reviewer |
 |---|---|---|---|---|---|---|---|
 | T03 | `98929d0` (`fix(backup): scope snapshots to one workspace`) | `cargo test -p storage-sqlite --locked backup -- --nocapture` | PASS — 15 passed, 0 failed; 614 filtered out; 81.48s | Windows 11 Home Single Language x64, 10.0.26300, build 26300 | N/A | CODE | Codex; pushed to `origin/main`; no served or qualified journey |
+
+
+## December 12 implementation evidence and open work
+
+Migration JSON is labeled preview-only and declares includedSamples and omittedItems. 10,000-record fixture verifies sample accounting only. Still open: complete streaming ingestion, branch preservation, deduplication and resume.

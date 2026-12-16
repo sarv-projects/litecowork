@@ -36,3 +36,9 @@ Transport process handles, protocol session state, in-flight JSON-RPC IDs, obser
 ## Migration
 
 Migration v49 is a provisional reservation after current wired v40 (`v39`/`v40` wired 2026-12-06) and unwritten v41–v48 reservations (W0-19 shift). T01 must choose whether a dedicated one-to-one transport-profile table is required after Feature 006's wired Connection shape is settled. If required, v49 may store only non-secret profile fields, ConnectionId, profile revision, digest, timestamps and immutable audit metadata. If the existing Connection storage can own these fields without duplication, do not add a separate table. No migration is assigned or wired until T01 resolves the exact shape.
+
+## D12-PROGRAMS (draft review)
+
+Bind program digest and engine revision to one invocation. Journal position advances monotonically. Keep VM snapshots private and exclude them from ordinary backups. Retain receipts until reconciliation.
+
+[Candidate records](../../docs/schemas/drafts/dec12/records.schema.json) - ProgramStart, ProgramLimits, ProgramControl, ProgramView. No migration number assigned.

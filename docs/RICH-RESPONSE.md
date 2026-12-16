@@ -383,3 +383,8 @@ RENDERING-CONFORMANCE-LLD.md defines native output fallback and conformance gold
 ## Intelligent UI and image content audit
 
 RichPresentation v1 is a static, display-only subset. It does not include generated images or interactive controls, and its existing block list must remain closed. The product contract for interactive response views, generated image references, and the current implementation gap is [Intelligent UI and Image Content](INTELLIGENT-UI-AND-IMAGE-CONTENT.md).
+
+
+## December 12 implementation review
+
+Reader-selected table plots use the existing local chart model. They do not modify the received document or assert that the producer requested a chart. See [delivery details](V1-EXECUTION-BLUEPRINT.md).

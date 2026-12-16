@@ -432,3 +432,8 @@ Status: PROPOSED. None of the items below is an accepted task. They come from th
 ## Completion evidence
 
 For each task record in CURRENT-RUN.md: task id, git revision, exact command(s), result (pass/fail with test counts), OS and build (Windows 11/10 x86_64-pc-windows-msvc or Linux x86_64), harness and version (OpenCode 2.0.32 or the pinned Claude Code CLI version), auth route, reviewer, and date. A task is DONE only when its acceptance boxes are checked against that record. Evidence levels follow AGENTS.md §5; a passing unit test is CODE, not QUALIFIED.
+
+
+## December 12 implementation evidence and open work
+
+Native profile readiness must track optional service registration separately. See [route eligibility](../../docs/V1-BYOA-ROUTES.md). Feature 013 does not grant agent dispatch or account access.

@@ -164,3 +164,7 @@ Test every control with: empty/loading/success/stale revision/offline/partial pr
 ## V1 detailed design integration — 2026-10-12
 
 The Coworker roster/last-owned-chat/Quick Create, Connections & Tools, responsibilities and Workbench control list is in DESKTOP-SHELL-LLD.md; agent-dependent composer and native commands in NATIVE-COMPOSER-LLD.md. Existing domain flow remains mandatory and must be admitted by real Operator APIs rather than simulated UI.
+
+## Personal work review (2026-12-12)
+
+Pinned Automation admission checks ACTIVE inside SQLite. Verify pause races, owner exceptions and waiting work independently. A scheduled READY Task still needs execution and verification. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

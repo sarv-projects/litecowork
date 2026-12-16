@@ -1,5 +1,7 @@
 # V1 Workflow, Cross-Agent Handoff, Automation, Events and Recovery LLD
 
+See the [local implementation queue](IMPLEMENTATION-QUEUE.md) and [delivery checks](DELIVERY-CONTRACT.md) for outstanding work and separate holds.
+
 Status NORMATIVE TARGET. Owners E03/E04/E05/E08/E09/E10, not evidence of served endpoints. Canonical owners: TASK-RUNTIME, DELEGATION, AUTOMATION, CAPABILITY-INVOCATIONS, EVENTS, STATE-MACHINES, STORAGE, CONNECTORS-WORKFLOWS, RUNTIME-LIFECYCLE and TRUST. This is their cross-surface implementation map, NOT a new orchestration engine.
 
 ## Unified entry points
@@ -137,3 +139,6 @@ Implementation follows the existing backlog, not an unversioned alternate roadma
 
 The source-pinned UI → Operator → service → durable receipt/event/outbox → native/provider observation → recovery → UI chains and competing interleavings are enumerated in [V1-END-TO-END-FLOW-AND-RACE-CONTRACTS.md](V1-END-TO-END-FLOW-AND-RACE-CONTRACTS.md). It contains 25 flow chains and 24 explicit race/partial-failure gates. A proposed chain is not a verified implementation, and canonical State Machine/Effect/Automation transition rules remain authoritative.
 
+## Personal work review (2026-12-12)
+
+Bind decisions to the exact reviewed payload and recheck before dispatch. Reconcile unknown outcomes before retries. Notification delivery never grants authority. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

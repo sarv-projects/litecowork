@@ -14,7 +14,7 @@ B-24 accepts owner-authored Coworker memory as a target. A-91 remains open on ho
 
 The active Coworker editor also persists default lead, delegation strategy, worker-profile allowlist, interaction defaults, lead-failover preferences and notification preferences. Only default lead is consumed by Task creation; lead-failover is copied into TaskSpec but no production fallback dispatcher is wired; interaction, notification and delegation strategy have no production consumer. The worker-profile allowlist and budget are read by a SQLite child-Attempt admission primitive, but no daemon/Operator caller invokes that primitive. Avatar selection, delegation-budget editing and delegation-policy-source selection are not exposed by the current editor.
 
-Coworker PAUSED is only partially enforced: Automation enable checks Coworker active at enable time, but the status transition can pause a Coworker while an Automation remains enabled and the TriggerHost does not re-check Coworker status at occurrence settlement. The origin-status helper has no production caller. Task creation storage rejects ARCHIVED, not PAUSED, while the Task composer separately blocks PAUSED Coworkers for owner Tasks. The current UI copy that pause stops new proactive/scheduled work is stronger than the implemented fence; the canonical target remains authoritative.
+Coworker PAUSED is only partially enforced: Automation enable checks Coworker active at enable time, but the status transition can pause a Coworker while an Automation remains enabled and SQLite Automation Task admission rechecks ACTIVE for the pinned Coworker. The origin-status helper has no production caller. Task creation storage rejects ARCHIVED, not PAUSED, while the Task composer separately blocks PAUSED Coworkers for owner Tasks. The current UI copy that pause stops new proactive/scheduled work is stronger than the implemented fence; the canonical target remains authoritative.
 
 The exact source/route/UI evidence and current blockers are maintained in [CONTEXT.md](CONTEXT.md), [LEARNING.md](LEARNING.md), [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md), and the ACCEPTED/LOCKED [Feature 009 package](../specs/009-coworkers-scoped-memory/SPEC.md). Do not downgrade the accepted target semantics based on implementation gaps, and do not present target routes, owner scopes or UI as currently served.
 
@@ -456,3 +456,14 @@ Additional frozen product decisions:
 ## V1 detailed design integration — 2026-10-12
 
 The Coworker chat composer reuses the identical native adaptive UI and ConversationTurn semantics of NATIVE-COMPOSER-LLD.md. DESKTOP-SHELL-LLD.md owns roster and Settings interaction details. Changing lead after a saved Task never mutates pinned provenance. The user may use chat without creating a Coworker. Preserve last-active owner identity and unsent drafts across roster switching.
+
+
+## December 12 review — proposed checks
+
+Bind Quick Create to the Coworker revision and open its Conversation exactly once. Read presence from current Task, Attempt and Runtime facts. Demonstrate each saved preference changes admission, retrieval or delivery. Race pause with an enabled trigger and restart. Block new admissions after pause. Show running work and its separate Stop action.
+
+See [Recommendations and memory review](PERSONAL-INTELLIGENCE-LLD.md).
+
+## Personal work review (2026-12-12)
+
+Pinned Automation admission checks ACTIVE inside SQLite. Verify pause races, owner exceptions and waiting work independently. A scheduled READY Task still needs execution and verification. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

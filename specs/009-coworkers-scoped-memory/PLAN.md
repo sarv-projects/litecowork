@@ -40,3 +40,7 @@ No migration has shipped for this package's Conversation or memory path. SQLite 
 - `python3 .specify/scripts/validate_feature_package.py`
 - Owner review
 - After lock: TASKS.md commands and denial, replay, restart and cancel cases
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

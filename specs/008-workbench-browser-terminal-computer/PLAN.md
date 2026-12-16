@@ -83,3 +83,7 @@ Required evidence includes picker cancel/denial, source removal, privacy pause, 
 **A-154 T32 responsive correction (USER-DELEGATED CODE/UI; no provider promotion):** derive the New-card layout from the card container width. Use four columns above 639 CSS px, two columns from 320–639 px, and one column at 319 CSS px or below. A rendered 350 px drawer produced a 309 px card area, exposing that the previous 299 px breakpoint left cards cramped in two columns. Keep the full four-action order visible. The idle Desktop setup renders one status card and no duplicate unavailable notice. This is a UI fix within T32; provider implementation, packaged E2E-08 and native platform qualification remain later gates.
 
 **A-155 / T33 sequencing (2026-11-28; USER-DELEGATED CODE/UI):** T33 supersedes only A-140's route-selection auto-open rule. It follows T32's measured split/object-tab implementation and precedes further right-workspace qualification. Keep no-preference route selection closed; use explicit Workspace-local visibility and exact owner-authorized objects; keep LIVE Computer preview and dismissal under AC-027. No migration or owner API is required. Then continue T24/T25 native Computer work, T26 integration and T27 packaged qualification on supported rows.
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

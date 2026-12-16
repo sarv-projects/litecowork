@@ -133,3 +133,10 @@ This file is a normative target, not proof of a packaged implementation or OS qu
 ## External guest-sandbox comparison - 2026-10-31
 
 See the [Desktop Reference Implementation Audit](DESKTOP-REFERENCE-IMPLEMENTATION-AUDIT.md) for ZCode's Main-owned guest sandbox and the difference between browser-origin/partition isolation and an OS-enforced process boundary. The ZCode pattern is a useful host/guest owner check and CSP reference, but this contract remains stricter where it requires a dedicated unprivileged renderer, no ambient app/OS access, an explicit versioned protocol, brokered exact Resource handles, process-tree quiescence and preview-only fallback on unqualified OS profiles. Do not promote a Chromium guest sandbox to the required OS isolation profile without per-platform evidence.
+
+
+## December 12 review — proposed checks
+
+Saved Views restore supported data and control state against pinned revisions. Resolve stale sources before refresh. Never persist action authority. Candidate 025 executable mini-apps need isolated hosting, reviewed network access, versioned state migration and separate publishing consent.
+
+See [Professional format qualification](PROFESSIONAL-ARTIFACT-FORMATS-LLD.md).

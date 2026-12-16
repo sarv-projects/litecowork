@@ -55,3 +55,13 @@ Every control has an accessible name; disabled controls state why. Progress uses
 ## 5. Privacy in the UI
 
 The passphrase input is masked, has autocomplete off, is cleared on submit and on unmount, and is never stored in component state after the command returns. File paths are shown as the file name only.
+
+## D12-MIGRATION (draft review)
+
+Show sample and full totals separately. Display unsupported, unresolved and failed counts. Resume reads the current manifest before enabling confirm.
+
+- Settings / Preview import via `create_import_preview` returns `ImportView`. On failure, reselect source.
+- Settings / Inspect progress via `get_import_progress` returns `ImportView`. On failure, reload staging progress.
+- Settings / Confirm, resume or cancel via `control_import` returns `ImportView`. On failure, review manifest again.
+
+Acceptance check - Interrupt a 10,000-item batch, reopen the fixture and repeat it. No duplicate keys or published rows before the final transition.

@@ -349,3 +349,16 @@ Do not run a restore against the owner's real installation, delete archives, or 
 | Qualification E2E-12 on both rows | ACCEPTANCE-AND-E2E-PLAN | 017-T16 | AC-008 / AC-009 / AC-020 |
 | Documentation sync | IMPLEMENTATION-STATUS | 017-T17 | AC-019 |
 | Package VERIFIED | SPECIFICATION-STANDARD | 017-T18 | AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007, AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020 |
+
+
+## December 12 review — proposed checks
+
+Run a 10,000-conversation repeat import with branches, missing attachments and disabled Routines. Verify backup restoration independently.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — C14, K11, P01, P02, P03, P04, P05, P06, P07, P08, P09, P10, P11, P12, P13, P14.
+
+## D12-MIGRATION (draft review)
+
+See [data ownership](DATA-MODEL.md), [plan](PLAN.md), [control and recovery](contracts/ui-behavior.md) and [candidate wiring](WIRING.yaml).
+
+- [ ] Interrupt a 10,000-item batch, reopen the fixture and repeat it. No duplicate keys or published rows before the final transition.

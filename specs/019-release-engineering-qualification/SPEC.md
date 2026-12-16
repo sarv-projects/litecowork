@@ -301,3 +301,16 @@ This package is IN_REVIEW and authorizes nothing yet. After owner acceptance, ea
 | Documentation sync | IMPLEMENTATION-STATUS, BUILD-TASKS | 019-T21 | AC-012 |
 | Package VERIFIED | SPECIFICATION-STANDARD lifecycle | 019-T22 | AC-001 to AC-021 (AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007, AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021) |
 | V1 release go/no-go | V1 release contract section 7 gate G, BT-10.5 | 019-T23 | AC-020 / AC-014 |
+
+
+## December 12 review — proposed checks
+
+Verify signed build manifest and rollback. Run independent route and schema checks, packaged journeys and desktop stress fixtures.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — A11, UI17.
+
+## D12-PERFORMANCE (draft review)
+
+See [data ownership](DATA-MODEL.md), [plan](PLAN.md), [control and recovery](contracts/ui-behavior.md) and [candidate wiring](WIRING.yaml).
+
+- [ ] Run undersized and over-budget fixtures. Reject only the malformed sample set at schema validation and retain the slow result.

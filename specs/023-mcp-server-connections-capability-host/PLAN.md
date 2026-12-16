@@ -28,3 +28,13 @@
 ## Critical ordering
 
 Feature 006 ConnectionService and SecretStore contract → 023 transport/profile → CapabilityBroker/Invocation → exact AgentModule exposure → 008 Workbench host → packaged Windows/Linux E2E. Feature 013 LiteSPM remains independent; it is not a prerequisite for user-supplied remote connections or already-installed local executables, and this plan does not bypass its deferred package lifecycle.
+
+## D12-PROGRAMS (draft review)
+
+Dependencies - 005, 011, 015. Commit admission, invocation and dispatch intent together. Route resume through invocation control only. Check activation, ABI, posture and grant before acquiring the next generation.
+
+Before rollout verify the [draft integration checks](../../docs/schemas/drafts/dec12/README.md), then exercise the UI acceptance case on a packaged build. On rollback prevent new admissions, reconcile pending receipts and preserve committed results. No owner approval or status change.
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

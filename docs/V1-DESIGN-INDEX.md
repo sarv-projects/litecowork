@@ -1,6 +1,8 @@
 
 # V1 design, implementation and UI index
 
+See the [local implementation queue](IMPLEMENTATION-QUEUE.md) and [delivery checks](DELIVERY-CONTRACT.md) for outstanding work and separate holds.
+
 This index connects the complete V1 target to the active implementation and its user-visible surfaces. The target is defined by V1-PRODUCT-RELEASE-CONTRACT.md and its domain owners. Current implementation status is defined by IMPLEMENTATION-STATUS.md. This index is a navigation and coverage artifact; it does not create new domain semantics.
 
 ## Product areas and current delivery state
@@ -85,3 +87,7 @@ These distinguish user-requested scope from proposed provider/schema details and
 ## Extrapolated platform architecture amendment (2026-11-29; TARGET / PROPOSED)
 
 - [Extrapolated platform architecture & competitive audit synthesis](EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md): maps `DEC-01`–`DEC-16`, source-level competitive refinements `CA-001`–`CA-022`, all 30 product capabilities, `COMP-001`–`COMP-022`, `FI-01`–`FI-25`, and Waves W0–W9 onto existing LiteCowork domain owners. Wave W0 reliability/bug fixes remain a strict prerequisite before W1–W9 expansion.
+
+## Personal work review (2026-12-12)
+
+Local Ask, Work and recurring watches share the existing owners. Device-off execution and inbound ChatGPT or Claude connectors remain deferred to 021/027. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

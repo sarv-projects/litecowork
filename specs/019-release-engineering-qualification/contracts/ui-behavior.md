@@ -60,3 +60,11 @@ Every refusal shows a specific cause from `UpdateError` or the gate's reasons. "
 | Install / uninstall | OS installer | n/a | n/a | per-user install path | installer log | reinstall | T08 |
 
 Rows are completed with exact evidence by TASKS T20.
+
+## D12-PERFORMANCE (draft review)
+
+Publish measurements and failed thresholds in the release report. No production IPC or telemetry.
+
+Offline release fixture only.
+
+Acceptance check - Run undersized and over-budget fixtures. Reject only the malformed sample set at schema validation and retain the slow result.

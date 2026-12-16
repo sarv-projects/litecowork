@@ -50,3 +50,13 @@ Do not introduce duplicate domain owners when absorbing external proposals:
 - **Wave 5 (2026 Competitive Parity & LiteSPM — remaining):** Un-defer Feature `013` LiteSPM MCP stdio bridge (reconcile `A-77`); add lazy Meta-Tool discovery (`023`); mount managed Chromium CDP + WebMCP + Computer Observation (`008` rev 1.1); wire `018` Usage/Cost meter + hard budget caps, `014` search/delete, `016` A2UI ingress (`A-85`), `017` UI Backup, and `020` Quiet Learning. (Completed 2026-12-06: client-side Migration Importer, Candidate `021` `TaskCheckpoint`, Candidate `022` `ReversibilityClass`.)
 - **Wave 6 (Strict-Superset Differentiation):** Ship Candidates `021`, `022`, `024`, `025`, `015` Task Control + Parallel Multi-Model Shootouts, and deferred-DNS + surrogate credential vault.
 - **Wave 7 (Platform Scale & Broad Market):** Ship Candidates `026`, `027`, and Signed Verified LiteSPM Skill Marketplace.
+
+
+## December 12 review — proposed checks
+
+Use the [engineering crosswalk](UPGRADE-CROSSWALK-2026-12.md) for stage dependencies, research IDs and draft designs. Existing candidate numbers and the master plan retain their meanings.
+
+
+## December 12 implementation mapping
+
+Use [the V1 execution sequence](V1-EXECUTION-BLUEPRINT.md) for current order and [design inputs](V1-DESIGN-INPUTS.md) for EXT-21 through EXT-30. EXT identifiers are research labels. They do not create new feature packages or overwrite 021, 022 and 024-027.

@@ -1,0 +1,37 @@
+# V1 native agent release decisions
+
+Decision proposal for Features 001, 002, 004, 013, 015, 016, 018 and 023. Reviewed 2026-12-12. These are engineering targets. Current factory eligibility remains OpenCode HTTP 2.0.32 only. No new production grant follows from this document.
+
+## Selection
+
+Prioritize by installed user demand, verifiable native control, lawful user-owned access, ability to bound effects and cost of supporting upgrades. Keep local V1. A subscription, an executable and a compatible protocol are three different observations. The [2026 Stack Overflow survey](https://survey.stackoverflow.co/2026/ai/data/ai-code-agent) reports past-year use among 12,255 respondents of Claude Code 65.5%, GitHub Copilot 58.7%, Codex 29.5%, Cursor 25.5%, Antigravity 16%, Open Code 13.6% and Cline 4.5%. Responses overlap and cover broad products. They cannot rank paid CLI users worldwide. Seek separate user research in India, China, Europe and North America before treating regional demand as measured.
+
+| Qualification order | Harness and interface | Subscription decision and evidence |
+|---|---|---|
+| Core 1 | OpenCode. Retain pinned HTTP, event stream and correlated terminal read. | [Go plans](https://opencode.ai/docs/console/go) exist. Verify the chosen provider and model independently. A [queued prompt](https://opencode.ai/docs/build/api) cannot settle a turn. Test 2.0.32, reject incompatible dialect drift. |
+| Core 2 | Codex CLI via [App Server](https://developers.openai.com/codex/app-server/). Map thread, turn, item and server approval IDs. Keep ACP a separate factory. | Prefer native account management. [ChatGPT plan token sharing](https://developers.openai.com/siwc/token-sharing-open-source/codex-app-server) is a distinct eligibility path. No assumption that arbitrary clients qualify or can read CLI credentials. |
+| Core 3 | Claude Code. Test an unmodified, user-authenticated binary with its documented structured I/O. Separate SDK-backed ACP route. | [Anthropic terms](https://code.claude.com/docs/en/legal-and-compliance) distinguish native user sign-in and SDK access. Never present Claude.ai OAuth in LiteCowork. Use supported developer credentials for SDK. If native mediation or terms fail, offer explicit external handoff only. |
+| V1 optional 4 | GitHub [Copilot CLI ACP](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server) over stdio. | Validate plan, organization policy, allowed tools and [credit limits](https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli/set-session-limit). Never imply every Copilot seat has all models. |
+| V1 optional 5 | [Kimi Code CLI ACP](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command). Test detach, transport EOF and resume. | [Kimi membership](https://www.kimi.com/en/help/kimi-code/benefits) shares allowance across integrations. Restrict claims to supported accounts and regions. |
+| V1 optional 6 | [Antigravity CLI ACP](https://antigravity.google/docs/cli/acp/). Pin agy independently of Gemini CLI. | Validate [Google AI plan](https://antigravity.google/docs/plans) and integration eligibility. No inference from browser sign-in. |
+| Lab | [Grok Build ACP](https://docs.grok.com/build/overview). Detect [unified CLI](https://docs.grok.com/build/whats-new) separately from old Grok and Cursor agent. | Verify current [plan](https://docs.x.ai/x-subscription/pricing), approval defaults and platform. Keep Cursor discovery separate. Avoid duplicate accounting if launchers resolve to a shared backend. |
+| Lab | [Command Code ACP](https://commandcode.ai/docs/acp). Check host MCP injection versus inherited global servers. | [Go](https://commandcode.ai/docs/plans/go) documents plan credits. Test overage, MCP conflicts and read-only posture first. |
+| Lab | [MiMo Code](https://mimo.mi.com/docs/en-US/tokenplan/integration/mimo-code). Validate CLI structured execution and consent independently. | Token Plan and usage-based routes must remain separate. An API integration example does not qualify a native harness. |
+| Lab | [Cline](https://cline.bot/pricing). Validate CLI transport, approvals and session durability on a pinned build. | Usage credits and user-supplied providers are different from flat-rate subscription eligibility. |
+| Watch | [Mistral Vibe](https://docs.mistral.ai/admin/billing-usage/subscriptions), Qwen Code, Kiro, Pi, Aider, Devin CLI and regional registries. | Discover and label by observed capabilities. Require account and protocol evidence before admission. A supported LiteSPM target is not an execution route. |
+
+## Adapter contract
+
+Maintain one native supervisor and a shared ACP transport with provider-specific manifests. At initialize negotiate the exact protocol and supported session features. Reject unsupported mode, resource or permission requests before reservation. Record a digest of binary and module versions, permitted account class, OS, policy revision, installation scope, supported modalities, MCP attachment behavior, tool mediation and expiry. Source model, effort and slash command controls from the current descriptor. Never forward unknown native tokens by guessing syntax.
+
+Compute eligible modes per binding. Discovery can be Offered, Installed, Connected, Chat ready, Task ready or Needs attention. Chat readiness requires a supported build, fresh descriptor, binding, current policy and account readiness. Task readiness additionally requires real isolation, complete effect mediation, verified cancellation, receipts and independent verification. Scheduled mode also needs live Runtime, authorization duration, pause fence and budget. Remote remains future scope. Provider-side execution that cannot be mediated is labeled observed only and cannot satisfy a controlled Task.
+
+Keep the existing guards in conversation-agent-selection.ts, adapter_factory.rs and provider_conformance.rs until the same matrix passes on each supported build. Replace the UI name filter with the authoritative per-binding projection only then. Run paired native versus LiteCowork tests for prompt fidelity, tool loss and result quality. Require evidence for first turn, stream ordering, permission refusal, duplicate approvals, cancellation, restart, reconnect, quota stop, credential expiry and version downgrade. Switching transfers user-approved visible content, source revisions, completed effects and remaining objectives. Fence old execution before resuming and retain native attribution.
+
+## Cost and privacy
+
+Keep provider account, entitlement, pool, application cap and user budget separate. Do not add a cap to its parent pool. Only merge pools with provider evidence. Label each reading by source, observed time, freshness, estimate status and reset timezone. Unknown allowance blocks discretionary background escalation under protection mode. A confirmed hard limit offers wait or an eligible alternative with a preview of new disclosures. Metered fallback needs explicit permission. Never import browser tokens, infer eligibility from app presence, or equate native permissions with LiteCowork grants.
+
+## Personal work review (2026-12-12)
+
+Qualify each operation per agent and account. Generated tools and taught Skills require isolated review, installation evidence and fresh grants. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

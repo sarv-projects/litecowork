@@ -1,5 +1,7 @@
 # Motion and Transition System
 
+See the [local implementation queue](IMPLEMENTATION-QUEUE.md) and [delivery checks](DELIVERY-CONTRACT.md) for outstanding work and separate holds.
+
 Motion communicates domain change; it never invents work.
 
 ## Tokens
@@ -335,3 +337,19 @@ The New tab renders the file/URL search and four current core actions (Terminal,
 ### A-154 responsive reflow
 
 The New action cards reflow by container width: four columns above 639 CSS px, two from 320–639 px, and one at 319 px or below. The 350 px drawer's 309 px card area therefore uses a readable single column. Reflow is immediate and does not animate the grid or move focus. Existing 120 ms hover feedback remains, and `prefers-reduced-motion: reduce` removes that nonessential transition. The Desktop setup remains one status card.
+
+
+## December 12 review — proposed checks
+
+Keep the composer focused as the side pane opens. Preserve scroll anchors during streamed layouts and activity expansion. Announce agent preparation, eligibility, transfer and completion once. Avoid invented percentages. Reduced motion skips transitions and preserves final focus, status and controls.
+
+See [Desktop experience and performance experiments](DESKTOP-PERFORMANCE-BUDGETS.md).
+
+
+## December 12 implementation review
+
+Use the proposed Home, approval, stream and Workbench timings as test inputs. Confirm reduced-motion and focus behavior against existing canonical tokens. See [delivery details](V1-EXECUTION-BLUEPRINT.md).
+
+## Personal work review (2026-12-12)
+
+Surface the active sources, waiting reason, next check and verified outputs. Preserve focus on review and expose sensitive payloads only inside authenticated views. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

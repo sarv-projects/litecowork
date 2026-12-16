@@ -157,7 +157,7 @@ mutation, and handoff for destructive/financial actions.
 
 ### Current implementation boundary — 2026-11-06
 
-CoworkerRevision currently persists interaction defaults, but no production Trust evaluator consumes them; the current UI's “preference, not authority” copy is correct, and the setting does not yet force approval or handoff. The default lead binding is consumed by Task creation. Lead-failover policy is copied into TaskSpec but no production fallback dispatcher is wired. The current Coworker pause path is not a complete proactive fence: a Coworker can be paused while an Automation remains enabled, and the TriggerHost does not re-check Coworker status at occurrence settlement. The origin-status helper has no production caller. Task storage rejects ARCHIVED Coworkers but not PAUSED; the Task composer separately blocks PAUSED Coworkers even for owner-submitted Tasks. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) and Feature 009 for the complete source crosswalk. These are implementation gaps; they do not change the target semantics in this document.
+CoworkerRevision currently persists interaction defaults, but no production Trust evaluator consumes them; the current UI's “preference, not authority” copy is correct, and the setting does not yet force approval or handoff. The default lead binding is consumed by Task creation. Lead-failover policy is copied into TaskSpec but no production fallback dispatcher is wired. The current Coworker pause path is not a complete proactive fence: a Coworker can be paused while an Automation remains enabled, and SQLite Automation Task admission rechecks ACTIVE for the pinned Coworker. The origin-status helper has no production caller. Task storage rejects ARCHIVED Coworkers but not PAUSED; the Task composer separately blocks PAUSED Coworkers even for owner-submitted Tasks. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) and Feature 009 for the complete source crosswalk. These are implementation gaps; they do not change the target semantics in this document.
 
 ## Goals
 
@@ -497,3 +497,7 @@ Automation, but a suggestion is never an enabled responsibility.
 
 See [Connectors & Workflows](CONNECTORS-WORKFLOWS.md) for task-time Connect and event relay
 semantics. A provider event or relay hint cannot self-authorize a responsibility.
+
+## Personal work review (2026-12-12)
+
+Pinned Automation admission checks ACTIVE inside SQLite. Verify pause races, owner exceptions and waiting work independently. A scheduled READY Task still needs execution and verification. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

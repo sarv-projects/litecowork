@@ -409,3 +409,10 @@ The following distinctions are source-verified and must remain explicit in downs
 | Task execution only through 005 (gap) | TASK-RUNTIME, AUTOMATION | 010-T08 | AC-017 | Execution-handoff boundary test |
 | Coworker PAUSED recheck at settlement (gap, with 009) | RESPONSIBILITIES, AUTOMATION | 010-T05 | AC-018 | Coworker-paused settlement test |
 | Truthful pause copy and history pagination (A-29, gap) | AUTOMATION, ui-behavior | 010-T02, 010-T11 | AC-019 | Truthful copy and history pagination test |
+
+
+## December 12 review — proposed checks
+
+Replay scheduled and event occurrences with no input change and after crash. Verify no duplicate Effect or unnecessary inference.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — C10, C11, U11, AU01, AU02, AU03, AU04, AU05, AU06, AU07, AU08, AU09, AU10, AU11, AU12, AU13, AU14, AU15, AU16, AU17, AU18, AU19, AU20.

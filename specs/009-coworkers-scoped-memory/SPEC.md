@@ -376,3 +376,10 @@ The UI offers “Use Workspace defaults” and “Customize for this Coworker”
 | No cross-Workspace leakage USER fixture (gap) | CONTEXT, SECURITY, ACCEPTANCE-AND-E2E-PLAN E2E-09 | 009-T14, 009-T16 | AC-022 | Cross-Workspace leakage CODE test plus owner USER fixture |
 | Quick Create UNBOUND until 002 (B-25) | COWORKERS-TARGET, Feature 002 | 009-T08 | AC-023 | Quick Create UNBOUND test |
 | Preserve delegation-policy source in Coworker revisions | `CoworkerRevisionInput`, SQLite v28 `delegation_policy_source`, RESPONSIBILITIES, DELEGATION | 009-T19 | AC-024 | Legacy decode, Operator normalization, SQLite readback and UI source-toggle tests |
+
+
+## December 12 review — proposed checks
+
+Verify each configured policy at the enforcement point. Pause with concurrent triggers and restart before checking admission.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — C01, C02, C03, C04, C05, C06, C12, C13, K02, K04.

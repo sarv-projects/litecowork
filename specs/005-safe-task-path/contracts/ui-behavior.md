@@ -70,3 +70,21 @@ This is a TARGET interaction only: no button, route, Environment provider or use
 Before a Run step becomes available, Work shows the exact selected Workspace/root, base revision, Environment readiness and any blocked resource. Admission displays “Preparing an isolated attempt…” while the owner service creates/attests the per-Attempt writable repository scope; it does not imply the agent has started. The review surface identifies changed files from the exact base/result diff and labels the shared-resource boundary: local databases, caches, external services and TCP ports are shared unless another provider explicitly proves otherwise. User-reviewed ignored-file inputs are listed by exact path and digest before launch; secrets and `.env` remain excluded. If host IPC, credential paths, VCS metadata or write-root confinement cannot be proved, Run is unavailable with the specific blocker. After cancellation/restart with unresolved execution, the Attempt workspace remains retained and marked unresolved; the UI cannot offer deletion/reuse until the owner service reports exact receipt and quiescence.
 
 Source-level reducer tests and mounted read routes do not prove a working Task execution journey. Success requires receipt-backed USER acceptance on the declared OS/build, exact Environment provider, native agent/auth route, and file-write class.
+
+## D12-RESEARCH (draft review)
+
+Show partial counts and accessible evidence. Keep inaccessible sources visible as gaps. Offer resume with a reviewed scope.
+
+- Work / Create corpus via `create_research_corpus` returns `Coverage`. On failure, review source scope.
+- Work / Inspect coverage via `get_research_coverage` returns `Coverage`. On failure, keep partial results.
+
+Acceptance check - Provide all but one required unit and an extra unrelated unit. A matching total must still fail manifest completion.
+
+## D12-RECOVERY (draft review)
+
+Show blocked, review required and pending separately. Restore controls remain unavailable for quarantined snapshots.
+
+- Work / Review checkpoint via `get_checkpoint_review` returns `RestoreReview`. On failure, recheck current posture.
+- Work / Restore snapshot via `restore_checkpoint` returns `RestoreReceipt`. On failure, show blocked or pending.
+
+Acceptance check - Race two restores against a grant change. A stale review creates no lease and late packets from an old generation cannot commit.

@@ -1,0 +1,49 @@
+# V1 LiteSPM extension design and source map
+
+See the [local implementation queue](IMPLEMENTATION-QUEUE.md) and [delivery checks](DELIVERY-CONTRACT.md) for outstanding work and separate holds.
+
+Feature 013 implementation proposal, December 12. The new direction prioritizes a service-only integration in onboarding. ADR 0003 and the public stdio boundary remain intact. This is not a promotion of the historical private IPC plan, B-36/B-37, A-77 or B-46. A dev binary matching input schemas is insufficient proof of a signed release.
+
+## Architecture
+
+LiteCowork owns native-agent acquisition, workspace consent, package selection UX, provider eligibility, Connection references, grant checks, Task admission, event projections and user-visible evidence. LiteSPM owns targets, compatibility, registry resolution, host configuration, package installation, inventory, provenance, health and rollback. Use a separately versioned local service distribution with a minimal bridge entry point. Do not embed the marketplace, copy the registry, spawn the interactive wizard or import Go internal packages into Rust.
+
+There are two attachments. The daemon can speak to the management bridge without changing a user's agent. Separately, a consented host registration makes selected functionality available inside the native agent. For LiteCowork-managed sessions default to the scoped LiteCowork gateway. Never expose a second unrestricted invocation path alongside it. Persistent native registration is optional and visibly labeled when other sessions can see it. A native-only installation outside mediation receives no Task execution privilege.
+
+[Discovery website](https://litespm-web.sarveshbh-2022.workers.dev/) is a human reference only. No HTML scraping. Use the following verified [source snapshot](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/README.md) as a review pin. Check the final signed binary independently.
+
+| Integration seam | Reuse upstream |
+|---|---|
+| Public boundary | [Bridge design](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/ARCH/14-BRIDGE-PROVIDER-MCP.md#L13), [stdio entry](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/cmd/litespm/main.go#L984), [workspace resolution](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/cmd/litespm/main.go#L1052) |
+| Host registration | [Setup orchestration](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/cmd/litespm/main.go#L856), [registry](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/host/registry.go), [OpenCode preview](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/host/opencode.go#L115) and [apply](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/host/opencode.go#L173) |
+| Optional marketplace command | [Separate installation](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/host/marketplace_command.go#L133). Exclude from the default service-only setup and disclose any persistent extras. |
+| Handshake and schema | [13 definitions](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/bridge/shim.go#L154), [version negotiation](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/bridge/shim.go#L301), [list](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/bridge/shim.go#L351), [tests](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/bridge/bridge_test.go#L80) |
+| Planning and approval | [prepare](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/bridge/shim.go#L570), [request](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/internal/bridge/shim.go#L595), [authorization](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/cmd/litespm/install_authz.go#L118), [human approval](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/cmd/litespm/install_authz.go#L246) |
+| Package engines | [MCP plan binding](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/cmd/litespm/install_mcp.go#L241), [skills](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/cmd/litespm/install_skill.go#L58), [plugins](https://github.com/sarv-projects/LiteSPM/blob/5c515bd8a7ccb192844dee6b4fd344b2bf6865be/cmd/litespm/install_plugin.go#L596) |
+
+## What must change upstream
+
+The current setup routine can also add a marketplace command. Do not wrap it blindly. Extract the adapter PlanSetup and ApplySetup calls into a host-registration service inside LiteSPM. Return the exact target, configuration preimage digest, proposed diff digest, effects, backup policy, restart need and separately selectable extras. The current public bridge has no dedicated host-setup, owner-approval, operation-status or restore tool for this lifecycle. Define those additions in LiteSPM, publish and pin their schemas, then qualify client support. Do not call private install.execute or resolver.prepare_plan from LiteCowork.
+
+The existing prepare_install wire accepts id, version and allowPartial. It lacks an explicit target list and scope. Never append guessed keys. Verify the actual returned destinations match the intended binding, profile, host set and scope exactly. If they cannot be verified, disable apply. Upstream needs explicit exact-target preparation and an authenticated human approval handoff to complete a no-terminal experience. request_install accepts planId and optionally approvalToken. A token is an opaque native secret and cannot be exposed in frontend state, agent prompts or events. A local button alone cannot issue LiteSPM approval. get_invocation is not a package-install reconciliation API.
+
+## Sequence and failure behavior
+
+1. Detect provider executable, version, profile and configuration scope. If absent, use the owning native provider installer after explicit consent. Do not use package search as permission to install an agent.
+2. Verify service binary and host adapter. Start an owned stdio child with an explicit working directory and minimal environment. Use initialize, notifications/initialized, tools/list. Validate response IDs, protocol intersection, exact tool schemas and capabilities. Production needs capped streaming reads, timeout, supervised shutdown, cancellation and stderr redaction. Development probe uses buffered subprocess I/O.
+3. Inspect existing direct MCP entries and installation inventory. Classify as external, already managed, conflicted, absent or unavailable. Never silently adopt an external entry. For the same capability avoid attaching both native and mediated aliases.
+4. Offer session-only access where supported, or preview persistent registration. Default optional extras off. Scope registration by host and profile, not globally by provider name. Every changed destination invalidates the old preview.
+5. Search catalog, resolve exact version and digest, show the install plan. Disable partial writes by default. Show external network, local executable, credential and restart effects. Revalidate the preimage, policy and authority at submission.
+6. Persist the operation and STARTED receipt before the external call. On an ambiguous timeout quarantine the operation. Do not resend automatically. Correlate upstream status, receipt, package inventory and current config. If proof is missing, retain UNKNOWN and offer manual recovery.
+7. Verify installation independently. MCP requires tool discovery and a read-only fixture. Skills require pinned manifest and resource readability. Plugins require compatible host, manifest and separately approved hooks. Test the agent after restart or reload. Show Installed separately from Available in this session.
+8. Issue any use grant through Feature 023 and the existing Task authority. On resume revalidate the package digest, current scope and credential reference. On uninstall revoke active bindings and preserve unrelated changes. Restore only matching owned changes after a new approved plan. If the postimage changed, show a comparison and block overwrite.
+
+## Contract artifacts
+
+[Pin](schemas/drafts/byoa-v1/bridge-pin.json), [read-only probe](schemas/drafts/byoa-v1/probe.py), [transaction model](schemas/drafts/byoa-v1/review.py), [tests](schemas/drafts/byoa-v1/test_review.py) and [draft Operator contract](schemas/drafts/byoa-v1/operator.json). No production migration or route allocation. The transaction model tests idempotency, authorization before replay, atomic journal writes and ambiguous restart. It accepts trusted fixture inputs and is never a network handler.
+
+Acceptance requires a clean profile and a preconfigured profile for each native host and OS. Test cross-profile collision, expired approval, update between preview and apply, partial disk write, host restart, offline catalog, stale daemon, service upgrade rollback, uninstallation after manual edits and concurrent owner actions. Confirm no second write after losing the first response. For unmanaged native attachment show that external execution is outside LiteCowork's guarantee.
+
+## Personal work review (2026-12-12)
+
+Qualify each operation per agent and account. Generated tools and taught Skills require isolated review, installation evidence and fresh grants. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

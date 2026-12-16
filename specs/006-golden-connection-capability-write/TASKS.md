@@ -275,7 +275,7 @@ Gaps to V1: canonical contract/schema promotion; Connection aggregate and servic
 
 ## 006-T15 - Qualification: E2E-05 after A-80 resolves Task-write row ordering
 
-- **Status:** NOT STARTED; Task-write platform order is OPEN under register A-80.
+- **Status:** NOT STARTED; Task-write row order FIXED by USER-DELEGATED DECISION recorded 2026-12-15 under register A-80 (admitted Environment required; Linux-first write row, Windows Connection/read rows separate).
 - **Depends on:** T13, T14
 - **Cross-package prerequisites:** 005 Attempt admission on the same row (and B-35 on Windows if the SPEC §18 question resolves that the write needs an Environment); 019 evidence bundle process and release rows; 011 packaged desktop
 - **Owner:** Connectors, QA, repository owner (USER evidence)

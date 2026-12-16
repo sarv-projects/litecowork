@@ -145,7 +145,7 @@ Ordering: authorize, compare expected version, commit the durable receipt, then 
 Observed in the active source; existence is CODE evidence, not SYSTEM/USER qualification.
 
 - Served reads: `getLocalOperatorReadiness`, `getLocalRuntimeLifecycle`; Workspace selection/create/instruction-revision/archive; Feature 002 catalogue/probe/binding operations. Event: `runtime.availability.changed.v1`.
-- Target-only: `enrollLocalRuntimeInWorkspace`, `previewLocalRuntimeStop`, `requestLocalRuntimeStop`; Runtime stop route stays absent until Task/Effect/lease/local-service settlement exists.
+- Target-only: `enrollLocalRuntimeInWorkspace`. Served: `previewLocalRuntimeStop` (read-only preview) and `requestLocalRuntimeStop` (POST /v1/runtime-lifecycle/stop, mounted 2026-12-15; refuses durable BLOCKED previews for every drain choice, refuses UNKNOWN previews except explicit STOP_ANYWAY whose receipt records the unknown-quiescence blocker, and signals the existing bounded drain which fences admission before DRAINING). A live-work observer proving QUIESCENT remains absent.
 - UI reality: the mounted `SettingsView.tsx` exposes four categories (General, Workspaces, Agents, Runtime). General appearance preferences now apply and persist locally; the formatted-answer preference also gates optional projection reads, with a session-only notice if persistence fails. Shortcut rows come from the registry; the exported `SettingsPage` is unmounted. The full target Settings IA remains unimplemented.
 
 ### 7.2 Accepted target signatures (not yet in source)
@@ -424,3 +424,10 @@ T24 implements grouped navigation/New action/pins; T25 implements Recents only a
 At the T24 implementation checkpoint, the shell must not visually claim future owner-backed compositions before their source reads exist. T25 later implemented the bounded owner-backed Recents page and rail preview at CODE/UI level, replacing the former Conversation-only **Recent Chats** list; its rendered checks establish browser CODE evidence, not packaged qualification or formal package acceptance. **Work** remains a direct destination inside More because it is the full Task-work surface, while Recents > Tasks is only a record-return filter/deep link. Notifications remained a direct More destination at that T24 checkpoint. T26 has since moved the legacy Notifications route into Needs You > **Delivery & updates** with no duplicate More entry; its CODE/UI evidence and limits are recorded in CURRENT-RUN.md. These placements preserve distinct owner workflows rather than creating additional hubs.
 
 The T24 More registry has exactly four groups: Automations (Automations, Routines), Customize (Coworkers, Discover, an explicit deep link to the existing Settings > Agents category, and non-interactive unavailable text for Connections & Tools), Library (Library), and Overview (Dashboard, Goals, Ideas). Work and Notifications stay visible as direct More links during the transition. New Chat is the primary action; a separate disclosure provides New Task. Pinning duplicates a hub's route shortcuts above More but never removes those routes from More; it is local display state only, defaults empty, allows at most two unique known IDs, resets an invalid field to empty, and announces session-only state if local persistence fails. Settings shows the six target group headings but only owner-backed category navigation is interactive; groups without an available category use plain explanatory text.
+
+
+## December 12 review — proposed checks
+
+Open Home with no agent, inspect a sourced suggestion, dismiss it, switch Workspace and return. Verify focus and no private content leak.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — CH20, CH23, PI12, PI13.

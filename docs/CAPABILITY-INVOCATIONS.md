@@ -487,3 +487,14 @@ See [Connectors & Workflows](CONNECTORS-WORKFLOWS.md).
 ## V1 detailed design integration — 2026-10-12
 
 V1 browser form sends, file uploads/downloads, shell writes and external connector sends use existing Invocation/Effect/outbox ambiguity and grants, even if invoked by a native agent. CHROME-BROWSER-LLD.md and V1-WORKFLOW-EVENT-LLD.md map user takeover and provider retry races. No automatic duplicate external action after a lost receipt.
+
+
+## December 12 review — proposed checks
+
+Map asynchronous work to stable invocation identity, idempotency and durable status. Cancellation fences new calls. Reconcile an interrupted external effect before retry. Keep programmable calls under the same owner, limits and authorization.
+
+See [Programmable capability execution](PROGRAMMABLE-CAPABILITY-EXECUTION-LLD.md).
+
+## Personal work review (2026-12-12)
+
+Bind decisions to the exact reviewed payload and recheck before dispatch. Reconcile unknown outcomes before retries. Notification delivery never grants authority. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

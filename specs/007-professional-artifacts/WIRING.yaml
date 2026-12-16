@@ -120,3 +120,21 @@ recovery:
 # -> exact-source Artifact create -> SAVED ArtifactVersion/ResourceRevision/receipt ->
 # Library filter and exact-version open. Session-modified calculator values remain
 # transient under Feature 016 B-40; update comes from a new committed presentation.
+
+draft_dec12:
+  Formats:
+    status: DRAFT
+    anchor: owner
+    dependencies:
+    - '011'
+    - '016'
+    records:
+    - FormatReport
+    - FormatCheck
+    commands:
+    - get_artifact_validation
+    transaction: Compare source digest and expected profile checklist at publication. Never let a late report certify
+      a new head.
+    recovery: Unverified is a visible state. Offer check details and keep the original accessible after failed conversion.
+    acceptance: Omit one required slide check from an otherwise green report. Prevent PASS and verify the user can
+      recover the original.

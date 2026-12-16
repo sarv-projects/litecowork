@@ -1,8 +1,10 @@
 # LiteCowork V1 release backlog
 
+See the [local implementation queue](IMPLEMENTATION-QUEUE.md) and [delivery checks](DELIVERY-CONTRACT.md) for outstanding work and separate holds. The December 12 [handoff](../CURRENT-RUN.md) records 816 UI tests passing on that earlier working tree. Historical totals below cover different revisions. No packaged qualification is inferred.
+
 This is a planning index. [The release contract](V1-PRODUCT-RELEASE-CONTRACT.md) governs scope. The [feature packages](../specs/README.md) hold the individual task IDs, dependencies, allowed paths and acceptance criteria. [Current evidence](IMPLEMENTATION-STATUS.md) and the [qualification matrix](release/QUALIFICATION-MATRIX.md) govern implementation and release claims.
 
-The latest task inventory records 429 entries across 21 active packages, with zero entries marked VERIFIED. Zero of 16 adopted journeys have a passing release cell. The most recent completed full UI run remains 713 passed, 15 failed and 5 skipped. The focused Recents and Workbench model/layout run passed 17/17, the earlier TypeScript run exited 0, and all 21 feature packages passed structural validation. The focused OpenCode run returned 13 passed and 1 failed before compiling the later EOF-after-abort test.
+The intake task inventory recorded 429 entries across 21 active packages, with zero entries marked VERIFIED. Zero of 16 adopted journeys have a passing release cell. The historical full UI run recorded 713 passed, 15 failed and 5 skipped. The focused Recents and Workbench model/layout run passed 17/17, the earlier TypeScript run exited 0, and all 21 feature packages passed structural validation. The focused OpenCode run returned 13 passed and 1 failed before compiling the later EOF-after-abort test.
 
 ## Dirty checkout and complete task inventories
 
@@ -10,6 +12,43 @@ At intake, `main` was at `53e6e02b7ed2ef8f147875c58c0948ac05a0dd82`, level with 
 
 - [Dirty-tree inventory](audit/DIRTY-TREE-RELEASE-INVENTORY.csv) records every intake path, Git status, tracked diff size, working text line count, review group and next check. The inventory decoded the files and accounted for each dirty path. Semantic review is complete only for the files named in the [line-review checkpoint](audit/REPOSITORY-LINE-REVIEW-2026-11-29.md), with additional targeted checks below.
 - [Feature task inventory](audit/V1-FEATURE-TASK-INVENTORY.csv) indexes every current task heading, including completed and historical entries, with the live label, owning file and line, dependencies and owner. Use the owning package for acceptance criteria and task scope. The two inventory outputs postdate the intake snapshot.
+
+## December 12, 2026 audit follow-up
+
+Baseline `f6d39d6` with 12 local changes. These checks extend the [existing journeys](#product-journeys). Keep implementation status in the owning feature tasks. The earlier UI totals above are historical. The December 6 handoff reports 805 passing UI tests. The December 12 run covered 41 focused tests only.
+
+### P0 release checks
+
+- [ ] **P0-04 / E2E-01 / 001/016** In `presentation-stream.ts`, replay delta / committed settlement / delayed STOP_UNCONFIRMED for the same attempt. Keep the committed reply visible exactly once without an incomplete warning. Cover duplicate delivery, reconnect and a genuine unconfirmed stop in reducer and rendered tests.
+- [ ] **P0-05 / E2E-01 / 001/016** Deliver a foreign-session settlement before the legitimate first delta. Confirm the valid delta renders and the foreign frame cannot advance retry or settlement state. Test agent switching and retries. Trace both reducer reproductions through daemon / IPC / packaged UI and record whether production transport permits them.
+- [ ] **P0-01 / E2E-04 / 005** The mounted `submit_task_plan` route now checks the owner-submitted `proposal_digest` against the current Runtime-local proposal and exact ordered Step payload, but intentionally still returns 503 after a valid match. Close that final 503 only after P0-06 is complete, a trusted TASK_PLANNING producer is admitted, and the required isolation proof is available. Then commit one PlanRevision, Step set, events and receipt atomically through TaskExecutionPanel / Tauri / Operator / SQLite; prove stale Task version/spec rejection, replay, replacement/session fencing, concurrent Accept and restart recovery.
+- [ ] **P0-03 / E2E-04 / 005/011** Resolve B-35 on native Windows. Demonstrate Accept plan / Prepare isolation / Start attempt with valid attestation, denial, cancellation and recovery. Keep unsupported controls disabled with a reason.
+- [ ] **P0-02 / E2E-02 / 001/002/004** Qualify Claude Agent SDK and Codex ACP separately against the OpenCode baseline. Show discovery, authentication, connection and dispatch readiness separately. Exercise real sends, streaming, permissions, cancellation, reconnect and recovery before changing each production gate.
+
+### P1 correctness and release evidence
+
+- [ ] **P1-01 / 002/019** Reconcile `GET /v1/discover/agents/onboarding` in `discover_operator.rs` with OpenAPI or document its exception. Review the regenerated [route inventory](schemas/served-route-inventory.json). Require independent passing runs of `audit_served_routes.py`, `audit_v1_contracts.py` and `audit_v1_design_depth.py` before release. Run architecture validation with `openapi-spec-validator` installed. Prove stale inventory fails the release check.
+- [ ] **P1-02 / E2E-04 / 005** Replace error suppression in `operator.rs::get_task_proposed_plan`. Distinguish absence, expiry, store unavailability and read failure in the API and UI. Test each case, including successful retry after a failed read.
+- [ ] **P0-06 / E2E-04 / 005** Replace the Runtime-local JSON pending-plan file with an authoritative SQLite v41 pending-proposal record. Wire the actual completed qualified native planning turn to stage it (the inspected `stage_plan_proposal_from_acp_outcome` helper currently has no production caller). Inside the same SQLite `IMMEDIATE` transaction as acceptance, revalidate canonical payload+digest, Task version/spec, Workspace/Task/Runtime incarnation, active producer session/lease and expiry; atomically consume the proposal with PlanRevision/Steps/events/receipt. Preserve receipt replay before mutable admission checks. Add migration, backup/restore, replacement, expiry, race, revocation, rollback and restart tests. Do not remove the 503 gate until this is proven with the real provider and isolation path.
+- [ ] **P1-03 / E2E-04 / 005** The read contract returns a SHA-256 proposal digest bound to the full staged record; the decoder and submission builder carry it through the Tauri bridge, and the daemon preflight compares the digest plus every submitted Step field with the currently staged proposal. This is defense in depth only: it cannot serialize against replacement because the proposal currently lives outside SQLite. Retain it as a fast mismatch check, but treat the SQLite commit-time compare-and-consume from P0-06 as the authority. Prove exact replay, replacement, expiry, session change and concurrent Accept cannot commit stale or altered content.
+- [ ] **Audit coverage / 019** Complete the semantic review of active documentation and source by module. Record paths reviewed, remaining gaps and evidence from control through persistence and recovery. Reconcile the feature inventory including 023 with implementation. Track checkbox counts separately from verification.
+- [ ] **Desktop qualification / 011/019** Run full Rust workspace, Tauri, UI and rendered suites on the same candidate. Inspect every packaged screen, animation, reduced motion, keyboard navigation, loading, empty, failure and recovery states. Exercise crash, restart and reconnect with real agents. Attach results per build, OS, provider and authentication route to the [qualification matrix](release/QUALIFICATION-MATRIX.md).
+
+Use the existing E2E-06 and Feature 023 work for LiteSPM and MCP, E2E-07 for artifact creation, editing, export and recovery, E2E-08 for live Browser, Terminal and Computer providers, E2E-12 for backup and restore, E2E-14 for history, E2E-15 for Task controls and E2E-16 for usage and diagnostics. Preserve recorded deferrals and owner decisions.
+
+### Target-only API review
+
+For each operation below, record its owner, V1 requirement or later scope, equivalent served path if any, and evidence or blocking task. Check a group when all its operations have dispositions. Route registration alone does not establish successful execution.
+
+- [ ] **Conversation** / `listConversationMessages`, `getConversationUsage`, `appendConversationMessage`.
+- [ ] **Task and steps** / `getStepExecutionDependencies`, `getTaskTimeline`, `listTaskUsage`, `pauseTask`, `resumeTask`, `steerTask`.
+- [ ] **Backup** / `listWorkspaceBackups`, `getWorkspaceBackup`, `restoreWorkspaceBackup`, `createWorkspaceBackup`.
+- [ ] **Environment** / `listWorkspaceEnvironments`, `getWorkspaceEnvironment`, `returnEnvironmentControl`, `takeEnvironmentControl`, `createPersistentWorkspaceEnvironment`, `previewPersistentEnvironmentProvision`, `destroyWorkspaceEnvironment`, `resumeWorkspaceEnvironment`, `changeWorkspaceEnvironmentSharingScope`, `suspendWorkspaceEnvironment`.
+- [ ] **Runtime** / `listRuntimes`, `listRuntimeIncarnations`, `setLocalRuntimeStartupPolicy`, `requestLocalRuntimeStop`, `createRuntimePairToken`, `revokeRuntime`, `revokeWorkspaceRuntimeBinding`.
+- [ ] **Channel** / `listChannelBindings`, `getChannelBinding`, `updateChannelBindingActions`, `reassignChannelHost`, `revokeChannelBinding`.
+- [ ] **Agent** / `installRegistryAgent`, `updateRegistryAgent`, `configureAgentBinding`.
+- [ ] **Workspace roots and delegation** / `getWorkspaceDelegationSettings`, `updateWorkspaceRoot`, `addWorkspaceRoot`, `setWorkspaceDelegationSettings`.
+- [ ] **Human handoff** / `openUserRequestExternalHandoff`.
 
 ## Repair order and exit checks
 
@@ -117,3 +156,32 @@ Sequenced strictly **after Wave W0** per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-20
 | **W7** | Semantic `ProcedureStep` compilation from demonstrations, outcome-aware `SkillEvaluation`, `CapabilityEvolutionCandidate`, and agent-created capability packages. | `DEC-11`, `CA-007`, `COMP-006` |
 | **W8** | Continuous `ObjectiveReadiness`, Adaptive Execution Portfolio (including deterministic no-LLM steps), and Personal Operations Center. | `DEC-14`, `DEC-15` |
 | **W9** | Cross-device `DeviceCapabilityManifest` federation, Parallel Reality Engine (`ExperimentBranch`), Personal Application Marketplace, optional 3D spatial projection, and A–H ablation qualification. | `DEC-01`–`DEC-16`, Ablation `A`–`H` |
+
+
+## December 12 review — proposed checks
+
+Track the [234 requested changes](UPGRADE-CROSSWALK-2026-12.md) by owner. P1-01 inventory correction covers the fifth non-OpenAPI route. Keep the remaining schema, CI and dependency checks open. Verify C10 and Delta28 before releasing autonomous work.
+
+
+### December 12 stream and plan checks
+
+These checks refine the existing findings. Keep the parent journeys open until packaged evidence exists.
+
+- [x] P0-04 / P0-05. Reducer regression tests for delayed stop after commit and early foreign settlement. Bound attempts share a retry fence. Before binding, scope settlement to its producing session.
+- [ ] Replay both sequences through daemon, SSE, desktop bridge and Conversations. Include reconnect, duplicate frames, newer retry and history hydration. Require exactly one committed message and no obsolete warning.
+- [x] P1-02. Operator maps unavailable proposal storage and read errors to HTTP 503 DEPENDENCY_UNAVAILABLE. The panel isolates proposal errors, offers retry and drops the fallback array.
+- [ ] Exercise missing, expired, unreadable and restored storage on the authenticated Operator route. Missing and expired still share an empty projection. Verify that attempts and ambiguous Effect recovery remain visible.
+- [x] P1-03. Preserve producer session and Task spec revision through desktop decoding. Reject malformed proposals as a unit. Refresh after version changes.
+- [ ] P0-01 / P1-03. Keep Accept disabled until admission is served. Bind a stable proposal identifier or digest to the reviewed steps, producer session, Task revision and If-Match. In one transaction recheck owner, admission, expiration and identity, consume the proposal and persist PlanRevision, Steps and events. Replay identical requests idempotently. Reject a replaced proposal even at the same revision. Test concurrent replacement and crash rollback.
+
+- [ ] 001 / T33. In addition to the missing-descriptor refusal, inject provider failure after a qualified STARTING reservation and verify one failed session, one settled intent and no fabricated READY host.
+- [ ] 011 / 019. Profile the 1078.63 kB minified desktop entry chunk before splitting optional providers. Compare cold startup, first input and first Workbench open on the same Windows host.
+
+
+## December 12 implementation review
+
+Track extension service handshake and installation separately. Require a fresh packaged proof for any new readiness claim. See [delivery details](V1-EXECUTION-BLUEPRINT.md).
+
+## Personal work review (2026-12-12)
+
+Local Ask, Work and recurring watches share the existing owners. Device-off execution and inbound ChatGPT or Claude connectors remain deferred to 021/027. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

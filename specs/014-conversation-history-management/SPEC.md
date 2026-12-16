@@ -307,3 +307,10 @@ While IN_REVIEW, no implementation path is in bounds. After acceptance, each tas
 | Cross-layer trace | AGENTS.md section 4 | 014-T16 | AC-001 / AC-006 / AC-009 |
 | Qualification and backup interplay | ACCEPTANCE-AND-E2E-PLAN | 014-T17 | AC-016 / AC-017 / AC-019 |
 | Docs sync and VERIFIED transition | IMPLEMENTATION-STATUS | 014-T18 / 014-T19 | AC-001 to AC-020 (AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007, AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020) |
+
+
+## December 12 review — proposed checks
+
+Index imported and branched conversations. Test scoping, search, pagination, archive, delete and restart under active stream.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — CH03, CH06, CH07, CH24.

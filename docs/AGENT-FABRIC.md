@@ -543,3 +543,19 @@ Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPO
 - **Native Policy Coverage Manifest (`PolicySourceObservation` — `CA-005`):** Every adapter declares per-source observability (`Enforced`, `Observed`, `PartiallyObserved`, `Opaque`, `NotApplicable`) across OS-managed preferences, org/server policies, project subagents, skill/command frontmatter, and plugin hooks. The Capability Compiler refuses permission-altering optimizations whenever any relevant policy source is `Opaque`.
 - **Transactional Session Preparation (`SessionPreparationPlan` — `CA-020`):** MCP/extension setup before first prompt is a distinct transaction yielding `READY`, `PARTIALLY_APPLIED`, `CONFLICT`, `ROLLED_BACK`, or `OUTCOME_UNKNOWN`. Required capability projections must reach `READY` before dispatch; optional failures degrade gracefully without blocking ordinary native chat.
 - **Agent Augmentation Lifecycle (`AgentAugmentation`):** `inspect -> compile -> prepare -> apply -> qualify -> remove` over the 6-group compulsory logical profile (`Workspace`, `Capability`, `Work`, `Presentation`, `Lifecycle`, `Guidance`) for *fully integrated* agents via LiteSPM (`B-46`), tracking protocol, behavioral (standardized integration probes), and enforcement qualification separately.
+
+
+## December 12 review — proposed checks
+
+Version profiles by module, executable digest, adapter, OS, auth route and interactive, headless or scheduled use. Remote is future scope. Require factory support AND conformance AND current admission. Treat Codex App Server and ACP as separate routes. Test sign-in, cancel, reconnect, resume, fork and rollback for each. Never promote an adapter by flipping a flag.
+
+See [Account eligibility and consumption](USAGE-ENTITLEMENT-GRAPH-LLD.md).
+
+
+## December 12 implementation review
+
+Qualify OpenCode, Codex App Server and the native Claude Code route independently. Codex ACP and Claude SDK wrappers are separate eligibility records. See [delivery details](V1-BYOA-ROUTES.md).
+
+## Personal work review (2026-12-12)
+
+Qualify each operation per agent and account. Generated tools and taught Skills require isolated review, installation evidence and fresh grants. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

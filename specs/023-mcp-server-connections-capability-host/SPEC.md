@@ -186,3 +186,16 @@ python scripts/audit_v1_contracts.py --strict
 ## 12. Open design items
 
 The target choices are delegated but remain subject to formal owner review: exact Rust MCP client library/source pin; durable transport-profile schema and migration v49; local-process isolation profile and Windows/Linux support rows; whether any ACP AgentModule can safely receive the LiteCowork relay; the exact Tauri WebView frame isolation strategy; and which AppBridge methods are shipped first. Unsupported items stay unavailable until their decision and evidence are complete.
+
+
+## December 12 review — proposed checks
+
+Test lifecycle, tool name collisions, revoked activation, isolated rendering and asynchronous recovery. Keep VM experiments separate from accepted gateway names.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — M02, M03, M04, M05, M06, M09, M10, M11, UI03.
+
+## D12-PROGRAMS (draft review)
+
+See [data ownership](DATA-MODEL.md), [plan](PLAN.md), [control and recovery](contracts/ui-behavior.md) and [candidate wiring](WIRING.yaml).
+
+- [ ] Stop between dispatch and acknowledgement. Restart twice and prove one effective write and no unapproved replay.

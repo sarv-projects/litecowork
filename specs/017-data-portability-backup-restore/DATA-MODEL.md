@@ -96,3 +96,9 @@ Archives are owner files: never auto-deleted or rotated in V1. Deleting an archi
 ## 7. Migration
 
 One forward-only migration adds `backup_operations`. Restoring an older-schema archive runs the normal migration chain on the staged copy only, before commit. No migration ships in IN_REVIEW.
+
+## D12-MIGRATION (draft review)
+
+Stage one outcome per source key and import. Pin the full manifest, parser and selections. Keep raw archive and staging out of backups. Delete discarded staging only after cancellation or failure. Preserve published outcome references under history retention.
+
+[Candidate records](../../docs/schemas/drafts/dec12/records.schema.json) - ImportPreview, ImportControl, ImportView. No migration number assigned.

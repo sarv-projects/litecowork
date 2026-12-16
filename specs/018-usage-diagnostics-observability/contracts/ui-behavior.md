@@ -60,3 +60,11 @@ Headline metrics: measured input and output tokens (NATIVE_REPORTED only), estim
 ## 5. Accessibility
 
 Tables are keyboard navigable and sortable; each cell's accessible name includes its source and confidence (for example "Input tokens 12,400, estimated"). Charts are decorative to assistive technology when the table is present. Range buttons form a labelled group. Live regions announce load completion and bundle results politely. Color is never the only signal for estimated or unknown.
+
+## D12-USAGE (draft review)
+
+Separate unknown, estimated and confirmed. Pending reconciliation prevents automatic paid fallback.
+
+- Usage / Inspect allowance via `get_binding_entitlement` returns `EntitlementView`. On failure, show unknown balance.
+
+Acceptance check - Race two six-unit requests on an eight-unit pool across Workspaces. At most one wins. A lost receipt keeps its hold.

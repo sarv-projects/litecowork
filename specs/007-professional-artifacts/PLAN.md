@@ -41,3 +41,13 @@ Rollout: the capability matrix ships first so the UI can hide unsupported contro
 - `python3 .specify/scripts/validate_feature_package.py`
 - TASKS.md commands, including denial, replay, restart and crash cases
 - CODE, SYSTEM and owner USER evidence for E2E-07 on each release-matrix row
+
+## D12-FORMATS (draft review)
+
+Dependencies - 011, 016. Compare source digest and expected profile checklist at publication. Never let a late report certify a new head.
+
+Before rollout verify the [draft integration checks](../../docs/schemas/drafts/dec12/README.md), then exercise the UI acceptance case on a packaged build. On rollback prevent new admissions, reconcile pending receipts and preserve committed results. No owner approval or status change.
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

@@ -41,3 +41,12 @@ Rollout order: Linux row behavior is already compiled for add/scan, so Windows a
 - `python3 .specify/scripts/validate_feature_package.py`
 - TASKS.md commands, including denial, replay, restart and revoke-race cases
 - CODE, SYSTEM and owner USER evidence for E2E-03 on each release-matrix row
+
+
+## Grounding implementation review
+
+Review [turn receipt integrity and scoped send](../../docs/V1-PROJECT-KNOWLEDGE.md) before wiring retrieval to Conversation admission.
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

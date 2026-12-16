@@ -122,3 +122,27 @@ recovery:
 # production-integrated or QUALIFIED. Feature 023 owns the MCP transport and
 # AppBridge data plane; Feature 008-T29 owns the visible Workbench host surface.
 # The App frame is ephemeral and is not a second Connection, Invocation or Effect.
+
+draft_dec12:
+  Programs:
+    status: DRAFT
+    anchor: capability-broker
+    dependencies:
+    - '005'
+    - '011'
+    - '015'
+    records:
+    - ProgramStart
+    - ProgramLimits
+    - ProgramControl
+    - ProgramView
+    commands:
+    - start_task_program
+    - get_invocation_program
+    - control_invocation_program
+    transaction: Commit admission, invocation and dispatch intent together. Route resume through invocation control
+      only. Check activation, ABI, posture and grant before acquiring the next generation.
+    recovery: Keep pending calls visible after cancel. Offer repair for missing activation and quarantine incompatible
+      snapshots.
+    acceptance: Stop between dispatch and acknowledgement. Restart twice and prove one effective write and no unapproved
+      replay.

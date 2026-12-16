@@ -80,3 +80,13 @@ One forward-only migration (allocated `sqlite-v44.sql`, promoted in T02) adds `l
 | Prompt-injected "remember this" | Channel eligibility enforced in code; verbatim-span check; third-party channels rejected |
 | Feature 009 Coworker Conversations slip | Learning stays visibly unavailable; Suggestion track ships independently |
 | English-only CONFIRMED lexicon | Other locales go to review, never auto-commit |
+
+## D12-SUGGESTIONS (draft review)
+
+Dependencies - 003, 009, 011. Filter sources and compare revisions before returning a reason. No Task creation on this read.
+
+Before rollout verify the [draft integration checks](../../docs/schemas/drafts/dec12/README.md), then exercise the UI acceptance case on a packaged build. On rollback prevent new admissions, reconcile pending receipts and preserve committed results. No owner approval or status change.
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

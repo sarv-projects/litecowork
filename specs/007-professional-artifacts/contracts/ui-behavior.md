@@ -45,3 +45,11 @@ Behavior, not pixels. Screen inventory: [V1-UI-SCREEN-CONTRACT.md](../../../docs
 ## Validation
 
 Source-level storage tests and an exact text append route do not qualify one professional format. Success requires the selected engine/version, format-specific fidelity checks, committed version/receipt, native rendered USER path and reopen after restart on the declared OS.
+
+## D12-FORMATS (draft review)
+
+Unverified is a visible state. Offer check details and keep the original accessible after failed conversion.
+
+- Library / View validation via `get_artifact_validation` returns `FormatReport`. On failure, show unverified.
+
+Acceptance check - Omit one required slide check from an otherwise green report. Prevent PASS and verify the user can recover the original.

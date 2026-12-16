@@ -66,3 +66,9 @@ Usage records follow Workspace data retention and are carried in backups (Featur
 ## 7. Migration
 
 At most one forward-only index migration. No migration ships in IN_REVIEW.
+
+## D12-USAGE (draft review)
+
+Key holds by request, constraint and reset window. Never add app caps to pools. Keep observations local and expire them at source deadlines. Exclude holds from portable import and reconcile before cleanup.
+
+[Candidate records](../../docs/schemas/drafts/dec12/records.schema.json) - EntitlementView, Constraint, Balance. No migration number assigned.

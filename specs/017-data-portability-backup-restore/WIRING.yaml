@@ -204,3 +204,26 @@ external_boundaries:
     input_trust: "local-process JSON output"
     timeout: "finite; progress by file size"
     retry: "inspect destination; never swap a partial directory"
+
+draft_dec12:
+  Migration:
+    status: DRAFT
+    anchor: settings-storage-backup-ui
+    dependencies:
+    - 009
+    - '011'
+    - '014'
+    records:
+    - ImportPreview
+    - ImportControl
+    - ImportView
+    commands:
+    - create_import_preview
+    - get_import_progress
+    - control_import
+    transaction: Commit cursor and rows together. Validate final source totals before publication. Resume must recheck
+      source and selector digests. Disable all imported routines.
+    recovery: Show sample and full totals separately. Display unsupported, unresolved and failed counts. Resume reads
+      the current manifest before enabling confirm.
+    acceptance: Interrupt a 10,000-item batch, reopen the fixture and repeat it. No duplicate keys or published rows
+      before the final transition.

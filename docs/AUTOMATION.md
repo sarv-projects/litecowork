@@ -703,3 +703,14 @@ The Automation detail page reads only the first occurrence-history page and disc
 
 The cross-surface V1 implementation sequence and required functions for Routine->Automation->Trigger->Occurrence->Task->Continue are in V1-WORKFLOW-EVENT-LLD.md and V1-FUNCTION-FILE-CATALOG.md. Enablement requires source/grants/host readiness and consent. Missed local offline slots and DST folds/gaps must be recorded honestly; Run now never enables recurrence. Notification content reflects persisted status, not an agent sentence.
 
+
+
+## December 12 review — proposed checks
+
+Reuse the occurrence journal. Recheck pause, budget, resource conflicts and changed inputs before inference. Batch duplicate events, suppress unchanged work and bound retries, inactivity and elapsed time. Suspend on repeated failure only by policy. Measure baseline time less supervision and correction. For 024, capture consented demonstrations as parameterized semantic steps, preview effects, test in isolation and require opt-in before scheduling. Preserve external workflow providers. An in-Core compiler requires a scope amendment.
+
+See [Recommendations and memory review](PERSONAL-INTELLIGENCE-LLD.md).
+
+## Personal work review (2026-12-12)
+
+Pinned Automation admission checks ACTIVE inside SQLite. Verify pause races, owner exceptions and waiting work independently. A scheduled READY Task still needs execution and verification. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

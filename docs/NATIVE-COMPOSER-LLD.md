@@ -313,3 +313,15 @@ and recovery remain blockers in the Chat acceptance journey.
 ## Intelligent UI, images, and response rendering status (2026-10-25)
 
 The Conversation UI can hydrate an optional validated RichPresentation, but that renderer is static and accepts only text, layout, card, callout, and table blocks. Conversation content currently parses only TEXT and RESOURCE. Native image input/output and generated interactive response documents are not wired to a selected agent route. The stream bridge and reconnecting client have no native turn producer, so they do not constitute live rendering. See [Intelligent UI and Image Content](INTELLIGENT-UI-AND-IMAGE-CONTENT.md) for the target contract and acceptance evidence.
+
+
+## December 12 review — proposed checks
+
+Bind draft revision to Workspace, Conversation and composer instance. Resolve slash commands, mentions, modes, model, effort, permissions and attachments against the selected descriptor. Keep unsupported items visible for review on switch. Never silently drop native tokens. Journal durable drafts by revision, clear only the acknowledged revision and exclude temporary chats from disk. Preserve scroll and focus through reconnect.
+
+See [Desktop experience and performance experiments](DESKTOP-PERFORMANCE-BUDGETS.md).
+
+
+## December 12 implementation review
+
+The current send path still passes an empty native token list. Show mentions and commands only after a supported round trip. Preserve draft and selection on account change. See [delivery details](V1-BYOA-ROUTES.md).

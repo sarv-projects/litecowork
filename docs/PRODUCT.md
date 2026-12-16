@@ -293,3 +293,24 @@ This ambition does not make every specialist capability a V1 promise. V1 does no
 **Navigation refinement, 2026-11-26 (A-126, USER-DELEGATED direction; Feature 011 revision 1.1 IN_REVIEW):** current source has sixteen internal page identifiers after T25 added Recents; these are not sixteen permanently visible sidebar tabs. The target shell keeps New, Projects, Recents, Needs You and More as common anchors with Settings in the footer. More groups secondary pages into Automations, Customize, Library and Overview; Notifications sits inside Needs You > Delivery & updates; Tasks remain distinct and appear in Recents > Tasks, while New Task is explicit. This reorganizes access without removing a domain capability or changing its owner. Recents and Needs You remain honest compositions of separate owner projections, not new shared domain records. Their source-specific state, partial failure, freshness, pagination and exact deep links are defined in [Workspace Experience Revision §11](WORKSPACE-EXPERIENCE-REVISION-2026-11.md). The supplied competitor comparison supports interaction patterns but does not establish a universal 3–7 item industry ceiling. Formal V1 acceptance and package status remain unchanged until review.
 
 The reference pattern is ChatGPT Work's contextual right-side tabs and object opening, as shown in the user's 2026-11-14 screenshots. Adopt the general workspace pattern, not its private implementation or exact controls. “Open with” a desktop application may be considered as an explicit, owner-reviewed handoff for an exact file/version; it must disclose that the edit occurs outside LiteCowork's mediation and must not imply that changes or permissions are tracked. This is not a V1 capability promise.
+
+
+## December 12 review — proposed checks
+
+Keep ordinary Chat usable before Task setup. Offer Connect existing agent, eligible free routes and compatible local guidance with clear requirements. Preview import scope and omissions, inspect research coverage, protect subscription usage and dismiss sourced suggestions. Local installation, optional direct BYOK and commercially separate managed intelligence remain 026 proposals. Global explain-selection, screenshot and clipboard actions require explicit capture and preview. Education, professional and regional bundles belong to LiteSPM.
+
+See [Research and audit coverage](RESEARCH-CORPUS-LLD.md).
+
+
+## December 12 implementation review
+
+Consumer goal for implementation review: select a native agent, inspect a result and continue across providers without losing evidence. Keep unqualified surfaces visibly unavailable. See [delivery details](V1-EXECUTION-BLUEPRINT.md).
+
+
+## Project knowledge review
+
+See [grounded send, source inspection and workload qualification](V1-PROJECT-KNOWLEDGE.md) for the proposed 003 integration and open acceptance tests.
+
+## Personal work review (2026-12-12)
+
+Local Ask, Work and recurring watches share the existing owners. Device-off execution and inbound ChatGPT or Claude connectors remain deferred to 021/027. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

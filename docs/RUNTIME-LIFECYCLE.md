@@ -640,3 +640,7 @@ The [Usage/Health LLD](V1-TELEMETRY-USAGE-RESILIENCE-LLD.md), [Agent Discovery L
 ## Non-normative desktop implementation comparison - 2026-10-31
 
 The [Desktop Reference Implementation Audit](DESKTOP-REFERENCE-IMPLEMENTATION-AUDIT.md) records DeepSeek Harness's admission-lock, request-drain, task-reinspection, positive Host-shutdown acknowledgement and fail-closed update sequence. This is a comparison checklist only. It does not promote the current LiteCowork signal/Operator-handler drain into a domain-complete Runtime stop: Task/Attempt drain, Effect reconciliation, lease fencing/release and local service-reference settlement remain the explicit integration gap in this document. A future stop/update contract must be composed and accepted by the owner domains; do not copy upstream timeout values or treat process exit as quiescence evidence.
+
+## Personal work review (2026-12-12)
+
+Exclusive input ownership and redacted takeover require a live authorized host. Remote continuity and inbound assistant access remain deferred. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

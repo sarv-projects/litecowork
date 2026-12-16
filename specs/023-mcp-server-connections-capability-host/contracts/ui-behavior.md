@@ -43,3 +43,13 @@ All connection actions are keyboard reachable and use visible focus. Do not intr
 ## Restart and teardown
 
 On app restart, Connections may be listed from durable projections, but all transport sessions and App frames start closed. Restore requires a fresh owner read, exact current Runtime identity, and explicit Connect/Open. Closing the App view destroys its frame state; it does not disconnect the server unless the user separately requests Disconnect. Revoke/Workspace switch tears down dependent views and prevents stale interactions.
+
+## D12-PROGRAMS (draft review)
+
+Keep pending calls visible after cancel. Offer repair for missing activation and quarantine incompatible snapshots.
+
+- Work / Run reviewed program via `start_task_program` returns `ProgramView`. On failure, review activation.
+- Work / Inspect execution via `get_invocation_program` returns `ProgramView`. On failure, refresh invocation.
+- Work / Cancel or resume via `control_invocation_program` returns `ProgramView`. On failure, reconcile pending calls.
+
+Acceptance check - Stop between dispatch and acknowledgement. Restart twice and prove one effective write and no unapproved replay.

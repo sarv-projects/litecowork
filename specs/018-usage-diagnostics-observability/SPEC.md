@@ -340,3 +340,16 @@ Do not read the owner's real native session files or credentials during design v
 | Documentation sync | IMPLEMENTATION-STATUS | 018-T17 | AC-008 |
 | Generated operator-api.ts and TS validators with drift gate (P-18) | ARCHITECTURE boundaries, audit X-04 | 018-T18 | AC-022 |
 | Package VERIFIED | SPECIFICATION-STANDARD | 018-T19 | AC-001, AC-002, AC-003, AC-004, AC-005, AC-006, AC-007, AC-008, AC-009, AC-010, AC-011, AC-012, AC-013, AC-014, AC-015, AC-016, AC-017, AC-018, AC-019, AC-020, AC-021, AC-022 |
+
+
+## December 12 review — proposed checks
+
+Exercise simultaneous reservations, stale observations and denied fallback. No invented balances.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — T11, U01, U02, U03, U04, U05, U06, U07, U08, U09, U10, U12, U13, U14, U16, U17, U18.
+
+## D12-USAGE (draft review)
+
+See [data ownership](DATA-MODEL.md), [plan](PLAN.md), [control and recovery](contracts/ui-behavior.md) and [candidate wiring](WIRING.yaml).
+
+- [ ] Race two six-unit requests on an eight-unit pool across Workspaces. At most one wins. A lost receipt keeps its hold.

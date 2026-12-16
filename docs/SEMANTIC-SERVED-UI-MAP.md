@@ -87,7 +87,7 @@ Mission Control belongs inside Work/Task detail, backed by actual Step, Attempt,
 |---|---|---|---|---|
 | Coworker roster/create/detail | CoworkerSettings / App | coworker_request | GET/POST /v1/coworkers — listCoworkers/createCoworker; GET detail — getCoworker | Cursor-paginated roster, detail, create/edit and revision state; persisted identity/configuration, not a resident agent process |
 | Coworker revisions/status | CoworkerSettings | coworker_request | GET revision — getCoworkerRevision; POST revisions — reviseCoworker; POST status — changeCoworkerStatus | Persists lead/delegation/profile allowlist/interaction/failover/context/notification settings. Only default lead is consumed by Task creation; other policies have missing production consumers |
-| Coworker pause/admission | CoworkerSettings / AutomationEditor / Task composer | coworker_request / automation_request / create_task | changeCoworkerStatus; Automation enable transition; createTask | Automation enable checks Coworker active at enable time, but existing enabled Automation occurrence settlement does not re-check Coworker status; Task storage rejects ARCHIVED only. Task composer blocks PAUSED Coworkers even for owner Tasks. Pause copy overstates the actual fence |
+| Coworker pause/admission | CoworkerSettings / AutomationEditor / Task composer | coworker_request / automation_request / create_task | changeCoworkerStatus; Automation enable transition; createTask | Automation enable checks Coworker active at enable time, but SQLite Automation Task admission rechecks ACTIVE for the pinned Coworker; Task storage rejects ARCHIVED only. Task composer blocks PAUSED Coworkers even for owner Tasks. Pause copy overstates the actual fence |
 | Home Quick Create | HomeCoworkerOnboarding | coworker_request / set_primary_coworker | createCoworker; setPrimaryCoworker | Creates a general Assistant and may set Workspace primary in separate commits; does not open a Coworker-owned Conversation |
 | Task Coworker origin | Home Task composer | create_task | POST /v1/tasks — createTask | Pins Coworker ID/revision to Task provenance; Task origin is not Conversation ownership; composer currently accepts ACTIVE Coworkers only |
 | Coworker presence | CoworkerSettings | coworker_request | GET presence — getCoworkerPresence | Returns 503 DEPENDENCY_UNAVAILABLE until committed Task/UserRequest/Attempt/Runtime projections exist; never fabricate “online” |
@@ -188,3 +188,7 @@ The 187-control ledger remains a target inventory, not shipped coverage. See [SE
 - Package ownership: V1-FEATURE-SDD-REGISTER.md and ../specs/README.md.
 
 A UI row is complete only when it names the exact user action, UI control, Tauri command, composed route/native action, handler behavior, owner state/receipt, denial/failure/ambiguous/restart behavior, and acceptance evidence for the exact OS/provider/build.
+
+## Personal work review (2026-12-12)
+
+Pinned Automation admission checks ACTIVE inside SQLite. Verify pause races, owner exceptions and waiting work independently. A scheduled READY Task still needs execution and verification. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

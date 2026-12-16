@@ -272,3 +272,15 @@ native provider in an earlier turn.
 ## Scoped agent memory retrieval and fast-path qualification
 
 [V1 Agent Memory Fast Path LLD](V1-AGENT-MEMORY-FAST-PATH-LLD.md) is subordinate to the ContextDocument revision/grant/revocation/deletion truth above. Qualified AgentModules may expose memory search/fetch under LiteSPM/native protocol, but Core does not take over native memory search decisions. Cache keys must include principal, Workspace, Coworker, current source and grant epochs; each final fetch/attachment rechecks revocation, including on a hot cache hit. The timing budget applies to local policy/cache operations, never an uncached semantic search or model call.
+
+
+## December 12 review — proposed checks
+
+A Context Capsule contains allowed source revision references, validity, provenance, exclusions and token budget. Preview disclosures per destination. Re-resolve grants, pins and freshness at use. Do not copy private sessions. Treat expired relationships as evidence for review only.
+
+See [Recommendations and memory review](PERSONAL-INTELLIGENCE-LLD.md).
+
+
+## Project knowledge review
+
+See [grounded send, source inspection and workload qualification](V1-PROJECT-KNOWLEDGE.md) for the proposed 003 integration and open acceptance tests.

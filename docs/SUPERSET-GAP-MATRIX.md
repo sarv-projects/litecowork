@@ -1,7 +1,7 @@
 # Superset gap matrix (Phase 3 cross-cutting view)
 
 **Status:** cross-cutting gap view assembled from existing authorities — not a new owner contract and not qualification evidence.
-**Assembled:** 2026-11-08 (Phase 3; follows the Phase 1 doc re-audit and the Phase 2 rival re-verification). **Refreshed:** 2026-12-06 (reconciled against live Wave 0–2 tree and [UPGRADE-BLUEPRINT-2026-12.md](UPGRADE-BLUEPRINT-2026-12.md): `POST /v1/artifacts` UserAuthored text/Markdown is now SERVED; `A-26` empty-state branding is resolved; `204/4/43` routes and `21` packages including `023` are live; `0 / 16` V1 journeys remain unqualified).
+**Assembled:** 2026-11-08 (Phase 3; follows the Phase 1 doc re-audit and the Phase 2 rival re-verification). **Refreshed:** 2026-12-06 (reconciled against live Wave 0–2 tree and [UPGRADE-BLUEPRINT-2026-12.md](UPGRADE-BLUEPRINT-2026-12.md): `POST /v1/artifacts` UserAuthored text/Markdown is now SERVED; `A-26` empty-state branding is resolved; `204/5/43` routes (December 12 inventory) and `21` packages including `023` are live; `0 / 16` V1 journeys remain unqualified).
 **Scope:** one matrix with one row per capability/feature, crossing LiteCowork's **real state** × **doc accuracy** × **per-competitor coverage**, plus the three derived lists the audit asked for.
 
 This document does **not** redefine any concept and holds **no** parity authority. It is a reading view that links to the owners:
@@ -34,7 +34,7 @@ The feature axis is the **union** of LiteCowork's own capability set and every r
 |---|---|---|
 | CCD | Claude Code Desktop (Code tab) | [VIABILITY §Claude Code Desktop](VIABILITY-VS-COMPETITORS.md), [COMPETITIVE-RESEARCH §2026-11-08 Claude Code Desktop vs Cowork](COMPETITIVE-RESEARCH.md) |
 | CCo | Claude Cowork / Claude chat | [VIABILITY §Claude Cowork](VIABILITY-VS-COMPETITORS.md), [COMPETITIVE-RESEARCH §Claude Cowork](COMPETITIVE-RESEARCH.md) |
-| CDu | Claude Duet (co-edit; first-party URL unresolved, RV-14) | [VIABILITY §Claude Duet](VIABILITY-VS-COMPETITORS.md), [COMPETITIVE-RESEARCH §Claude Duet (2026-11-08)](COMPETITIVE-RESEARCH.md) |
+| CDu | Claude Duet (research lead only, co-edit parity unverified, RV-14) | [VIABILITY §Claude Duet](VIABILITY-VS-COMPETITORS.md), [COMPETITIVE-RESEARCH §Claude Duet (2026-11-08)](COMPETITIVE-RESEARCH.md) |
 | Dots | OpenAI dots (GPT-6.1 Terra) | [VIABILITY §OpenAI dots](VIABILITY-VS-COMPETITORS.md), [COMPETITIVE-RESEARCH §OpenAI dots](COMPETITIVE-RESEARCH.md) |
 | CGW | ChatGPT Work / Codex | [VIABILITY §OpenAI dots / ChatGPT Plus / Work](VIABILITY-VS-COMPETITORS.md), [COMPETITIVE-RESEARCH §ChatGPT Work](COMPETITIVE-RESEARCH.md) |
 | Muse | Meta Muse assistant | [VIABILITY §Muse](VIABILITY-VS-COMPETITORS.md), [COMPETITIVE-RESEARCH §Meta Muse](COMPETITIVE-RESEARCH.md) |
@@ -136,7 +136,7 @@ Each row cross-references the [DOCS-REAUDIT-2026.md](DOCS-REAUDIT-2026.md) verdi
 - Baseline A-18 finding: ContextDocumentKind has four values while creation accepted only PERSONAL_PROFILE / WORKSPACE_NOTES. Owner accepted narrowing the create enum; current OpenAPI create metadata now has two kinds while record/read and policy types retain four. Coworker/Goal owner paths remain unserved.
 - Baseline A-37 finding: `on_exhaustion` is in the accepted delegation target schema but is not yet represented by the Rust producer; omission remains valid until the dispatcher is implemented.
 - Baseline A-20/A-34 finding: multiple learning names coexisted. The candidate vocabulary is now owner-accepted as LearningCandidate; no learning service/store/UI is implemented, and A-91 separately gates manual Coworker-memory metadata.
-- `V1-UI-SCREEN-CONTRACT`/`ConversationsPage` empty canvas still renders "I am Antigravity…" branding — Cluster C, **A-26** (still open).
+- A-26 historical branding mismatch is resolved in the working tree. Retain a packaged empty-state regression test.
 - Send stays disabled until qualified vs UI enabling Send for any non-empty draft — Cluster C, **A-24** (still open; code defect).
 
 **Stale (described earlier source; now corrected):**
@@ -156,7 +156,7 @@ Each row cross-references the [DOCS-REAUDIT-2026.md](DOCS-REAUDIT-2026.md) verdi
 
 **Missing (capability a rival ships but no LiteCowork owner documents as even a target):**
 
-- Synchronous human+agent **co-edit / take-control** surface (Claude Duet). Tracked as research **RV-14**; it was the one matrix row with "Doc claims it? = no". **Now owned** by the DRAFT feature package [specs/012-conversation-coedit-take-control](../specs/012-conversation-coedit-take-control/README.md) (owner decision **B-34**, PROPOSED), which maps co-edit onto an ordinary Conversation take-control / side-chat UX and creates no new durable-Task type. Claude Duet stays cited as RESEARCH (first-party URL unresolved), not asserted as fact.
+- Synchronous human+agent **co-edit / take-control** surface (independent product requirement). Tracked as research **RV-14**; it was the one matrix row with "Doc claims it? = no". **Now owned** by the DRAFT feature package [specs/012-conversation-coedit-take-control](../specs/012-conversation-coedit-take-control/README.md) (owner decision **B-34**, PROPOSED), which maps co-edit onto an ordinary Conversation take-control / side-chat UX and creates no new durable-Task type. Claude Duet stays cited as RESEARCH (first-party URL unresolved), not asserted as fact.
 
 ---
 
@@ -175,7 +175,7 @@ Each item names the rival(s) that have it, the LiteCowork parity verdict (owned 
 9. **Reusable Routines/Skills + teach-to-skill from recording.** Rivals: CCo, Dots, Grok, OWk, OCo, ODot (`has`). Verdict RESEARCH. Gate **RV-06**. Borrow: OpenWork `codemode` code-step package (REF-OPENWORK, MIT) as a reusable-work reference.
 10. **Event/condition-driven proactivity + "Needs You" triage.** Rivals: CCo, Dots, CGW, Muse, Rbt, OLm, ODot (`has`). Verdict TARGET (UX)/PARTIAL. Gate **RV-07** (relay), ON_CONDITION owner decision in Automations (**B-26**). Borrow: OpenLoomi attention/triage surface and lifecycle Rust modules (REF-OPENLOOMI, Apache-2.0, same Tauri+Rust stack); OpenDot urgent/update/quiet notification levels (REF-OPENDOT, MIT).
 11. **Notification delivery (actually send, honor channel/quiet-hours).** Rivals: Dots, CGW, Muse, ODot (`has`). Verdict TARGET. Gate **B-27**; ties to **A-27**/**A-28**.
-12. **Synchronous human+agent co-edit / take-control.** Rival: CDu (`has`); CCD side-chat (`partial`). Verdict RESEARCH. Gate **RV-14** — first-party Duet URL unresolved 2026-11-08; map onto a Conversation co-edit UX, do not assert as fact or create a new Task type. **Now owned** by the DRAFT package [specs/012-conversation-coedit-take-control](../specs/012-conversation-coedit-take-control/README.md) (owner decision **B-34**, PROPOSED), mapping take-control onto the Feature 001 cancel/quiescence path and a correlated side-chat. Borrow: OpenLoomi attention/presence Rust modules (REF-OPENLOOMI, Apache-2.0, same Tauri+Rust stack) for the truthful driver indicator; OpenDot notification levels (REF-OPENDOT, MIT); Claude Duet / Claude Code Desktop side-chat are vendor UX references only (no code reuse).
+12. **Synchronous human+agent co-edit / take-control.** CDu evidence unverified. CCD side-chat is partial. Verdict RESEARCH. Gate **RV-14** — first-party Duet URL unresolved 2026-11-08; map onto a Conversation co-edit UX, do not assert as fact or create a new Task type. **Now owned** by the DRAFT package [specs/012-conversation-coedit-take-control](../specs/012-conversation-coedit-take-control/README.md) (owner decision **B-34**, PROPOSED), mapping take-control onto the Feature 001 cancel/quiescence path and a correlated side-chat. Borrow: OpenLoomi attention/presence Rust modules (REF-OPENLOOMI, Apache-2.0, same Tauri+Rust stack) for the truthful driver indicator; OpenDot notification levels (REF-OPENDOT, MIT); Claude Duet / Claude Code Desktop side-chat are vendor UX references only (no code reuse).
 13. **Screen-understanding / audio-capture triage (consent-gated).** Rival: OLm (`has`), Muse (`partial`). Verdict RESEARCH / NO-as-default. Needs a privacy/permission owner before any target; never a default capability.
 14. **Voice / realtime audio agent.** Rivals: Dots, Muse, Grok, ODot (`partial`). Verdict DEFERRED. Gate **RV-08**.
 

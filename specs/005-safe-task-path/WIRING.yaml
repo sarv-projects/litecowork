@@ -394,3 +394,49 @@ recovery:
 # namespace/network policy probes, receipt lookup, attestation, startup recovery and the
 # packaged systemd/cgroup path remain unproven; no TARGET edge above is promoted to SERVED,
 # INTEGRATED or QUALIFIED.
+
+draft_dec12:
+  Research:
+    status: DRAFT
+    anchor: owner
+    dependencies:
+    - '003'
+    - '007'
+    - '015'
+    records:
+    - CorpusRequest
+    - CoverageGoal
+    - Inspection
+    - Claim
+    - Coverage
+    commands:
+    - create_research_corpus
+    - get_research_coverage
+    transaction: Create the request revision and worker intents atomically. Recompute distinct coverage and required
+      strata against the same snapshot before publishing.
+    recovery: Show partial counts and accessible evidence. Keep inaccessible sources visible as gaps. Offer resume
+      with a reviewed scope.
+    acceptance: Provide all but one required unit and an extra unrelated unit. A matching total must still fail manifest
+      completion.
+  Recovery:
+    status: DRAFT
+    anchor: task-runtime
+    dependencies:
+    - '001'
+    - '015'
+    - 019
+    - '023'
+    records:
+    - CheckpointTarget
+    - RestoreReview
+    - RestoreCommand
+    - RestoreReceipt
+    commands:
+    - get_checkpoint_review
+    - restore_checkpoint
+    transaction: Fence old writers before resume. Revalidate policy, digest and review expiry. Resolve uncertain Effects
+      before granting a new lease. PROGRAM targets use the invocation owner.
+    recovery: Show blocked, review required and pending separately. Restore controls remain unavailable for quarantined
+      snapshots.
+    acceptance: Race two restores against a grant change. A stale review creates no lease and late packets from an
+      old generation cannot commit.

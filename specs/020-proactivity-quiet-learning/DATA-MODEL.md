@@ -58,3 +58,9 @@ Candidates are retained for `candidate_retention_days` (default 30) after a term
 ## 6. Migration
 
 One forward-only migration (allocated v44 in docs/LITECOWORK-BUILD-TASKS.md; take the next free number if another package merges first). No backfill: existing Coworkers have no policy row and read as REVIEW_ALL; no existing Suggestion changes.
+
+## D12-SUGGESTIONS (draft review)
+
+Rank is an expiring projection over an existing suggestion version and authorized evidence. Keep the rank in memory. Drop it on source loss, expiry, principal change or Workspace switch. Exclude from backup.
+
+[Candidate records](../../docs/schemas/drafts/dec12/records.schema.json) - SuggestionRank. No migration number assigned.

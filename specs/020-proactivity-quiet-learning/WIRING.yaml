@@ -258,3 +258,20 @@ recovery:
   source_of_truth: ["event journal cursor", "LearningWorkItem", "LearningCandidate", "MemoryRecordMetadata", "Suggestion"]
   restart_action: "resume from cursor; return stale CLAIMED items to QUEUED; re-evaluate non-terminal candidates idempotently; sweep orphan payload Resources"
   ui_action: "reload projections; show skipped-learning count; never replay a notice already acknowledged"
+
+draft_dec12:
+  Suggestions:
+    status: DRAFT
+    anchor: suggestion-service
+    dependencies:
+    - '003'
+    - 009
+    - '011'
+    records:
+    - SuggestionRank
+    commands:
+    - get_suggestion_rank
+    transaction: Filter sources and compare revisions before returning a reason. No Task creation on this read.
+    recovery: Show unranked suggestions if ranking is unavailable. Remove revoked explanations before repaint.
+    acceptance: Revoke a source after ranking but before acceptance. The card disappears and the existing owner rejects
+      stale acceptance.

@@ -478,3 +478,19 @@ Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPO
 - **Scoped `GuidanceBinding` (`CA-012`):** Active skill projections derive strictly from currently authorized/available capabilities so agents never receive instructions for unauthorized or missing tools.
 - **Canonical Identity, Delivery & Media Separation (`CA-006`, `CA-011`, `CA-015`, `CA-016`):** Persist `InvocationAttribution` independently of truncated/redacted display args; separate canonical typed results from bounded agent summaries, UI charts, and verifier inputs; track `DynamicToolSettlement` (`delivery_status` separate from `effect_disposition`) so transport errors never erase confirmed external effects; validate `MediaResult` against native support, size caps, and `disclosure_policy_ref` without auto-uploading private media.
 - **Typed `CapabilityFailure`:** Every failure reports `(code, disposition: NO_EFFECT|EFFECT_CONFIRMED|EFFECT_UNKNOWN, recovery: REPLAN|REFRESH|REQUEST_APPROVAL|DISCOVER_ALTERNATIVE|RECONCILE|STOP)`.
+
+
+## December 12 review — proposed checks
+
+Keep LiteSPM responsible for package mutation. Resolve A-77 against a selected published schema and live handshake before integration. Approve exact host and plan digest, verify health and rollback. Rebuild activation per session with version and scope checks. Use stable capability identities and collision-checked native aliases. Refresh changed tools without resetting Chat.
+
+See [Programmable capability execution](PROGRAMMABLE-CAPABILITY-EXECUTION-LLD.md).
+
+
+## December 12 implementation review
+
+Bind package identity to an independent session activation. An installation receipt carries no use grant. See [delivery details](V1-LITESPM-EXTENSION.md).
+
+## Personal work review (2026-12-12)
+
+Qualify each operation per agent and account. Generated tools and taught Skills require isolated review, installation evidence and fresh grants. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

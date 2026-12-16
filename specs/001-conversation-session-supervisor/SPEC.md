@@ -267,7 +267,9 @@ SCHEMAS.md caps ConversationContextPackage at 1,024 messages and 4 MiB. API.md c
 
 ### 7.6 Presentation
 
-Use the existing durable Conversation presentation snapshot/upsert cursor, Tauri bridge, bounded backpressure and resumable UI reducer. The current daemon code emits bounded `turn.delta` and `turn.settled` transient frames on the single-Conversation stream; these are CODE evidence, not packaged, live-provider or USER qualification. `rich.draft` remains a target frame and has no current producer. Any provider deltas are transient frames correlated to Workspace/Conversation/turn/retry and monotonic sequence, bounded/coalesced/redacted, never DomainEvents/messages/replicated content. A sequence gap requires replay or discard/resync. A committed AGENT message supersedes deltas.
+Use the existing durable Conversation presentation snapshot/upsert cursor, Tauri bridge, bounded backpressure and resumable UI reducer. The current daemon code emits bounded `turn.delta` and `turn.settled` transient frames on the single-Conversation stream; these are CODE evidence, not packaged, live-provider or USER qualification. `rich.draft` remains a target frame and has no current producer. Any provider deltas are transient frames correlated to Workspace/Conversation/turn/retry/**AgentSession** and monotonic sequence, bounded/coalesced/redacted, never DomainEvents/messages/replicated content. A sequence gap requires replay or discard/resync. A committed AGENT message supersedes deltas.
+
+**Session correlation (user-delegated execution direction, 2026-12-11; EXEC-01/A-94):** `turn.delta` and `turn.settled` carry the required LiteCowork `agent_session_id` of the attempt (never a native/provider session handle) through `operator-stream.schema.json`, `docs/API.md`, the daemon publisher and the UI reducer, which fences foreign-session frames out instead of concatenating them. `turn.settled` additionally carries the optional closed `recovery_state: "STOP_UNCONFIRMED"` when a Stop's quiescence was never observed (001-T07/EXEC-02); the durable turn remains `CANCEL_REQUESTED`. This resolves the locked-contract inconsistency recorded as A-94/A-92 for implementation; it is not owner ratification or provider qualification.
 
 **Latest-turn activity recovery (user-delegated direction, 2026-11-19; A-108):** the authenticated Conversation presentation snapshot carries an additive nullable `activity_turn` identity tuple for the latest Conversation turn: `turn_id`, `retry_ordinal`, and closed lifecycle `status`. It is read in the same owner-authorized SQLite snapshot as the Conversation projection and contains no provider-native identity. The desktop uses that exact tuple to reload the latest turn's durable REPORTED activity even after a successful terminal turn and process restart. The existing active and retryable turn projections remain authoritative for Stop and Retry; `activity_turn` is read-only presentation metadata and does not imply an Effect, verified file change, or live permission state. Live `turn.activity` frames merge only with the exact matching tuple. This implements the existing AC-029 restart requirement without a new aggregate, event, migration, or per-turn activity schema.
 
@@ -544,3 +546,10 @@ remain governed by `docs/ACCEPTANCE-AND-E2E-PLAN.md` and Feature 019.
 | Stick-to-bottom autoscroll (P-04, owner approval 2026-11-09) | NATIVE-COMPOSER-LLD, V1-UI-SCREEN-CONTRACT | 001-T26 | AC-030 |
 | Native permission prompts inline and in Needs You (P-09, owner approval 2026-11-09, with Feature 002) | TRUST, AGENT-CONTROL | 001-T27 | AC-031 |
 | Cross-layer trace, docs sync and VERIFIED transition | AGENTS.md section 4, IMPLEMENTATION-STATUS | 001-T21 / 001-T22 / 001-T28 | AC-001 to AC-031 |
+
+
+## December 12 review — proposed checks
+
+Replay committed settlement then delayed warning. Inject a foreign settlement before first delta. Preserve valid text and committed history in both reducer and packaged UI.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — CH01, CH02, CH12, CH14, CH18, CH21, CH22.

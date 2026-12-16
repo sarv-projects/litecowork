@@ -822,3 +822,12 @@ replace Task/Plan/Attempt/Effect/Evidence/Trust authority.
 ## V1 product, implementation and UI crosswalk
 
 The V1 delivery crosswalk is [docs/V1-DESIGN-INDEX.md](docs/V1-DESIGN-INDEX.md). Current source evidence and release gates are in [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md). Detailed screen and interaction behavior is owned by [docs/V1-UI-SCREEN-CONTRACT.md](docs/V1-UI-SCREEN-CONTRACT.md), with endpoint and event contracts under docs/schemas/. These indexes do not create new Core domains. Preserve Task, Attempt, AgentSession, Environment, Effect, Grant and Evidence authority. A Tauri WebView is not a Chrome execution engine; browser automation needs a qualified provider, separate browser Environment and human-control lease. No route, event or UI affordance is qualified merely because it appears in a design document.
+
+
+## December 12 review — proposed checks
+
+Recommendations are derived from scoped Context and Learning evidence. Automation owns scheduling. Task owns admission, progress and recovery. Capability Invocation owns bounded program calls. Conversation, Task and program checkpoints preserve different state. Clients reuse the same Runtime and package authorities. Remote continuity remains post-V1. See the [design crosswalk](docs/UPGRADE-CROSSWALK-2026-12.md).
+
+## Personal work review (2026-12-12)
+
+[Coverage and A-22 source correction](docs/PERSONAL-WORK.md) and [execution design](docs/PERSONAL-WORK-LLD.md) extend existing owners. Local execution requires a live host. External assistant connectors remain deferred.

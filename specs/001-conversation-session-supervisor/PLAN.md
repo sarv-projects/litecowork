@@ -119,3 +119,6 @@ Stop immediately on unresolved binding, missing handshake proof, unexpected prov
 
 SPEC status is ACCEPTED/LOCKED (2026-11-09): B-01 to B-10 are accepted, the first tuple is fixed as Windows x64 + OpenCode v2.0.32, and the B-04, B-07 and B-09 caveats are binding conditions on T02/T06, T05 and T03. The implementation task must name the accepted spec revision and SHA, exact clean worktree, first task ID and exact acceptance command. No commit/push is included in this plan.
 
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

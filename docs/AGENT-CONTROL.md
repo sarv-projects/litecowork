@@ -1415,3 +1415,19 @@ A hosted agent provider is reached only through the existing `Connection` /
 Rule of thumb for implementers: if LiteCowork can start it, it is Axis A; if the provider
 starts it, it is Axis B. Both must satisfy the same Trust, egress, secret, and effect
 truthfulness rules.
+
+
+## December 12 review — proposed checks
+
+Discover shows installed, authenticated, connected, Chat-ready and Task-ready independently. Matchmaker returns explanations and exclusions after filtering by current execution profile. Connect the existing advisory engine to an authenticated read projection. A selection still needs fresh admission. An OAuth callback updates only its originating binding.
+
+See [Account eligibility and consumption](USAGE-ENTITLEMENT-GRAPH-LLD.md).
+
+
+## December 12 implementation review
+
+Recheck descriptor digest and expiry before dispatch. Re-probe after a host configuration change. See [delivery details](V1-BYOA-ROUTES.md).
+
+## Personal work review (2026-12-12)
+
+Qualify each operation per agent and account. Generated tools and taught Skills require isolated review, installation evidence and fresh grants. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

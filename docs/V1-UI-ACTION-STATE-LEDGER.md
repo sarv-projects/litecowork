@@ -164,3 +164,8 @@ New tab now uses the A-152 search field and Terminal, Changes, Side chat, Files 
 | + → Computer / Terminal / Changes / Activity / Canvas | Disabled readiness row; no owner invocation | These do not create tabs in this build: Computer has no capture/input path, Terminal has no served PTY, and other views lack their owning source. No fake view or action is exposed. |
 
 The cross-layer screen behavior and acceptance path are in specs/008-workbench-browser-terminal-computer/contracts/ui-behavior.md and task T30. This is only CODE/UI shell behavior; no OpenAPI, event, MCP, schema, migration, Computer provider, input lease or service wiring is added. Live Computer auto-selection requires a real LIVE owner projection plus separate local-view consent. The persistent Take over/Stop run strip remains an unserved owner journey and cannot be inferred from the resize or open-pane state.
+
+
+## December 12 review — proposed checks
+
+Settlement review for 001/016. Correlate Workspace, Conversation, turn, retry and authenticated session before advancing fences. When the binding is unknown, reconcile against the authoritative snapshot before deciding. A late unconfirmed stop cannot supersede committed history. Show retained partial text explicitly as incomplete. Test settlement before delta, duplicate delivery, new retries and reconnect.

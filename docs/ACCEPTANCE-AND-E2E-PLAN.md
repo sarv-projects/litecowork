@@ -152,3 +152,8 @@ The [Runtime and Worker Lifecycle](RUNTIME-LIFECYCLE.md) contract explicitly say
 When the owner domains define and implement that protocol, its acceptance journey must use the actual packaged Operator and Runtime and include at least: idle stop; active admitted Task/Attempt; a dispatched but unresolved external Effect; outstanding ExecutionLease and EnvironmentControlLease; capability/provider references; child process that outlives its parent; pending cleanup; simultaneous stop/update requests; admission racing with drain; crash/timeout; and restart/recovery. Assert that new admission is fenced, admitted work is reconciled according to its owner contract, external side effects remain UNKNOWN until proven, leases/references are fenced or released by their owners, and update/install does not proceed without positive quiescence evidence. The UI must explain what is still running or unknown and offer a safe retry path.
 
 DeepSeek Harness's admission-lock/drain/reinspect/graceful-ack sequence is a research reference in [DESKTOP-REFERENCE-IMPLEMENTATION-AUDIT.md](DESKTOP-REFERENCE-IMPLEMENTATION-AUDIT.md), not a LiteCowork acceptance pass. This gate does not imply that a stop/update API, handler or implementation exists.
+
+
+## December 12 review — proposed checks
+
+For the [crosswalk](UPGRADE-CROSSWALK-2026-12.md) record fixture, build, OS, adapter, auth route, actual control and receipt, denial, interruption and recovered result. Test foreground switching, account callbacks and tool refresh while another Task runs. Compare history, approvals and artifacts after restart. Run the [desktop experiments](DESKTOP-PERFORMANCE-BUDGETS.md) separately from journey qualification.

@@ -44,3 +44,9 @@ One additive migration, `docs/schemas/sqlite-v40.sql` (TASKS T01; see the Migrat
 - Current preview media support is broader than edit: Markdown, CSV/TSV, JSON, XML and YAML can be safely previewed; only `text/plain` is accepted by the user text-version append.
 - Native `Save As` reads one exact MANAGED_BLOB version up to 10 MiB and writes locally. It has no persisted ExportReceipt and does not alter Artifact/Resource version/event history.
 - Office readiness probes and UI accepted upload extensions do not imply Artifact parser/editor/export support.
+
+## D12-FORMATS (draft review)
+
+Keep immutable report references per Workspace, artifact version, engine and profile. Attach evidence to the exact content digest. Remove cached previews on revocation and preserve validation evidence only with its authorized revision.
+
+[Candidate records](../../docs/schemas/drafts/dec12/records.schema.json) - FormatReport, FormatCheck. No migration number assigned.

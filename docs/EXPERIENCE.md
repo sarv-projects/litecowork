@@ -1093,3 +1093,7 @@ first and exposes commands/tool JSON only on inspection.
 ## V1 screen and interaction ownership
 
 Detailed shell, Settings, sidebar and Workbench behavior is defined in DESKTOP-SHELL-LLD.md and V1-UI-SCREEN-CONTRACT.md. Native chat and model/effort selection are defined in NATIVE-COMPOSER-LLD.md. Browser modes, profile imports and takeover are defined in CHROME-BROWSER-LLD.md. Normalized rendering and fallback behavior are defined in RENDERING-CONFORMANCE-LLD.md. The desktop Workbench is visible by default in the desktop layout; the user may persist a per-Workspace collapsed preference. Restore layout preference only, never stale provider handles, leases or authority. A Tauri WebView preview is not native Chrome automation. Current implementation boundaries are in IMPLEMENTATION-STATUS.md.
+
+## Personal work review (2026-12-12)
+
+Pinned Automation admission checks ACTIVE inside SQLite. Verify pause races, owner exceptions and waiting work independently. A scheduled READY Task still needs execution and verification. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

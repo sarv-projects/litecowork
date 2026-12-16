@@ -259,3 +259,18 @@ recovery:
   source_of_truth: ["UpdateAttempt record", "installed version", "daemon startup blockers"]
   restart_action: "settle interrupted UpdateAttempt; daemon runs forward-only migration or reports DEGRADED with a startup blocker"
   ui_action: "show last attempt result and Retry"
+
+draft_dec12:
+  Performance:
+    status: DRAFT
+    anchor: existing-gates
+    dependencies:
+    - '011'
+    records:
+    - PerformanceRun
+    commands: []
+    transaction: Compute p95 from retained samples. A valid report can fail its budget. Keep warm, cold and external
+      provider metrics separate.
+    recovery: Publish measurements and failed thresholds in the release report. No production IPC or telemetry.
+    acceptance: Run undersized and over-budget fixtures. Reject only the malformed sample set at schema validation
+      and retain the slow result.

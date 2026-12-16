@@ -442,3 +442,12 @@ For each task append a row when it closes: task, code revision (SHA), exact comm
 
 | Task | Revision | Command | Result | OS/build | LiteSPM pin / host | Class | Reviewer |
 |---|---|---|---|---|---|---|---|
+
+
+## December 12 review evidence
+
+- [x] Compare the 13 published tool input schemas with local development handshakes. This proves schema agreement only.
+- [ ] Prove Runtime child identity and enforce startup time, byte limits, cancellation and drift rejection.
+- [ ] Upstream host-only setup preview, exact target and authenticated human approval without marketplace extras.
+- [ ] Run B-37 Windows skill install and independent readback before any broader lifecycle claim.
+- [ ] Qualify reconciliation after a lost reply and restore after user configuration edits.

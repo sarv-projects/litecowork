@@ -358,3 +358,12 @@ Read from CONNECTORS-WORKFLOWS, CAPABILITY-INVOCATIONS, CAPABILITY-FABRIC, and N
 | Expiring access/refresh token custody and rotation | TRUST, CONNECTORS-WORKFLOWS | 006-T03, T05, T06 | AC-020, AC-022 | Keyring-only custody, atomic rotation, expiry and restart tests |
 | Local disconnect vs GitHub authorization revoke | CONNECTORS-WORKFLOWS | 006-T11, T13 | AC-021 | Local fence/delete and truthful owner-action UI tests |
 | Durable staged SecretRef cleanup and ambiguous-refresh recovery | TRUST, CONNECTORS-WORKFLOWS | 006-T01, T03, T05, T06, T14 | AC-022 | Crash boundary, cleanup retry and no-refresh-replay tests |
+
+
+## December 12 review — proposed checks
+
+Connect an account while another Task streams. Verify no unrelated cancellation or reload and deny unapproved writes.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — supporting journey checks.
+
+**A-80 resolution (USER-DELEGATED DECISION RECORDED 2026-12-15):** the Task-scoped golden write requires an admitted Environment (Linux-first; Windows Task-write unavailable until B-35). Connection/read evidence rows remain per-OS and do not imply the Windows Task prerequisite. Attempt-scoped golden-write approvals fail closed until attempt-scoped Effect admission is mounted. Formal Trust/Environments owner ratification remains pending; this is delegated internal direction, not acceptance or qualification.

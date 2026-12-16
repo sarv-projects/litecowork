@@ -742,3 +742,7 @@ local-only work.
 If a cloud TriggerHost is later introduced, it must use the existing authenticated
 Runtime/Workspace binding, host epoch, cursor transfer and fencing contracts rather than
 gaining authority merely because the relay is hosted.
+
+## Personal work review (2026-12-12)
+
+Exclusive input ownership and redacted takeover require a live authorized host. Remote continuity and inbound assistant access remain deferred. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

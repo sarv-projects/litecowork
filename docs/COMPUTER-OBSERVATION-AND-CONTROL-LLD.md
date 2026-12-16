@@ -145,3 +145,7 @@ Before implementation: owners reconcile Desktop attachment identity, desktop-vs-
 - [VS Code terminal profiles](https://code.visualstudio.com/docs/terminal/profiles): explicit platform profiles and separate automation shell are useful UX references; they do not authorize host-agent access.
 
 No upstream source or implementation was imported. Existing pinned browser-use, OpenHands and DeepSeek references in Feature 008 remain browser/terminal research only; they do not establish a working whole-laptop provider.
+
+## Personal work review (2026-12-12)
+
+Exclusive input ownership and redacted takeover require a live authorized host. Remote continuity and inbound assistant access remain deferred. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

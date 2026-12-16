@@ -35,3 +35,7 @@ Migration v32 (`docs/schemas/sqlite-v32.sql`, TASKS T05 storage layer, shipped 2
 - `python3 .specify/scripts/validate_feature_package.py`
 - B-34 and the RV-14 no-vendor-claim constraint: owner-accepted 2026-11-09
 - TASKS.md commands and the take-control race, side-note exclusion, restart and single-flight cases
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

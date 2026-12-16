@@ -211,3 +211,7 @@ See V1-WORKFLOW-EVENT-LLD.md for cross-module retry/ambiguity table and CHROME-B
 ## Desktop Host/update recovery comparison - 2026-10-31
 
 The [Desktop Reference Implementation Audit](DESKTOP-REFERENCE-IMPLEMENTATION-AUDIT.md) records DeepSeek Harness's admission-lock, bounded drain, post-drain task reinspection and positive Host-shutdown acknowledgement as a reference sequence. Apply the existing recovery rule here: unknown/ambiguous Effects remain unresolved, process exit is not proof of external settlement, and retry is allowed only after owner-specific reconciliation. LiteCowork's Runtime stop still lacks integrated Task/Attempt, Effect, lease and capability-host settlement; this reference does not mark that gap closed or authorize an update API.
+
+## Personal work review (2026-12-12)
+
+Bind decisions to the exact reviewed payload and recheck before dispatch. Reconcile unknown outcomes before retries. Notification delivery never grants authority. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

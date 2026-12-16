@@ -51,3 +51,32 @@ PROPOSED only; see the matching section in [TASKS.md](TASKS.md). Nothing here ch
 - **P-38 Login-shell PATH-class capture for agents launched from a Linux desktop entry** (touches this package; row owned by package 002). Class **OWNER (open; not ADOPT, ADAPT or REJECT yet)**. Design impact if accepted: T07 and T13 of package 002; package 005 Environment admission. CONFLICT with environment scrubbing (A-58): stays open. Deferral: Blocked on the owner decision. Then a Linux desktop-entry launch test. Upstream: [src/login-shell-environment.ts](https://github.com/deepseek-ai/deepseek-harness/blob/fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159/apps/desktop/src/login-shell-environment.ts). Study: [desktop study](../../docs/DEEPSEEK-HARNESS-DESKTOP-DEEP-DIVE-2026-11.md) Section 14 (row P-38 and the conflict note).
 - **P-27 durable run record plus process-group liveness fence** (ADAPT): see TASKS.md PROP-P27 / plugin lessons. Study: [plugin study](../../docs/DEEPSEEK-HARNESS-PLUGIN-ARCHITECTURE-DEEP-DIVE-2026-11.md) Sections 2, 3 and 8. Upstream: [operations.ts](https://github.com/deepseek-ai/deepseek-harness/blob/fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159/packages/boot/plugin-manager/src/operations.ts), [run-tree.ts](https://github.com/deepseek-ai/deepseek-harness/blob/fcc0ad462172522aaf5c93a7b2e01f6b9f0b0159/packages/boot/plugin-manager/src/run-tree.ts).
 
+
+## D12-RESEARCH (draft review)
+
+Dependencies - 003, 007, 015. Create the request revision and worker intents atomically. Recompute distinct coverage and required strata against the same snapshot before publishing.
+
+Before rollout verify the [draft integration checks](../../docs/schemas/drafts/dec12/README.md), then exercise the UI acceptance case on a packaged build. On rollback prevent new admissions, reconcile pending receipts and preserve committed results. No owner approval or status change.
+
+## D12-RECOVERY (draft review)
+
+Dependencies - 001, 015, 019, 023. Fence old writers before resume. Revalidate policy, digest and review expiry. Resolve uncertain Effects before granting a new lease. PROGRAM targets use the invocation owner.
+
+Before rollout verify the [draft integration checks](../../docs/schemas/drafts/dec12/README.md), then exercise the UI acceptance case on a packaged build. On rollback prevent new admissions, reconcile pending receipts and preserve committed results. No owner approval or status change.
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.
+
+
+## Q02 proposal review checkpoint
+
+The read-only proposal panel projects the current Task spec revision, planning session, ordered objectives and logical dependencies. Invalidate the snapshot on API identity, version, spec revision, retry or offline change. An empty lookup has no metadata. A current record has 1 to 100 steps and a nonblank session. Reject malformed stored data on write and read. Preserve a distinct unavailable state. The review never confers execution authority.
+
+The desktop submission builder maps dependencies to depends_on_logical_keys and requires a complete acyclic graph with unique keys. It preserves the submitted order and sends no claimed producer. A preview without keys can be viewed but cannot be submitted. Before enabling acceptance, resolve the exact reviewed revision and content against trusted producer evidence in the daemon, enforce planning isolation, resolve capabilities and acceptance criteria from the authoritative plan, persist the plan and steps atomically and verify replay after restart. HTTP 503 remains the expected admission response until then.
+
+Regression checks live in scripts/test_plan_review.py, the plan_proposal_store Rust tests and the UI task-execution-state, plan-submission and proposed-plan-render suites. This checkpoint does not establish packaged qualification.
+
+## Q02 review metadata
+
+Staging and owner lookup preserve required_capabilities and acceptance_criteria per step, including resource scope and evidence requirements. Each array is required even when empty and bounded to 32 entries. Older incomplete local records require a fresh proposal. The desktop displays requirement summaries, operation IDs and mandatory or optional criteria, and retains nested values through request conversion. It does not grant these capabilities. The server must compare authoritative scope and fresh producer proof before enabling acceptance. Full scoped approval and planning isolation remain open.

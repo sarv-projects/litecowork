@@ -84,3 +84,7 @@ Each capability is proven by a user journey, not by a route registration or a UI
 | 12 | Back up and restore a Workspace | [017](../specs/017-data-portability-backup-restore/README.md) | E2E-12 |
 
 The relay (E2E-02 extension), history (E2E-14), Task steer and delegate (E2E-15), usage and support bundle (E2E-16), quiet learning (E2E-17) and the V1 go/no-go (019-T23, all rows) journeys extend this set; the adopted E2E-14..E2E-17 IDs are tracked in [ACCEPTANCE-AND-E2E-PLAN.md](ACCEPTANCE-AND-E2E-PLAN.md).
+
+## Personal work review (2026-12-12)
+
+Local Ask, Work and recurring watches share the existing owners. Device-off execution and inbound ChatGPT or Claude connectors remain deferred to 021/027. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

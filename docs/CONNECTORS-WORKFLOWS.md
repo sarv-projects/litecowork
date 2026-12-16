@@ -1025,3 +1025,6 @@ framework code remain in adapter/provider packages, never in Task domain crates.
 
 V1-FUNCTION-FILE-CATALOG.md and DESKTOP-SHELL-LLD.md enumerate connection lifecycle, Settings/Discover state and task-time repair. LiteSPM owns package installation and lifecycle, LiteCowork owns authorized Task-scoped capability; installed/connected/assigned/ready/granted/invoked must display differently. Test one real read/write/trigger provider before broad catalog claims. Existing connection/auth/event relay designs remain normative.
 
+## Personal work review (2026-12-12)
+
+Bind decisions to the exact reviewed payload and recheck before dispatch. Reconcile unknown outcomes before retries. Notification delivery never grants authority. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

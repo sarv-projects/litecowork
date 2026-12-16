@@ -62,3 +62,11 @@ Keyboard reachable controls with visible focus; card actions grouped with an acc
 | Accept TASK idea | Ideas card Accept | `accept_suggestion_task` | accept-task | If-Match, idempotency | acceptance receipt, `suggestion.resolved.v1` | replay returns REPLAYED | T07, T15 |
 | Remember this | Message action | `record_message_feedback` | feedback | owner, Coworker ACTIVE, idempotency | `learning.candidate.created.v1` | resume work item | T09, T11 |
 | Undo | Notice Undo | `revoke_learned_memory` | memory revoke | If-Match | `learning.memory.revoked.v1` | context excludes after restart | T10, T11 |
+
+## D12-SUGGESTIONS (draft review)
+
+Show unranked suggestions if ranking is unavailable. Remove revoked explanations before repaint.
+
+- Home / Inspect reason via `get_suggestion_rank` returns `SuggestionRank`. On failure, suggestion unavailable.
+
+Acceptance check - Revoke a source after ranking but before acceptance. The card disappears and the existing owner rejects stale acceptance.

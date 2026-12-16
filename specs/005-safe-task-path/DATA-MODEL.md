@@ -65,3 +65,15 @@ The private repository/worktree is Runtime-owned Environment state, not a new Wo
 - The 2026-11-25 held-runner probe checks the exact live tmpfs capacity with `fstatfs`, checks writable aliases share its device, tests root/staged-input create denial with `EROFS`, and uses only small removable canaries. The requested storage maximum is rounded down to a kernel page so the actual mount cannot exceed it. Full-cap `ENOSPC` is deliberately tested only in a separate small disposable scope to avoid consuming a production Attempt's memory budget. This is CODE in WSL, not managed-provider attestation or qualification.
 - `IsolationAttestation` is Runtime-local private evidence and cannot be accepted from a UI, Operator, Agent, or provider request.
 - Owner-directed revision 1.1 resolves A-70/A-87/A-88/A-90 for implementation; review remains pending. Source has not yet been updated to bind Task AgentSessions to an Environment, persist the typed Effect target, or connect Task Attempt admission to mediated file dispatch.
+
+## D12-RESEARCH (draft review)
+
+Each corpus revision freezes its source selection and rubric. Use one cluster per revision for current coverage. Retain claim history in versioned evidence, keyed by unit revision and span. Revoke cached excerpts when access ends. Export only allowed evidence.
+
+[Candidate records](../../docs/schemas/drafts/dec12/records.schema.json) - CorpusRequest, CoverageGoal, Inspection, Claim, Coverage. No migration number assigned.
+
+## D12-RECOVERY (draft review)
+
+Scope owner references by layer and Workspace. Snapshot digest and generation are immutable. Keep handles local, quarantine incompatible snapshots and preserve evidence. Exclude resume authority from exported data.
+
+[Candidate records](../../docs/schemas/drafts/dec12/records.schema.json) - CheckpointTarget, RestoreReview, RestoreCommand, RestoreReceipt. No migration number assigned.

@@ -204,3 +204,23 @@ external_boundaries:
     input_trust: "os-service"
     timeout: "finite; stale after cutoff"
     retry: "next refresh; UNKNOWN meanwhile"
+
+draft_dec12:
+  Usage:
+    status: DRAFT
+    anchor: usage-reader
+    dependencies:
+    - '002'
+    - '005'
+    - '010'
+    records:
+    - EntitlementView
+    - Constraint
+    - Balance
+    commands:
+    - get_binding_entitlement
+    transaction: Read is advisory. Admission serializes against all affected windows including other Workspaces sharing
+      an account. Reject incompatible units and stale consent.
+    recovery: Separate unknown, estimated and confirmed. Pending reconciliation prevents automatic paid fallback.
+    acceptance: Race two six-unit requests on an eight-unit pool across Workspaces. At most one wins. A lost receipt
+      keeps its hold.

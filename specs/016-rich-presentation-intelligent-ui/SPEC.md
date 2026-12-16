@@ -518,3 +518,10 @@ Feature 016 cannot be VERIFIED until the semantic answer, rich renderer, interac
 | Remember/Forget answer state | Presentation/Storage/011/014/017 | T22 | AC-025/026/040 |
 | Saved View Artifact and Library | Feature 007, Presentation, Storage | T23 | AC-028, 033-036, 040/041 |
 | Packaged release qualification | Feature 019, Product and repository owner | T16/T24 | AC-001-041 |
+
+
+## December 12 review — proposed checks
+
+Translate compatible A2UI or AG-UI data into RichPresentation after review. Test L1 cards, citations, charts, maps, math and timelines, L2 quizzes, flashcards, forms, simulations and filters, L3 validated generated layouts, L4 brokered edits and actions, L5 live intervention. Include code diagnostics, evidence tables, calendars, editable grids and previews. Verify declarative fallback and isolated MCP Apps separately.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — CH15, CH16, UI01, UI02, UI04, UI05, UI06, UI07, UI08, UI09, UI10, UI11, UI12, UI13, UI14, UI15, UI16, UI18.

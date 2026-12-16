@@ -832,3 +832,14 @@ Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPO
 - **Capability Evolution Laboratory (`CapabilityEvolutionCandidate`):** Generalize learning from single workflows to versioned capability compositions, agent-created candidate packages, and presentation templates (`Discovered -> Proposed -> Sandboxed -> Evaluated -> AwaitingApproval -> Active -> Suspended -> Retired`). Promotion requires held-out evaluation against baseline and human review; learning never modifies trusted core code or enlarges permissions implicitly.
 - **Semantic Procedure Compiler (`ProcedureStep`):** Compile explicitly authorized demonstrations into typed steps (`DETERMINISTIC`, `CAPABILITY`, `NATIVE_AGENT`, `HUMAN`) with preconditions, postconditions, and failure policies — upgrading fragile GUI clicks to structured API/document operations when semantic equivalence is proven.
 - **Continuous `ObjectiveReadiness` & `RepairProposal` (`DEC-14`):** Deterministically monitor accepted objectives for stale dependencies, version drift, and blockers without continuous LLM polling; predicted `IntentHypothesis` requires explicit confirmation unless covered by pre-existing scoped authority; `RepairProposal` executes strictly as ordinary authorized Tasks and Effects.
+
+
+## December 12 review — proposed checks
+
+Use existing candidates for consolidation and demonstration-derived procedures. Show provenance, competing facts, proposed removals and confidence. Rejecting a preview preserves prior memory. Measure retrieval against corrected, expired and revoked facts after restart.
+
+See [Recommendations and memory review](PERSONAL-INTELLIGENCE-LLD.md).
+
+## Personal work review (2026-12-12)
+
+Pinned Automation admission checks ACTIVE inside SQLite. Verify pause races, owner exceptions and waiting work independently. A scheduled READY Task still needs execution and verification. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

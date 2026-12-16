@@ -489,3 +489,10 @@ Use the screenshots as information-hierarchy reference, not exact styling. On de
 
 For V1, only expose primary actions whose exact implementation is qualified on the declared native OS/Runtime. Unserved install/update/auth/descriptor operations remain absent or visibly unavailable with the dependency. ACP registry metadata never generates a shell install command. The current state described in §4 remains the implementation truth until code, OpenAPI, schemas, storage, UI and tests are promoted together.
 
+
+
+## December 12 review — proposed checks
+
+Prove factory and matrix agree with actual native execution. Recheck sign-in and session lifecycle separately per route.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — A01, A02, A03, A04, A05, A06, A07, A08, A09, A10, A12, CH09, CH19, U15.

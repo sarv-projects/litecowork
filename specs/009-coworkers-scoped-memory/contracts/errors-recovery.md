@@ -8,7 +8,7 @@ For the delegation-source revision (T19), a missing current API field, an invali
 
 - Workspace mismatch and malformed identity/body fail closed.
 - Stale Coworker/Workspace version or conflicting idempotency replay returns a conflict; reload the current head before preparing a new command. An exact retry reuses the original idempotency key and request payload.
-- Target: PAUSED must fence new proactive/scheduled admission while an explicit owner Task may name a PAUSED Coworker when Task admission permits it. Current code does not fully enforce that target: already-enabled Automations are not rechecked by TriggerHost at occurrence settlement, while the Home composer blocks owner Tasks that the target allows. See register A-22; do not report PAUSED as a complete admission fence.
+- Target: PAUSED must fence new proactive/scheduled admission while an explicit owner Task may name a PAUSED Coworker when Task admission permits it. Current code does not fully enforce that target: SQLite Automation Task admission rechecks ACTIVE for the pinned Coworker, while the Home composer blocks owner Tasks that the target allows. See register A-22; do not report PAUSED as a complete admission fence.
 - ARCHIVED Coworkers cannot become new Task origin; archive is rejected while the owning aggregate reports blocking active work.
 - GET `/v1/coworkers/{id}/presence` currently returns 503 `DEPENDENCY_UNAVAILABLE` after confirming the Coworker exists. The UI must show live availability unavailable; retrying the same GET cannot create the missing Task/UserRequest/Attempt/Runtime projections.
 

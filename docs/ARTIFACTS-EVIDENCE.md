@@ -406,3 +406,7 @@ Extends this owner per [`EXTRAPOLATED-PLATFORM-ARCHITECTURE-2026-11.md`](EXTRAPO
 
 - **Living Computational Artifacts (`ArtifactDependencyEdge`):** Model immutable revision-pinned edges `(dependent_revision, dependency_revision, selector?, kind: SOURCE|TRANSFORM|CALCULATION|CLAIM|PRESENTATION, recomputation: DETERMINISTIC|NATIVE_AGENT|MANUAL, invalidation_policy)` over existing `Artifact` and `Resource` owners. Detect cycles, invalidate only affected sub-nodes on source change, run deterministic recomputations without invoking an LLM, and always produce a new reviewed candidate version rather than silently mutating historical artifacts.
 - **Cross-Agent Evidence Challenge (`EvidenceChallenge`):** Allow an independent agent or verifier to challenge a recorded claim (`target_claim_id`, `reason`, `contradicting_evidence`, `proposed_verification?`), creating a formal verification requirement rather than letting agents debate endlessly without evidence.
+
+## Personal work review (2026-12-12)
+
+Surface the active sources, waiting reason, next check and verified outputs. Preserve focus on review and expose sensitive payloads only inside authenticated views. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

@@ -339,3 +339,10 @@ Read from WORLD-RESOURCES, CONTEXT, and STATE-MACHINES.
 | Persisted ContextAttachment | CONTEXT, STORAGE | 003-T09 | AC-018 | Persistence and restart test |
 | Revoke-during-send fence | CONTEXT, WORLD-RESOURCES, FAILURE-RECOVERY | 003-T13 | AC-019 | Revoke-during-send race test |
 | Context Debugger surface (P-15, owner approval 2026-11-09) | CONTEXT, PRESENTATION-RUNTIME | 003-T17 | AC-020 | Context Debugger render and restart test |
+
+
+## December 12 review — proposed checks
+
+Revoke a pinned source mid-turn. Confirm future retrieval excludes it and the disclosure inspector explains the difference.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — CH08, K05, K10, K12, K13, K14.

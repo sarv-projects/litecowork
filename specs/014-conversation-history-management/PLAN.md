@@ -99,3 +99,7 @@ Stop on any content readable after the tombstone, any cascade delete of Tasks, A
 ## 9. Handoff
 
 Implementation starts only after 014-T01 records owner acceptance. The first implementation task must name the accepted revision and SHA, the clean worktree and the exact command.
+
+## Cross-feature qualification review
+
+Map this package to the [personal work journeys](../../docs/PERSONAL-WORK.md) and [execution tests](../../docs/PERSONAL-WORK-LLD.md) before promotion. These proposals do not change package approval or qualification.

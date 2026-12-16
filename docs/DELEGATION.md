@@ -915,4 +915,14 @@ Workspace DelegationProfile CRUD/revision/duplicate/disable/archive, immutable r
 ## V1 detailed design integration — 2026-10-12
 
 V1-WORKFLOW-EVENT-LLD.md defines cross-agent bounded portable Task envelope, versioned worker choice, explicit handoff and stop criteria. Native subagent/@ semantics remain owned by the harness and are not automatically LiteCowork host child Tasks. The end-user selected AgentBinding is not permission to migrate another provider's private session state. Verify result against acceptance independent of worker claim.
-
+
+
+## December 12 review — proposed checks
+
+Before handoff freeze old lead writes, verify scoped context, worker allowlist, remaining budget and expected resource head. Transfer one execution lease with a new generation. Reject stale results, rebase conflicting changes only after review and stop repetitive failures. Comparison runs use independent contexts and no implicit write authority.
+
+See [Recovery, activation and handoff](PORTABLE-EXECUTION-CHECKPOINT-LLD.md).
+
+## Personal work review (2026-12-12)
+
+Pinned Automation admission checks ACTIVE inside SQLite. Verify pause races, owner exceptions and waiting work independently. A scheduled READY Task still needs execution and verification. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.

@@ -103,3 +103,15 @@ LiteCowork must qualify these as distinct route types. “Use Claude Code as Cla
 
 - OpenAI, [Sign in with ChatGPT Terms](https://openai.com/policies/sign-in-with-chatgpt-terms/) (published 2026-09-29), and [Service Terms](https://openai.com/policies/service-terms/).
 - Anthropic, [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) and [Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview), checked 2026-10-25.
+
+
+## December 12 review — proposed checks
+
+For every route record policy URL, retrieval date, effective window, eligible integration, region, client type and review expiry. Recheck S001–S004 from the source register before enrollment. Shared ChatGPT/Codex rollout does not establish an individual balance. Participating app usage and credit consent are separate. Native Claude sign-in cannot be assumed portable to an embedded SDK. A named Google pilot cannot establish LiteCowork eligibility. Invalidate stale eligibility before automatic selection.
+
+See [Account eligibility and consumption](USAGE-ENTITLEMENT-GRAPH-LLD.md).
+
+
+## December 12 implementation review
+
+Keep subscription identity separate from agent discovery and SDK eligibility. The provider table records route-specific evidence. See [delivery details](V1-BYOA-ROUTES.md).

@@ -380,3 +380,16 @@ Read from ARTIFACTS-EVIDENCE, PRESENTATION-RUNTIME, and INTERACTIVE-ARTIFACT-RUN
 | Archive-only Saved View removal | Artifact Library lifecycle | 007-T05, 007-T07 | AC-025 | Archive projection/retention test after implementation |
 | Saved View receipt/event privacy | SECURITY, EVENTS, STORAGE | 007-T01, 007-T02, 007-T07 | AC-026 | Event/privacy inspection after contract promotion |
 | Calculator state stays transient | Feature 016 B-40 and Saved View contract | 007-T03, 007-T07 | AC-027 | State-lifetime/no-IPC/no-send test after renderer implementation |
+
+
+## December 12 review — proposed checks
+
+Run the professional format fixtures per operation. Record losses and independent validation before publishing.
+
+[Review checklist](../../docs/UPGRADE-CROSSWALK-2026-12.md) — CH17, AR01, AR02, AR03, AR04, AR05, AR06, AR07, AR08, AR09, AR10, AR11, AR12, AR13, AR14.
+
+## D12-FORMATS (draft review)
+
+See [data ownership](DATA-MODEL.md), [plan](PLAN.md), [control and recovery](contracts/ui-behavior.md) and [candidate wiring](WIRING.yaml).
+
+- [ ] Omit one required slide check from an otherwise green report. Prevent PASS and verify the user can recover the original.

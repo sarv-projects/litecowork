@@ -41,3 +41,8 @@ inventory, describe, plan, owner approval correlation, apply, operation get, ado
 - LiteSPM rows use `source=LITE_SPM_PACKAGE` and `authoritative=false`.
 - `install_state` reflects LiteSPM management state; `auth_state` comes from Feature 006, never from installation.
 - `provider_status.package_service_qualified` is true only while the live MCP initialization and tool manifest match the pin, the Runtime-owned process identity meets its exact OS profile, and the release-row profile is qualified.
+
+
+## Review fixtures for the existing proposal
+
+See [seven draft operations](../../../docs/schemas/drafts/byoa-v1/operator.json) and [four event payloads](../../../docs/schemas/drafts/byoa-v1/event-payloads.json). These are development schemas only. Adopt the canonical ApiError envelope and event registry before allocation. No operations were mounted.
