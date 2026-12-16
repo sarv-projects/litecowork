@@ -8443,7 +8443,7 @@ components:
         workspace_id: {type: string}
         conversation_id: {type: string}
         turn_id: {type: string}
-        query_digest: {type: string}
+        query_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
         provider_id: {type: string}
         cited_revisions:
           type: array
@@ -8469,7 +8469,7 @@ components:
         turn_id: {type: string}
         resource_id: {type: string}
         resource_revision_id: {type: string}
-        content_digest: {type: string}
+        content_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
         root_id: {type: ['string', 'null']}
         retrieval_receipt_id: {type: ['string', 'null']}
         created_at: {type: string}

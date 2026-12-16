@@ -202,6 +202,9 @@ task.status.changed.v1
 task.pause.requested.v1
 task.paused.v1
 task.resumed.v1
+task.steering.recorded.v1
+task.child_attempt.admitted.v1
+task.child_result.fenced.v1
 task.coworker.origin.pinned.v1
 
 step.created.v1
