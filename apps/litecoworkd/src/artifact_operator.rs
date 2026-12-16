@@ -515,13 +515,22 @@ async fn append_text_version(
             &content_bytes,
         )
         .map_err(artifact_error)?;
-    let now = operator_now().map_err(|_| {
-        operator_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL",
-            "Artifact version could not be initialized",
+    // Storage append validation requires already-canonical UTC timestamps
+    // (exactly nine fractional digits); Rfc3339 formatting trims trailing
+    // zeros and would never match, so format the canonical form directly.
+    let now = {
+        let parsed = time::OffsetDateTime::now_utc();
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
+            parsed.year(),
+            u8::from(parsed.month()),
+            parsed.day(),
+            parsed.hour(),
+            parsed.minute(),
+            parsed.second(),
+            parsed.nanosecond()
         )
-    })?;
+    };
     let resource = ResourceRecord {
         current_revision_id: Some(revision_id.clone()),
         updated_at: now.clone(),

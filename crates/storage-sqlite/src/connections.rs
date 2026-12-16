@@ -923,6 +923,322 @@ impl SqliteConnectionStore {
         })
     }
 
+    /// Issue an ACTIVE attempt-scoped connector write grant.
+    ///
+    /// Requires a CONNECTED Connection and an existing Attempt in the
+    /// Workspace. Idempotent on exact `(request_id, connection, repo, attempt)`.
+    pub fn issue_connector_write_grant(
+        &self,
+        workspace_id: &str,
+        owner_principal_id: &str,
+        connection_id: &str,
+        task_id: &str,
+        attempt_id: &str,
+        repository_owner: &str,
+        repository_name: &str,
+        request_id: &str,
+        capability_grant_id: &str,
+        expires_at: &str,
+        created_at: &str,
+    ) -> Result<StoredConnectorWriteGrant, StoreError> {
+        if [
+            workspace_id,
+            owner_principal_id,
+            connection_id,
+            task_id,
+            attempt_id,
+            repository_owner,
+            repository_name,
+            request_id,
+            capability_grant_id,
+            expires_at,
+            created_at,
+        ]
+        .iter()
+        .any(|value| value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control))
+        {
+            return Err(StoreError::Invalid(
+                "connector write grant issue identity is invalid".to_owned(),
+            ));
+        }
+        let workspace_id = workspace_id.to_owned();
+        let owner_principal_id = owner_principal_id.to_owned();
+        let connection_id = connection_id.to_owned();
+        let task_id = task_id.to_owned();
+        let attempt_id = attempt_id.to_owned();
+        let repository_owner = repository_owner.to_owned();
+        let repository_name = repository_name.to_owned();
+        let request_id = request_id.to_owned();
+        let capability_grant_id = capability_grant_id.to_owned();
+        let expires_at = expires_at.to_owned();
+        let created_at = created_at.to_owned();
+        self.run_connection(move |connection| {
+            let connected: bool = connection
+                .query_row(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM connections
+                         WHERE workspace_id = ?1 AND connection_id = ?2 AND status = 'CONNECTED'
+                     )",
+                    params![workspace_id, connection_id],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if !connected {
+                return Err(StoreError::Invalid(
+                    "connector write grant requires a CONNECTED Connection".to_owned(),
+                ));
+            }
+            let attempt_ok: bool = connection
+                .query_row(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM attempts a
+                         JOIN tasks t ON t.task_id = a.task_id
+                         WHERE t.workspace_id = ?1 AND a.task_id = ?2 AND a.attempt_id = ?3
+                     )",
+                    params![workspace_id, task_id, attempt_id],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if !attempt_ok {
+                return Err(StoreError::Invalid(
+                    "connector write grant requires an Attempt in this Workspace".to_owned(),
+                ));
+            }
+            if let Some(existing) = connection
+                .query_row(
+                    "SELECT capability_grant_id, capability_ref_json, expires_at
+                     FROM capability_grants
+                     WHERE status = 'ACTIVE'
+                       AND scope_kind = 'ATTEMPT_EXECUTION'
+                       AND task_id = ?1
+                       AND attempt_id = ?2
+                       AND json_extract(resource_scope_json, '$.connection_id') = ?3
+                       AND json_extract(resource_scope_json, '$.repository_owner') = ?4
+                       AND json_extract(resource_scope_json, '$.repository_name') = ?5
+                       AND json_extract(granted_by_json, '$.request_id') = ?6
+                     LIMIT 1",
+                    params![
+                        task_id,
+                        attempt_id,
+                        connection_id,
+                        repository_owner,
+                        repository_name,
+                        request_id
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(map_database_error)?
+            {
+                return Ok(StoredConnectorWriteGrant {
+                    capability_grant_id: existing.0,
+                    task_id: task_id.clone(),
+                    attempt_id: attempt_id.clone(),
+                    capability_ref_json: existing.1,
+                    connection_id: connection_id.clone(),
+                    operation_id: "github.issues.comment.create".to_owned(),
+                    repository_owner: repository_owner.clone(),
+                    repository_name: repository_name.clone(),
+                    expires_at: existing
+                        .2
+                        .unwrap_or_else(|| "9999-12-31T23:59:59Z".to_owned()),
+                });
+            }
+            let capability_ref_json = serde_json::json!({
+                "kind": "CONNECTOR",
+                "connection_id": connection_id,
+            })
+            .to_string();
+            let resource_scope_json = serde_json::json!({
+                "connection_id": connection_id,
+                "repository_owner": repository_owner,
+                "repository_name": repository_name,
+            })
+            .to_string();
+            let granted_by_json = serde_json::json!({
+                "kind": "USER",
+                "principal_id": owner_principal_id,
+                "request_id": request_id,
+            })
+            .to_string();
+            let inserted = connection
+                .execute(
+                    "INSERT INTO capability_grants(
+                        capability_grant_id, scope_kind, conversation_id, task_id, attempt_id,
+                        capability_ref_json, allowed_operations_json, resource_scope_json,
+                        secret_refs_json, granted_by_json, expires_at, status, created_at, version
+                     ) VALUES (
+                        ?1, 'ATTEMPT_EXECUTION', NULL, ?2, ?3,
+                        ?4, '[\"github.issues.comment.create\"]', ?5,
+                        '[]', ?6, ?7, 'ACTIVE', ?8, 1
+                     )",
+                    params![
+                        capability_grant_id,
+                        task_id,
+                        attempt_id,
+                        capability_ref_json,
+                        resource_scope_json,
+                        granted_by_json,
+                        expires_at,
+                        created_at
+                    ],
+                )
+                .map_err(map_database_error)?;
+            if inserted != 1 {
+                return Err(StoreError::Integrity(
+                    "connector write grant insert did not commit exactly one row".into(),
+                ));
+            }
+            Ok(StoredConnectorWriteGrant {
+                capability_grant_id,
+                task_id,
+                attempt_id,
+                capability_ref_json,
+                connection_id,
+                operation_id: "github.issues.comment.create".to_owned(),
+                repository_owner,
+                repository_name,
+                expires_at,
+            })
+        })
+    }
+
+    /// Load an ACTIVE attempt-scoped connector write grant for the exact
+    /// Connection, Task, Attempt and repository. Expired grants are ignored.
+    pub fn find_active_connector_write_grant(
+        &self,
+        workspace_id: &str,
+        connection_id: &str,
+        task_id: &str,
+        attempt_id: &str,
+        repository_owner: &str,
+        repository_name: &str,
+        at: &str,
+    ) -> Result<Option<StoredConnectorWriteGrant>, StoreError> {
+        if workspace_id.trim().is_empty()
+            || connection_id.trim().is_empty()
+            || task_id.trim().is_empty()
+            || attempt_id.trim().is_empty()
+            || repository_owner.trim().is_empty()
+            || repository_name.trim().is_empty()
+            || at.trim().is_empty()
+        {
+            return Err(StoreError::Invalid(
+                "connector write grant lookup identity is invalid".to_owned(),
+            ));
+        }
+        let workspace_id = workspace_id.to_owned();
+        let connection_id = connection_id.to_owned();
+        let task_id = task_id.to_owned();
+        let attempt_id = attempt_id.to_owned();
+        let repository_owner = repository_owner.to_owned();
+        let repository_name = repository_name.to_owned();
+        let at = at.to_owned();
+        self.run_connection(move |connection| {
+            let owned: bool = connection
+                .query_row(
+                    "SELECT EXISTS(
+                         SELECT 1 FROM connections
+                         WHERE workspace_id = ?1 AND connection_id = ?2
+                     )",
+                    params![workspace_id, connection_id],
+                    |row| row.get(0),
+                )
+                .map_err(map_database_error)?;
+            if !owned {
+                return Ok(None);
+            }
+            let row: Option<(
+                String,
+                String,
+                String,
+                Option<String>,
+            )> = connection
+                .query_row(
+                    "SELECT capability_grant_id, capability_ref_json, resource_scope_json, expires_at
+                     FROM capability_grants
+                     WHERE status = 'ACTIVE'
+                       AND scope_kind = 'ATTEMPT_EXECUTION'
+                       AND task_id = ?1
+                       AND attempt_id = ?2
+                       AND json_extract(resource_scope_json, '$.connection_id') = ?3
+                       AND json_extract(resource_scope_json, '$.repository_owner') = ?4
+                       AND json_extract(resource_scope_json, '$.repository_name') = ?5
+                       AND EXISTS (
+                             SELECT 1 FROM json_each(allowed_operations_json)
+                             WHERE value = 'github.issues.comment.create'
+                       )
+                       AND (expires_at IS NULL OR expires_at > ?6)
+                     ORDER BY created_at DESC, capability_grant_id DESC
+                     LIMIT 1",
+                    params![
+                        task_id,
+                        attempt_id,
+                        connection_id,
+                        repository_owner,
+                        repository_name,
+                        at
+                    ],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            let Some((capability_grant_id, capability_ref_json, scope_json, expires_at)) = row
+            else {
+                return Ok(None);
+            };
+            let scope: serde_json::Value = serde_json::from_str(&scope_json).map_err(|_| {
+                StoreError::Integrity("connector write grant resource_scope is invalid JSON".into())
+            })?;
+            let owner = scope
+                .get("repository_owner")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            let name = scope
+                .get("repository_name")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            let scoped_connection = scope
+                .get("connection_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            if scoped_connection != connection_id || owner.is_empty() || name.is_empty() {
+                return Err(StoreError::Integrity(
+                    "connector write grant resource_scope is incomplete".into(),
+                ));
+            }
+            if capability_grant_id.trim().is_empty() || capability_ref_json.trim().is_empty() {
+                return Err(StoreError::Integrity(
+                    "connector write grant scope identity is incomplete".into(),
+                ));
+            }
+            Ok(Some(StoredConnectorWriteGrant {
+                capability_grant_id,
+                task_id: task_id.clone(),
+                attempt_id: attempt_id.clone(),
+                capability_ref_json,
+                connection_id: scoped_connection.to_owned(),
+                operation_id: "github.issues.comment.create".to_owned(),
+                repository_owner: owner.to_owned(),
+                repository_name: name.to_owned(),
+                expires_at: expires_at.unwrap_or_else(|| "9999-12-31T23:59:59Z".to_owned()),
+            }))
+        })
+    }
+
     /// Daemon-private opaque access SecretRef id for CONNECTED Connections.
     ///
     /// Returns only the opaque id (never token bytes). Public Operator projections
@@ -1315,6 +1631,22 @@ pub struct StoredConnectorReadGrant {
     pub scope_kind: String,
     pub conversation_id: Option<String>,
     pub task_id: Option<String>,
+    pub capability_ref_json: String,
+    pub connection_id: String,
+    pub operation_id: String,
+    pub repository_owner: String,
+    pub repository_name: String,
+    pub expires_at: String,
+}
+
+/// Owner-issued ACTIVE connector write grant for one admitted Attempt.
+/// Scope is ATTEMPT_EXECUTION: the Attempt must exist in the Workspace and
+/// the Connection must be CONNECTED. Never returns SecretRef IDs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredConnectorWriteGrant {
+    pub capability_grant_id: String,
+    pub task_id: String,
+    pub attempt_id: String,
     pub capability_ref_json: String,
     pub connection_id: String,
     pub operation_id: String,
@@ -1967,6 +2299,156 @@ mod connection_store_tests {
             ),
             Err(StoreError::Invalid(_))
         ));
+    }
+
+    #[test]
+        fn issue_connector_write_grant_scopes_to_attempt_and_replays() {
+        let connections = open_connection_fixture("workspace-grant-write");
+        connections
+            .insert_pending_device_auth(AuthAttemptRecord {
+                auth_attempt_id: "auth_attempt_write_1".to_owned(),
+                workspace_id: "workspace-grant-write".to_owned(),
+                principal_id: "principal-1".to_owned(),
+                provider_ref: "github.app".to_owned(),
+                purpose: AuthAttemptPurpose::DeviceAuth,
+                connection_id: None,
+                state: AuthAttemptState::Pending,
+                expires_at: "2099-01-01T00:00:00Z".to_owned(),
+                version: 1,
+                request_id: "request-write-1".to_owned(),
+                access_secret_ref_id: None,
+                refresh_secret_ref_id: None,
+            })
+            .expect("insert pending");
+        let access = format!("secret_{}", "a".repeat(64));
+        let refresh = format!("secret_{}", "b".repeat(64));
+        connections
+            .stage_token_custody_pending(
+                "workspace-grant-write",
+                "auth_attempt_write_1",
+                1,
+                &access,
+                &refresh,
+            )
+            .expect("stage");
+        connections
+            .commit_connected_device_auth(
+                "workspace-grant-write",
+                "auth_attempt_write_1",
+                2,
+                "connection-write-1",
+                Some("github-user:9"),
+            )
+            .expect("commit");
+
+        connections
+            .run_connection(|connection| {
+                let tx = connection.transaction().map_err(map_database_error)?;
+                                    tx.execute("INSERT INTO runtimes(runtime_id,device_identity_json,runtime_version,platform,architecture,roles_json,trust_zone,availability,startup_policy,current_incarnation_id,resource_capacity_json,last_seen,version) VALUES ('runtime-local','{}','0.1','linux','x86_64','[\"OPERATOR_ENDPOINT\"]','PERSONAL_DEVICE','ONLINE','MANUAL',NULL,'{}','2026-11-30T00:00:00Z',1)", []).map_err(map_database_error).expect("seed stmt 0");
+                tx.execute("INSERT INTO runtime_incarnations(runtime_incarnation_id,runtime_id,process_started_at,litecowork_version,recovered_from_unclean_shutdown,recovery_state,ready_at,version) VALUES ('incarnation-local','runtime-local','2026-11-30T00:00:00Z','0.1',0,'READY','2026-11-30T00:00:00Z',1)", []).map_err(map_database_error).expect("seed stmt 1");
+                tx.execute("UPDATE runtimes SET current_incarnation_id='incarnation-local' WHERE runtime_id='runtime-local'", []).map_err(map_database_error).expect("seed stmt 1b");
+                tx.execute("INSERT INTO agent_profiles(agent_profile_id,provider_key,display_name,discovered_at) VALUES ('profile-write-1','OPENCODE','OpenCode','2026-11-30T00:00:00Z')", []).map_err(map_database_error).expect("seed stmt 2");
+                tx.execute("INSERT INTO agent_endpoints(endpoint_id,agent_profile_id,protocol,topology,protocol_version,capabilities_json) VALUES ('endpoint-write-1','profile-write-1','ACP','PROCESS_ADAPTER','1','{}')", []).map_err(map_database_error).expect("seed stmt 3");
+                tx.execute("INSERT INTO agent_bindings(agent_binding_id,workspace_id,agent_profile_id,runtime_id,endpoint_selection_policy_json,configuration_json,enabled,lead_eligible,created_at,version) VALUES ('binding-write-1','workspace-grant-write','profile-write-1','runtime-local','{}','{}',1,1,'2026-11-30T00:00:00Z',1)", []).map_err(map_database_error).expect("seed stmt 4");
+                tx.execute("INSERT INTO tasks(task_id,workspace_id,current_spec_revision,current_plan_revision,status,lead_agent_binding_id,priority,created_by_json,created_at,updated_at,version) VALUES ('task-write-1','workspace-grant-write',1,1,'RUNNING','binding-write-1','NORMAL','{}','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',1)", []).map_err(map_database_error).expect("seed stmt 6");
+                tx.execute(
+                    "INSERT INTO task_spec_revisions(task_id,workspace_id,revision,parent_revisions_json,objective,constraints_json,non_goals_json,input_refs_json,required_outputs_json,acceptance_criteria_json,approvals_required_json,lead_failover_policy_json,source_message_refs_json,placement_preference,authored_by_json,created_at,delegation_policy_snapshot_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+                    rusqlite::params![
+                        "task-write-1",
+                        "workspace-grant-write",
+                        1,
+                        "[]",
+                        "Write a haiku file.",
+                        "[]",
+                        "[]",
+                        "[]",
+                        "[]",
+                        "[]",
+                        "[]",
+                        "{\"mode\":\"DISABLED\",\"triggers\":[],\"fallback_agent_binding_ids\":[],\"max_lead_changes\":0}",
+                        "[]",
+                        "\"AUTO\"",
+                        "{}",
+                        "2026-11-30T00:00:00Z",
+                        serde_json::json!({"source":"WORKSPACE_DEFAULT","workspace_settings_revision":1,"coworker_id":null,"coworker_revision":null,"strategy":"NATIVE_DEFAULT","native_child_model_policy":"AGENT_DEFAULT","worker_profiles":[],"resolved_at":"2026-11-30T00:00:00Z"}).to_string(),
+                    ],
+                )
+                .map_err(map_database_error).expect("seed spec");
+                tx.execute("INSERT INTO agent_sessions(agent_session_id,workspace_id,scope_kind,task_id,task_spec_revision,attempt_id,agent_binding_id,endpoint_id,runtime_id,runtime_incarnation_id,status,started_at,last_event_at,version) VALUES ('planner-write-1','workspace-grant-write','TASK_PLANNING','task-write-1',1,NULL,'binding-write-1','endpoint-write-1','runtime-local','incarnation-local','CLOSED','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',3)", []).map_err(map_database_error).expect("seed planner session");
+                tx.execute("INSERT INTO plan_revisions(task_id,revision,task_spec_revision,produced_by_agent_session_id,produced_by_attempt_id,steps_json,created_at) VALUES ('task-write-1',1,1,'planner-write-1',NULL,'[{\"logical_key\":\"write\",\"title\":\"Write\",\"objective\":\"Do work\",\"depends_on_logical_keys\":[],\"required_capabilities\":[],\"acceptance_criteria\":[]}]','2026-11-30T00:00:00Z')", []).map_err(map_database_error).expect("seed plan revision");
+                tx.execute("INSERT INTO steps(step_id,task_id,plan_revision,logical_key,title,objective,dependencies_json,required_capabilities_json,acceptance_criteria_json,status,current_attempt_id,created_at,updated_at,version) VALUES ('step-write-1','task-write-1',1,'write','Write','Do work','[]','[]','[]','RUNNING','attempt-write-1','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',2)", []).map_err(map_database_error).expect("seed stmt 7");
+                tx.execute("INSERT INTO runtime_workspace_bindings(runtime_workspace_binding_id,runtime_id,workspace_id,enrollment_mode,status,roles_json,created_at,activated_at,version) VALUES ('rwb-write-1','runtime-local','workspace-grant-write','LOCAL_ENROLLMENT','ACTIVE','[\"EXECUTOR\"]','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',1)", []).map_err(map_database_error).expect("seed rwb");
+                tx.execute("INSERT INTO environments(environment_id,runtime_id,provider_kind,class,lifetime,owner_workspace_id,owner_task_id,owner_attempt_id,sharing_scope,name,created_by_incarnation_id,status,health,budget_enforcement_policy,budget_enforcement,source_resources_json,resource_limits_json,network_policy_json,budget_ceiling_json,backup_policy,isolation_json,created_at,updated_at,version) VALUES ('environment-write-1','runtime-local','local-bubblewrap','LOCAL_WORKSPACE','ATTEMPT','workspace-grant-write','task-write-1','attempt-write-1','ATTEMPT_PRIVATE','attempt-write-1-environment','incarnation-local','READY','HEALTHY','ALLOW_HOST_MONITORED','HOST_MONITORED','[]','{}','{}','{}','EXCLUDED','{}','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',1)", []).map_err(map_database_error).expect("seed stmt 5");
+                tx.execute("INSERT INTO attempts(attempt_id,task_id,step_id,agent_binding_id,runtime_id,runtime_incarnation_id,environment_id,capability_grant_ids_json,failover_class,status,created_at,version) VALUES ('attempt-write-1','task-write-1','step-write-1','binding-write-1','runtime-local','incarnation-local','environment-write-1','[]','SAFE_PORTABLE','RUNNING','2026-11-30T00:00:00Z',2)", []).map_err(map_database_error).expect("seed stmt 8");
+                tx.commit().map_err(map_database_error)?;
+                Ok(())
+            })
+            .expect("seed task+attempt");
+
+        let issued = connections
+            .issue_connector_write_grant(
+                "workspace-grant-write",
+                "principal-1",
+                "connection-write-1",
+                "task-write-1",
+                "attempt-write-1",
+                "octo",
+                "world",
+                "idem-write-grant-1",
+                "grant-write-1",
+                "2099-01-01T00:00:00Z",
+                "2026-11-30T00:00:00Z",
+            )
+            .expect("issue write grant");
+        assert_eq!(issued.capability_grant_id, "grant-write-1");
+        assert_eq!(issued.attempt_id, "attempt-write-1");
+        assert_eq!(issued.operation_id, "github.issues.comment.create");
+
+        let found = connections
+            .find_active_connector_write_grant(
+                "workspace-grant-write",
+                "connection-write-1",
+                "task-write-1",
+                "attempt-write-1",
+                "octo",
+                "world",
+                "2026-11-30T12:00:00Z",
+            )
+            .expect("lookup");
+        assert_eq!(
+            found.as_ref().map(|g| g.capability_grant_id.as_str()),
+            Some("grant-write-1")
+        );
+
+        let wrong_attempt = connections
+            .find_active_connector_write_grant(
+                "workspace-grant-write",
+                "connection-write-1",
+                "task-write-1",
+                "attempt-other",
+                "octo",
+                "world",
+                "2026-11-30T12:00:00Z",
+            )
+            .expect("lookup other attempt");
+        assert!(wrong_attempt.is_none());
+
+        let replayed = connections
+            .issue_connector_write_grant(
+                "workspace-grant-write",
+                "principal-1",
+                "connection-write-1",
+                "task-write-1",
+                "attempt-write-1",
+                "octo",
+                "world",
+                "idem-write-grant-1",
+                "grant-write-should-not-create",
+                "2099-01-01T00:00:00Z",
+                "2026-11-30T00:00:00Z",
+            )
+            .expect("replay write grant");
+        assert_eq!(replayed.capability_grant_id, "grant-write-1");
     }
 
     #[test]

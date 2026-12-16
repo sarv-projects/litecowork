@@ -5,6 +5,8 @@ use std::fmt;
 mod execution;
 pub use execution::{
     AdmitStepAttempt, AttemptAdmissionChecks, AttemptAdmissionEvents, AttemptBudgetAdmission,
+    BeginStepVerificationCommit, CommittedBeginStepVerification, CompleteVerifyingTaskCommit,
+    CommittedCompleteVerifyingTask,
     AttemptBudgetReservationRecord, AttemptRecord, AttemptState, CommittedExecutionLeaseMutation,
     CommittedStepAttempt, ExecutionBudgetReservationState, ExecutionBudgetScope, ExecutionCheck,
     ExecutionEventContext, ExecutionLeaseCommand, ExecutionLeaseMutationSnapshot,
@@ -113,6 +115,16 @@ mod resource_edge;
 pub use resource_edge::{
     CommittedDerivedResource, DerivedResourceCreateCommit, ResourceEdgeRecord,
 };
+mod pending_plan_proposal;
+pub use pending_plan_proposal::{
+    ConsumePendingPlanProposal, PendingPlanProposalRecord, PendingPlanProposalStore,
+};
+mod context_attachment;
+pub use context_attachment::{
+    CitedRevision, ContextAttachmentRecord, ContextAttachmentStore, ContextUsedView,
+    ConversationContextAdmission, RETRIEVAL_PROVIDER_LOCAL_LEXICAL, RetrievalOutcome,
+    RetrievalReceiptRecord,
+};
 pub mod conversation;
 pub use conversation::{
     AppendOwnerSideNote, CommittedConversation, CommittedConversationFirstTurn,
@@ -139,7 +151,8 @@ pub use capability_invocation::{
     CapabilityInvocationProviderObservation, CapabilityInvocationReconciliationCommit,
     CapabilityInvocationRecord, CapabilityInvocationStore, CapabilityInvocationTransitionCommit,
     CommittedCapabilityActivation, CommittedCapabilityDispatch, CommittedCapabilityInvocation,
-    CreateEffectFreeCapabilityInvocationCommit, EnsureCoreBuiltinAttemptActivationCommit,
+    CreateEffectFreeCapabilityInvocationCommit, EnsureAttemptCapabilityActivationCommit,
+    EnsureCoreBuiltinAttemptActivationCommit,
     InvocationProviderObservationSource, InvocationStatus, TrustDispatchDecision,
 };
 mod verification_run;
@@ -1554,6 +1567,17 @@ pub trait TaskStore: Send + Sync {
         commit: PlanAcceptanceCommit,
     ) -> Result<PlanAcceptance, StoreError>;
 
+    /// P0-06 acceptance: same atomic commit as `accept_initial_plan`, plus
+    /// compare-and-consume of the staged SQLite proposal (digest, spec
+    /// revision, producer session, Runtime incarnation, expiry, exact Steps)
+    /// inside the acceptance transaction. Receipt replay resolves before
+    /// any consume check, so an exact replay after consumption succeeds.
+    fn accept_initial_plan_with_proposal(
+        &self,
+        commit: PlanAcceptanceCommit,
+        consume: ConsumePendingPlanProposal,
+    ) -> Result<PlanAcceptance, StoreError>;
+
     fn list_plan_revisions(
         &self,
         workspace_id: &str,
@@ -1734,6 +1758,20 @@ pub struct CommittedAgentSession {
     pub event: DomainEvent,
 }
 
+/// Settles an ACTIVE TASK_PLANNING session after the planning turn finishes
+/// (CLOSED on staged success, LOST on failure). CAS on session version;
+/// outcome is exactly "CLOSED" or "LOST" and the event type must match.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettleTaskPlanningSession {
+    pub workspace_id: String,
+    pub agent_session_id: String,
+    pub expected_version: u64,
+    pub occurred_at: String,
+    pub outcome: String,
+    pub event: EventDraft,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct MarkStartingAgentSessionLost {
@@ -1911,6 +1949,14 @@ pub trait AgentSessionStore: Send + Sync {
         &self,
         activation: ActivateTaskPlanningSession,
     ) -> Result<CommittedPlanningActivation, StoreError>;
+
+    /// Settles an ACTIVE TASK_PLANNING session (CLOSED/LOST) and releases its
+    /// host binding in the same transaction. STARTING sessions use
+    /// `mark_starting_task_planning_session_lost` instead.
+    fn settle_task_planning_session(
+        &self,
+        transition: SettleTaskPlanningSession,
+    ) -> Result<CommittedAgentSession, StoreError>;
 
     /// Commits ATTEMPT_EXECUTION adapter readiness, local host binding, and Attempt
     /// PREPARING → RUNNING as one Immediate transaction. Rechecks live lease, Step,

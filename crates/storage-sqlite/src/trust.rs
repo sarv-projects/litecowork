@@ -455,6 +455,130 @@ impl SqliteApprovalStore {
         })
     }
 
+    /// Same selection as `find_approved_by_action_digest`, returning the full
+    /// record so callers can bind Task/Attempt-scoped admission authority.
+    pub fn find_approved_context_by_action_digest(
+        &self,
+        owner_principal_id: &str,
+        workspace_id: &str,
+        action_digest: &str,
+    ) -> Result<Option<(String, String, Option<String>)>, StoreError> {
+        for (name, value) in [
+            ("owner principal ID", owner_principal_id),
+            ("Workspace ID", workspace_id),
+            ("action digest", action_digest),
+        ] {
+            if value.trim().is_empty()
+                || value.len() > MAX_APPROVAL_ID_BYTES
+                || value.chars().any(char::is_control)
+            {
+                return Err(StoreError::Invalid(format!("{name} is malformed")));
+            }
+        }
+        if !valid_sha256(action_digest) {
+            return Err(StoreError::Invalid(
+                "action digest must be sha256:<64 lowercase hex>".to_owned(),
+            ));
+        }
+        let owner = owner_principal_id.to_owned();
+        let workspace = workspace_id.to_owned();
+        let digest = action_digest.to_owned();
+        self.run_trust(move |connection| {
+            let tx = connection.transaction().map_err(map_database_error)?;
+            authorize_owner(&tx, &workspace, &owner)?;
+            let approval_id: Option<(String, String, Option<String>)> = tx
+                .query_row(
+                    "SELECT a.approval_id, a.task_id, a.requested_by_attempt
+                     FROM approvals a
+                     JOIN tasks t ON t.task_id = a.task_id
+                     WHERE t.workspace_id = ?1
+                       AND a.action_digest = ?2
+                       AND a.status = 'APPROVED'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM approval_uses u WHERE u.approval_id = a.approval_id
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM request_dedup d
+                           WHERE d.principal_id = 'golden-write-approval'
+                             AND d.request_id = a.approval_id
+                       )
+                     ORDER BY a.approval_id ASC
+                     LIMIT 1",
+                    params![workspace, digest],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            let record = approval_id;
+            tx.commit().map_err(map_database_error)?;
+            Ok(record)
+        })
+    }
+
+    /// Find an unconsumed APPROVED attempt-scoped golden-write approval by
+    /// the dispatch-bound target digest. Returns
+    /// `(approval_id, task_id, requested_by_attempt)`.
+    pub fn find_approved_attempt_golden_write_context(
+        &self,
+        owner_principal_id: &str,
+        workspace_id: &str,
+        kind: &str,
+        target_digest: &str,
+    ) -> Result<Option<(String, String, String)>, StoreError> {
+        for (name, value) in [
+            ("owner principal ID", owner_principal_id),
+            ("Workspace ID", workspace_id),
+            ("approval kind", kind),
+        ] {
+            if value.trim().is_empty()
+                || value.len() > MAX_APPROVAL_ID_BYTES
+                || value.chars().any(char::is_control)
+            {
+                return Err(StoreError::Invalid(format!("{name} is malformed")));
+            }
+        }
+        if !valid_sha256(target_digest) {
+            return Err(StoreError::Invalid(
+                "target digest must be sha256:<64 lowercase hex>".to_owned(),
+            ));
+        }
+        let owner = owner_principal_id.to_owned();
+        let workspace = workspace_id.to_owned();
+        let kind = kind.to_owned();
+        let target_digest = target_digest.to_owned();
+        self.run_trust(move |connection| {
+            let tx = connection.transaction().map_err(map_database_error)?;
+            authorize_owner(&tx, &workspace, &owner)?;
+            let row: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT a.approval_id, a.task_id, a.requested_by_attempt
+                     FROM approvals a
+                     JOIN tasks t ON t.task_id = a.task_id
+                     WHERE t.workspace_id = ?1
+                       AND a.kind = ?2
+                       AND a.status = 'APPROVED'
+                       AND a.requested_by_attempt IS NOT NULL
+                       AND json_extract(a.target_ref_json, '$.target_digest') = ?3
+                       AND NOT EXISTS (
+                           SELECT 1 FROM approval_uses u WHERE u.approval_id = a.approval_id
+                       )
+                       AND NOT EXISTS (
+                           SELECT 1 FROM request_dedup d
+                           WHERE d.principal_id = 'golden-write-approval'
+                             AND d.request_id = a.approval_id
+                       )
+                     ORDER BY a.approval_id ASC
+                     LIMIT 1",
+                    params![workspace, kind, target_digest],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(row)
+        })
+    }
+
     /// Atomically claims a single-use `APPROVED` approval for a brokered golden-write
     /// action digest under `Idempotency-Key` deduplication. Prevents unlimited approval
     /// replay and duplicate external side effects across retries and daemon restarts.
@@ -2469,6 +2593,22 @@ fn issue_attempt_file_write_grant_transaction(
         ],
     )
     .map_err(map_database_error)?;
+    // Bind the issued grant to the Attempt in the same transaction so live pin
+    // loads can require the Attempt to list the grant under evaluation.
+    let attempts_has_grants_column: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('attempts') WHERE name = 'capability_grant_ids_json')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    if attempts_has_grants_column {
+        tx.execute(
+            "UPDATE attempts SET capability_grant_ids_json = json_insert(capability_grant_ids_json, '$[#]', ?1), version = version + 1 WHERE task_id = ?2 AND attempt_id = ?3 AND NOT EXISTS (SELECT 1 FROM json_each(capability_grant_ids_json) WHERE value = ?1)",
+            params![stored.capability_grant_id, stored.task_id, stored.attempt_id],
+        )
+        .map_err(map_database_error)?;
+    }
     let mut event = command.event.clone();
     event.payload = payload;
     let committed_event = insert_domain_event(&tx, &event, &state_ref)?;

@@ -521,16 +521,39 @@ fn apply_transition(
         let retry = metadata.retry_authorization.as_ref().ok_or_else(|| {
             StoreError::Invalid("Effect retry requires reconciler authorization".to_owned())
         })?;
-        current.authorize_retry(
-            at,
-            &retry.evidence_id,
-            retry.basis == EffectRetryBasis::ConfirmedNotOccurred,
-            retry.basis == EffectRetryBasis::SameKeyIdempotent,
-        )
+        current
+            .authorize_retry(
+                at.clone(),
+                &retry.evidence_id,
+                retry.basis == EffectRetryBasis::ConfirmedNotOccurred,
+                retry.basis == EffectRetryBasis::SameKeyIdempotent,
+            )
+            .map_err(map_effect_error)?
     } else {
-        current.transition(*next, at)
-    }
-    .map_err(map_effect_error)?;
+        // Do not call domain transition() here: it validates the clone before
+        // metadata (verification_ref/observed_state) is applied below, which
+        // rejects legal Verified transitions. Replicate its bookkeeping and
+        // let the final validate() after metadata application decide.
+        if !current.state.allows(*next) {
+            return Err(map_effect_error(
+                domain_effects::EffectError::InvalidTransition,
+            ));
+        }
+        let mut updated = current.clone();
+        updated.state = *next;
+        updated.updated_at = at.clone();
+        updated.version = current
+            .version
+            .checked_add(1)
+            .ok_or_else(|| map_effect_error(domain_effects::EffectError::VersionOverflow))?;
+        if *next == EffectState::Started {
+            updated.dispatch_ordinal = current
+                .dispatch_ordinal
+                .checked_add(1)
+                .ok_or_else(|| map_effect_error(domain_effects::EffectError::VersionOverflow))?;
+        }
+        updated
+    };
     if metadata.retry_authorization.is_some()
         && !(current.state == EffectState::Reconciling && *next == EffectState::Started)
     {
@@ -961,8 +984,20 @@ fn validate_effect_resource_refs(
     workspace: &str,
     effect: &EffectRecord,
 ) -> Result<(), StoreError> {
+    // Connector-write targets/results reference provider objects (e.g. an issue
+    // comment), not Workspace Resources; ResourceRef ownership does not apply.
+    if effect.target.get("kind").and_then(Value::as_str) == Some("CONNECTOR_WRITE") {
+        return Ok(());
+    }
     if effect.target.is_object() {
-        validate_resource_ref_owner(connection, workspace, &effect.target)?;
+        if effect.target.get("kind").and_then(Value::as_str) == Some("FILE_REPLACEMENT") {
+            // Closed FILE_REPLACEMENT targets nest the ResourceRef under `content`.
+            if let Some(content) = effect.target.get("content") {
+                validate_resource_ref_owner(connection, workspace, content)?;
+            }
+        } else if effect.target.get("kind").and_then(Value::as_str) != Some("CONNECTOR_WRITE") {
+            validate_resource_ref_owner(connection, workspace, &effect.target)?;
+        }
     }
     if let Some(result_ref) = &effect.result_ref {
         validate_resource_ref_owner(connection, workspace, result_ref)?;

@@ -22,7 +22,8 @@ use storage_core::{
     CORE_FILE_REPLACE_ACTIVATION_MODE, CapabilityDispatchStore, CapabilityInvocationEventContext,
     CommittedCapabilityActivation, CommittedCapabilityDispatch, CommittedCapabilityInvocation,
     CreateAttemptCapabilityInvocationCommit, CreateEffectFreeCapabilityInvocationCommit,
-    EffectEvidenceEventContext, EnsureCoreBuiltinAttemptActivationCommit,
+    EffectEvidenceEventContext, EnsureAttemptCapabilityActivationCommit,
+    EnsureCoreBuiltinAttemptActivationCommit,
 };
 
 #[derive(Clone)]
@@ -409,6 +410,39 @@ impl CapabilityDispatchStore for SqliteCapabilityDispatchStore {
         })
     }
 
+    fn ensure_attempt_capability_activation(
+        &self,
+        mut commit: EnsureAttemptCapabilityActivationCommit,
+    ) -> Result<CommittedCapabilityActivation, StoreError> {
+        commit.recorded_at = canonicalize_utc_timestamp(&commit.recorded_at)?;
+        validate_attempt_activation_commit(&commit)?;
+        let principal = runtime_principal(&commit.runtime_id, &commit.runtime_incarnation_id);
+        let fingerprint = digest(&canonical_json(&json!({
+            "kind": "attempt_capability_activation_ensure",
+            "workspace_id": commit.workspace_id,
+            "activation_id": commit.activation_id,
+            "task_id": commit.task_id,
+            "attempt_id": commit.attempt_id,
+            "capability_ref": commit.capability_ref,
+            "mode": commit.mode,
+            "runtime_id": commit.runtime_id,
+            "runtime_incarnation_id": commit.runtime_incarnation_id,
+        }))?);
+        let probe = commit.clone();
+        let probe_principal = principal.clone();
+        let probe_request = commit.request_id.clone();
+        let probe_fingerprint = fingerprint.clone();
+        self.run(move |connection| {
+            ensure_attempt_capability_activation_transaction(
+                connection,
+                probe,
+                probe_principal,
+                probe_request,
+                probe_fingerprint,
+            )
+        })
+    }
+
     fn admit_effect_free_invocation_dispatch(
         &self,
         mut commit: AdmitEffectFreeInvocationDispatchCommit,
@@ -587,6 +621,187 @@ fn validate_core_builtin_activation_commit(
         ));
     }
     Ok(())
+}
+
+fn validate_attempt_activation_commit(
+    commit: &EnsureAttemptCapabilityActivationCommit,
+) -> Result<(), StoreError> {
+    let texts = [
+        commit.workspace_id.as_str(),
+        commit.runtime_id.as_str(),
+        commit.runtime_incarnation_id.as_str(),
+        commit.request_id.as_str(),
+        commit.activation_id.as_str(),
+        commit.task_id.as_str(),
+        commit.attempt_id.as_str(),
+        commit.mode.as_str(),
+        commit.recorded_at.as_str(),
+    ];
+    if texts.iter().any(|value| {
+        value.trim().is_empty() || value.len() > 512 || value.chars().any(char::is_control)
+    }) || !commit.capability_ref.is_object()
+        || commit.capability_ref.is_null()
+    {
+        return Err(StoreError::Invalid(
+            "ATTEMPT_CAPABILITY_ACTIVATION_ENSURE_COMMAND_INVALID".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_attempt_capability_activation_transaction(
+    connection: &mut Connection,
+    commit: EnsureAttemptCapabilityActivationCommit,
+    principal: String,
+    request_id: String,
+    fingerprint: String,
+) -> Result<CommittedCapabilityActivation, StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    authorize_runtime(
+        &transaction,
+        &commit.workspace_id,
+        &commit.runtime_id,
+        &commit.runtime_incarnation_id,
+    )?;
+    if let Some(prior) =
+        load_activation_ensure_replay(&transaction, &principal, &request_id, &fingerprint)?
+    {
+        transaction.commit().map_err(map_database_error)?;
+        return Ok(prior);
+    }
+    let capability_ref_json = encode(&commit.capability_ref)?;
+    let existing: Option<String> = transaction
+        .query_row(
+            "SELECT activation_id FROM capability_activations
+             WHERE workspace_id=?1
+               AND scope_kind='ATTEMPT_EXECUTION'
+               AND task_id=?2
+               AND attempt_id=?3
+               AND capability_ref_json=?4
+               AND runtime_id=?5
+               AND runtime_incarnation_id=?6
+               AND status='ACTIVE'
+             ORDER BY activation_id COLLATE BINARY
+             LIMIT 1",
+            params![
+                commit.workspace_id,
+                commit.task_id,
+                commit.attempt_id,
+                capability_ref_json,
+                commit.runtime_id,
+                commit.runtime_incarnation_id,
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_database_error)?;
+    if let Some(activation_id) = existing {
+        let result = CommittedCapabilityActivation {
+            activation_id,
+            workspace_id: commit.workspace_id.clone(),
+            scope_kind: "ATTEMPT_EXECUTION".to_owned(),
+            task_id: commit.task_id.clone(),
+            attempt_id: commit.attempt_id.clone(),
+            status: "ACTIVE".to_owned(),
+            mode: commit.mode.clone(),
+            replayed: true,
+        };
+        let response = encode(&result)?;
+        transaction
+            .execute(
+                "INSERT INTO request_dedup(principal_id,request_id,request_digest,response_json,response_digest,created_at,expires_at)
+                 VALUES(?1,?2,?3,?4,?5,?6,NULL)",
+                params![
+                    principal,
+                    request_id,
+                    fingerprint,
+                    response,
+                    digest(response.as_bytes()),
+                    commit.recorded_at,
+                ],
+            )
+            .map_err(map_database_error)?;
+        transaction.commit().map_err(map_database_error)?;
+        return Ok(result);
+    }
+    let attempt_ok: bool = transaction
+        .query_row(
+            "SELECT EXISTS(
+               SELECT 1 FROM attempts a
+               JOIN tasks t ON t.task_id=a.task_id AND t.workspace_id=?1
+               WHERE a.task_id=?2 AND a.attempt_id=?3
+                 AND a.status='RUNNING'
+                 AND a.runtime_id=?4
+                 AND a.runtime_incarnation_id=?5
+             )",
+            params![
+                commit.workspace_id,
+                commit.task_id,
+                commit.attempt_id,
+                commit.runtime_id,
+                commit.runtime_incarnation_id,
+            ],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    if !attempt_ok {
+        return Err(StoreError::Invalid(
+            "ATTEMPT_CAPABILITY_ACTIVATION_ATTEMPT_UNAVAILABLE".to_owned(),
+        ));
+    }
+    let changed = transaction
+        .execute(
+            "INSERT INTO capability_activations(
+                activation_id,workspace_id,scope_kind,task_id,attempt_id,capability_ref_json,
+                runtime_id,runtime_incarnation_id,mode,status,health,created_at,updated_at,version
+             ) VALUES (?1,?2,'ATTEMPT_EXECUTION',?3,?4,?5,?6,?7,?8,'ACTIVE','HEALTHY',?9,?9,1)",
+            params![
+                commit.activation_id,
+                commit.workspace_id,
+                commit.task_id,
+                commit.attempt_id,
+                capability_ref_json,
+                commit.runtime_id,
+                commit.runtime_incarnation_id,
+                commit.mode,
+                commit.recorded_at,
+            ],
+        )
+        .map_err(map_database_error)?;
+    if changed != 1 {
+        return Err(StoreError::Integrity(
+            "Attempt capability Activation ensure did not insert exactly one row".to_owned(),
+        ));
+    }
+    let result = CommittedCapabilityActivation {
+        activation_id: commit.activation_id.clone(),
+        workspace_id: commit.workspace_id.clone(),
+        scope_kind: "ATTEMPT_EXECUTION".to_owned(),
+        task_id: commit.task_id.clone(),
+        attempt_id: commit.attempt_id.clone(),
+        status: "ACTIVE".to_owned(),
+        mode: commit.mode.clone(),
+        replayed: false,
+    };
+    let response = encode(&result)?;
+    transaction
+        .execute(
+            "INSERT INTO request_dedup(principal_id,request_id,request_digest,response_json,response_digest,created_at,expires_at)
+             VALUES(?1,?2,?3,?4,?5,?6,NULL)",
+            params![
+                principal,
+                request_id,
+                fingerprint,
+                response,
+                digest(response.as_bytes()),
+                commit.recorded_at,
+            ],
+        )
+        .map_err(map_database_error)?;
+    transaction.commit().map_err(map_database_error)?;
+    Ok(result)
 }
 
 fn ensure_core_builtin_activation_transaction(

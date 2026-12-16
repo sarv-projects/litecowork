@@ -1045,12 +1045,61 @@ async fn request_golden_write(
             ));
         }
     };
+    // Attempt-scoped approvals bind by dispatch target digest (A-80), while
+    // conversation approvals bind by golden action digest. Resolve both
+    // before policy evaluation so either fence can authorize the attempt path.
+    let attempt_approval = {
+        use sha2::{Digest, Sha256};
+        let target_digest = crate::capability_broker::prepare_golden_write_body(&request)
+            .ok()
+            .and_then(|tagged| {
+                let target = serde_json::json!({
+                    "kind": "CONNECTOR_WRITE",
+                    "connection_id": projection.connection_id,
+                    "repository_owner": request.repository_owner,
+                    "repository_name": request.repository_name,
+                    "issue_number": request.issue_number,
+                    "body_digest": format!("sha256:{}", hex::encode(Sha256::digest(tagged.as_bytes()))),
+                });
+                serde_json_canonicalizer::to_vec(&target)
+                    .ok()
+                    .map(|bytes| format!("sha256:{}", hex::encode(Sha256::digest(&bytes))))
+            });
+        match target_digest {
+            Some(target_digest) => {
+                let owner_for_attempt = state.principal_id.clone();
+                let workspace_for_attempt = workspace_id.clone();
+                let approval_store_for_attempt = state.store.clone();
+                match tokio::task::spawn_blocking(move || {
+                    storage_sqlite::SqliteApprovalStore::new(approval_store_for_attempt)
+                        .find_approved_attempt_golden_write_context(
+                            &owner_for_attempt,
+                            &workspace_for_attempt,
+                            "github.issues.comment.create",
+                            &target_digest,
+                        )
+                })
+                .await
+                {
+                    Ok(Ok(value)) => value,
+                    Ok(Err(_)) | Err(_) => {
+                        return no_store(operator_error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "DEPENDENCY_UNAVAILABLE",
+                            "Golden write Approval lookup is unavailable",
+                        ));
+                    }
+                }
+            }
+            None => None,
+        }
+    };
     let owner_id = state.principal_id.clone();
     let workspace_for_approval = workspace_id.clone();
     let digest_for_approval = required_digest.clone();
     let approval_store = state.store.clone();
     let approved = match tokio::task::spawn_blocking(move || {
-        storage_sqlite::SqliteApprovalStore::new(approval_store).find_approved_by_action_digest(
+        storage_sqlite::SqliteApprovalStore::new(approval_store).find_approved_context_by_action_digest(
             &owner_id,
             &workspace_for_approval,
             &digest_for_approval,
@@ -1079,9 +1128,8 @@ async fn request_golden_write(
             connection_status: projection.status.clone(),
             invocation_id: request.invocation_id.clone(),
             action_digest: required_digest.clone(),
-            approval_status: approved
-                .as_ref()
-                .map(|_| crate::trust::ApprovalStatus::Approved),
+            approval_status: (approved.is_some() || attempt_approval.is_some())
+                .then_some(crate::trust::ApprovalStatus::Approved),
             execution_method: crate::trust::ExecutionMethod::StructuredApi,
         },
     );
@@ -1104,7 +1152,8 @@ async fn request_golden_write(
                 "Trust policy denied golden write request",
             ));
         }
-        crate::trust::DecisionKind::RequireApproval if approved.is_none() => {
+        crate::trust::DecisionKind::RequireApproval
+            if approved.is_none() && attempt_approval.is_none() => {
             return no_store(operator_error(
                 StatusCode::FORBIDDEN,
                 "APPROVAL_REQUIRED",
@@ -1116,7 +1165,8 @@ async fn request_golden_write(
     match crate::capability_broker::authorize_golden_write(
         &projection.status,
         &request,
-        approved.as_deref().map(|_| required_digest.as_str()),
+        (approved.is_some() || attempt_approval.is_some())
+            .then_some(required_digest.as_str()),
         false,
     ) {
         Err(crate::capability_broker::BrokerError::ConnectionNotConnected) => {
@@ -1151,6 +1201,30 @@ async fn request_golden_write(
             ));
         }
         Ok(_) => {}
+    }
+    // Attempt-scoped approvals (A-80: Task writes require an admitted
+    // Environment and effect-bound dispatch) fail closed here until the
+    // attempt-scoped Effect admission path is mounted; never claim or POST
+    // an attempt-bound approval through the conversation path.
+    if let Some((approval_id_bound, task_id_bound, attempt_id)) = attempt_approval
+        .clone()
+        .or_else(|| {
+            approved
+                .clone()
+                .and_then(|(id, task, att)| att.map(|attempt| (id, task, attempt)))
+        })
+    {
+        return attempt_golden_write_admission(
+            &state,
+            &projection,
+            &request,
+            &required_digest,
+            &approval_id_bound,
+            &task_id_bound,
+            &attempt_id,
+            &idempotency,
+        )
+        .await;
     }
     // Approval fence passed. Prove token custody, then atomically claim the single-use
     // Approval under Idempotency-Key deduplication before executing the brokered POST.
@@ -1285,6 +1359,583 @@ async fn request_golden_write(
     }
 }
 
+/// Attempt-scoped golden write admission (A-80: admitted Environment required).
+///
+/// Flow: RUNNING Attempt + READY Environment + active connector write grant
+/// -> ensure activation -> create Invocation -> propose Effect -> admit
+/// dispatch (consumes the exact Approval) -> brokered POST -> effect
+/// Acknowledged on success, Ambiguous on transport failure. The approval is
+/// consumed by dispatch admission, never by the conversation claim path.
+#[allow(clippy::too_many_arguments)]
+async fn attempt_golden_write_admission(
+    state: &ConnectionsApiState,
+    projection: &storage_sqlite::ConnectionProjection,
+    request: &crate::capability_broker::GoldenWriteRequest,
+    required_digest: &str,
+    approval_id: &str,
+    task_id: &str,
+    attempt_id: &str,
+    idempotency: &str,
+) -> Response {
+    use sha2::{Digest, Sha256};
+    use storage_core::{
+        EffectEvidenceStore as _, EnvironmentStore as _, StepAttemptStore as _, TaskStore as _,
+    };
+    use storage_sqlite::{
+        SqliteCapabilityDispatchStore, SqliteEffectEvidenceStore, SqliteEnvironmentStore,
+        SqliteStepAttemptStore,
+    };
+
+    let workspace_id = projection.workspace_id.clone();
+    let connection_id = projection.connection_id.clone();
+    let now = match time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+    {
+        Ok(value) => value,
+        Err(_) => {
+            return no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Runtime clock is unavailable",
+            ));
+        }
+    };
+    let digest_hex = |bytes: &[u8]| format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    let canonical_digest = |value: &serde_json::Value| -> Option<String> {
+        serde_json_canonicalizer::to_vec(value)
+            .ok()
+            .map(|bytes| digest_hex(&bytes))
+    };
+
+    // Attempt + Environment + lease pins.
+    let attempts_store = SqliteStepAttemptStore::new(state.store.clone());
+    let attempt = match attempts_store.get_step_attempt(&workspace_id, task_id, attempt_id) {
+        Ok(Some(attempt)) => attempt,
+        Ok(None) => {
+            return no_store(operator_error(
+                StatusCode::NOT_FOUND,
+                "NOT_FOUND",
+                "Attempt is unavailable for golden write",
+            ));
+        }
+        Err(_) => {
+            return no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Attempt lookup is unavailable for golden write",
+            ));
+        }
+    };
+    if attempt.status != storage_core::AttemptState::Running {
+        return no_store(operator_error(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "Attempt is not RUNNING for golden write",
+        ));
+    }
+    let environment_store = SqliteEnvironmentStore::new(state.store.clone());
+    let environment = match environment_store.get_environment(&workspace_id, &attempt.environment_id)
+    {
+        Ok(Some(environment)) => environment,
+        Ok(None) => {
+            return no_store(operator_error(
+                StatusCode::CONFLICT,
+                "CONFLICT",
+                "Attempt Environment is not admitted for golden write",
+            ));
+        }
+        Err(_) => {
+            return no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Attempt Environment lookup is unavailable for golden write",
+            ));
+        }
+    };
+    if !matches!(
+        environment.status(),
+        domain_environment::environment::EnvironmentStatus::Ready
+            | domain_environment::environment::EnvironmentStatus::Busy
+    ) {
+        return no_store(operator_error(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "Attempt Environment is not READY for golden write",
+        ));
+    }
+    let lease_id = match attempt.execution_lease_id.as_deref() {
+        Some(lease_id) => lease_id.to_owned(),
+        None => {
+            return no_store(operator_error(
+                StatusCode::CONFLICT,
+                "CONFLICT",
+                "Attempt has no ExecutionLease for golden write",
+            ));
+        }
+    };
+    let lease = match attempts_store.get_execution_lease(&workspace_id, task_id, &lease_id) {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            return no_store(operator_error(
+                StatusCode::CONFLICT,
+                "CONFLICT",
+                "Attempt ExecutionLease is unavailable for golden write",
+            ));
+        }
+        Err(_) => {
+            return no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Attempt ExecutionLease lookup is unavailable for golden write",
+            ));
+        }
+    };
+    if lease.state != storage_core::ExecutionLeaseState::Active {
+        return no_store(operator_error(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "Attempt ExecutionLease is not ACTIVE for golden write",
+        ));
+    }
+    let fence = storage_core::EffectFenceBinding {
+        lease_id: lease.lease_id.clone(),
+        epoch: lease.epoch,
+        fencing_token_digest: lease.fencing_token_digest.clone(),
+    };
+
+    // Connector write grant (attempt-scoped).
+    let connection_store = storage_sqlite::SqliteConnectionStore::new(state.store.clone());
+    let grant = match connection_store.find_active_connector_write_grant(
+        &workspace_id,
+        &connection_id,
+        task_id,
+        attempt_id,
+        &request.repository_owner,
+        &request.repository_name,
+        &now,
+    ) {
+        Ok(Some(grant)) => grant,
+        Ok(None) => {
+            return no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write requires an active connector write grant",
+            ));
+        }
+        Err(_) => {
+            return no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write grant lookup is unavailable",
+            ));
+        }
+    };
+    let capability_ref: serde_json::Value =
+        match serde_json::from_str::<serde_json::Value>(&grant.capability_ref_json) {
+            Ok(value) if value.is_object() => value,
+            _ => {
+                return no_store(operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Golden write grant CapabilityRef is unavailable",
+                ));
+            }
+        };
+
+    // Token custody proof before any admission write (matches conversation order).
+    let service = Arc::clone(&state.connection_service);
+    let ws_prove = workspace_id.clone();
+    let conn_prove = connection_id.clone();
+    match tokio::task::spawn_blocking(move || {
+        service.prove_access_token_resolvable(&ws_prove, &conn_prove)
+    })
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(crate::connection_service::ConnectError::KeystoreUnavailable))
+        | Ok(Err(crate::connection_service::ConnectError::Storage(_))) => {
+            return no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write token resolve failed before Effect admission",
+            ));
+        }
+        Ok(Err(_)) | Err(_) => {
+            return no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write token resolve is unavailable",
+            ));
+        }
+    }
+
+    let dispatch_store = SqliteCapabilityDispatchStore::new(state.store.clone());
+    let effect_id = format!("eff_golden_write_{idempotency}");
+    let activation_id = format!("act_golden_write_{idempotency}");
+    let invocation_id = request.invocation_id.clone();
+    let correlation_id = format!("corr-golden-write-{idempotency}");
+    let invocation_event_id = format!("event-golden-write-create-{idempotency}");
+    let effect_event_id = format!("event-golden-write-effect-{idempotency}");
+    let approval_use_event_id = format!("event-golden-write-use-{idempotency}");
+    let operation = "github.issues.comment.create";
+
+    // Ensure activation -> create invocation -> propose effect -> admit.
+    let admission = (|| -> Result<(String, u64), Response> {
+        let ensured = dispatch_store
+            .ensure_attempt_capability_activation(
+                storage_core::EnsureAttemptCapabilityActivationCommit {
+                    workspace_id: workspace_id.clone(),
+                    runtime_id: state.runtime_id.clone(),
+                    runtime_incarnation_id: state.local_incarnation_id.clone(),
+                    request_id: format!("golden-write-ensure:{idempotency}"),
+                    activation_id: activation_id.clone(),
+                    task_id: task_id.to_owned(),
+                    attempt_id: attempt_id.to_owned(),
+                    capability_ref: capability_ref.clone(),
+                    mode: "STRUCTURED_API".to_owned(),
+                    recorded_at: now.clone(),
+                },
+            )
+            .map_err(|_| {
+                no_store(operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Golden write Activation ensure is unavailable",
+                ))
+            })?;
+        let request_digest = canonical_digest(&serde_json::json!({
+            "operation": operation,
+            "invocation_id": invocation_id,
+            "attempt_id": attempt_id,
+            "action_digest": required_digest,
+        }))
+        .ok_or_else(|| {
+            no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write request digest is unavailable",
+            ))
+        })?;
+        let created = dispatch_store
+            .create_attempt_capability_invocation(
+                storage_core::CreateAttemptCapabilityInvocationCommit {
+                    workspace_id: workspace_id.clone(),
+                    runtime_id: state.runtime_id.clone(),
+                    runtime_incarnation_id: state.local_incarnation_id.clone(),
+                    request_id: format!("golden-write-create:{idempotency}"),
+                    invocation_id: invocation_id.clone(),
+                    capability_grant_id: grant.capability_grant_id.clone(),
+                    task_id: task_id.to_owned(),
+                    attempt_id: attempt_id.to_owned(),
+                    capability_ref: capability_ref.clone(),
+                    operation: operation.to_owned(),
+                    request_digest: request_digest.clone(),
+                    execution_method: "STRUCTURED_API".to_owned(),
+                    event: storage_core::CapabilityInvocationEventContext {
+                        event_id: invocation_event_id.clone(),
+                        origin_runtime_id: state.runtime_id.clone(),
+                        origin_runtime_incarnation_id: state.local_incarnation_id.clone(),
+                        hlc_timestamp: now.clone(),
+                        correlation_id: correlation_id.clone(),
+                        causation_id: None,
+                        recorded_at: now.clone(),
+                    },
+                },
+            )
+            .map_err(|_| {
+                no_store(operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Golden write Invocation create is unavailable",
+                ))
+            })?;
+        let effect_store = SqliteEffectEvidenceStore::new(state.store.clone());
+        let target = serde_json::json!({
+            "kind": "CONNECTOR_WRITE",
+            "connection_id": connection_id,
+            "repository_owner": request.repository_owner,
+            "repository_name": request.repository_name,
+            "issue_number": request.issue_number,
+            "body_digest": digest_hex(
+                crate::capability_broker::prepare_golden_write_body(request)
+                    .map_err(|_| {
+                        no_store(operator_error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "DEPENDENCY_UNAVAILABLE",
+                            "Golden write digest is unavailable",
+                        ))
+                    })?
+                    .as_bytes(),
+            ),
+        });
+        let effect = domain_effects::EffectRecord {
+            effect_id: effect_id.clone(),
+            task_id: task_id.to_owned(),
+            attempt_id: attempt_id.to_owned(),
+            capability_ref: Some(capability_ref.clone()),
+            operation: operation.to_owned(),
+            target: target.clone(),
+            idempotency_key: None,
+            state: domain_effects::EffectState::Proposed,
+            request_digest: request_digest.clone(),
+            capability_invocation_id: invocation_id.clone(),
+            execution_method: domain_effects::ExecutionMethod::StructuredApi,
+            dispatch_ordinal: 0,
+            result_ref: None,
+            observed_state: None,
+            verification_ref: None,
+            created_at: now.clone(),
+            updated_at: now.clone(),
+            version: 1,
+        };
+        effect_store
+            .propose_effect(storage_core::ProposeEffectCommit {
+                workspace_id: workspace_id.clone(),
+                runtime_id: state.runtime_id.clone(),
+                runtime_incarnation_id: state.local_incarnation_id.clone(),
+                request_id: format!("golden-write-propose:{idempotency}"),
+                fence: fence.clone(),
+                effect,
+                event: storage_core::EffectEvidenceEventContext {
+                    event_id: effect_event_id.clone(),
+                    origin_runtime_id: state.runtime_id.clone(),
+                    origin_runtime_incarnation_id: state.local_incarnation_id.clone(),
+                    hlc_timestamp: now.clone(),
+                    correlation_id: correlation_id.clone(),
+                    causation_id: Some(invocation_event_id.clone()),
+                    recorded_at: now.clone(),
+                },
+            })
+            .map_err(|_| {
+                no_store(operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Golden write Effect propose is unavailable",
+                ))
+            })?;
+        let policy_version = crate::trust::PolicyEngine::core_v1()
+            .version()
+            .ok_or_else(|| {
+                no_store(operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Golden write Trust policy is unavailable",
+                ))
+            })?;
+        let target_digest = canonical_digest(&target).ok_or_else(|| {
+            no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write target digest is unavailable",
+            ))
+        })?;
+        let action_digest = canonical_digest(&serde_json::json!({
+            "capability_ref": capability_ref,
+            "operation": operation,
+            "target_digest": target_digest,
+            "execution_method": "STRUCTURED_API",
+            "effect_id": effect_id,
+        }))
+        .ok_or_else(|| {
+            no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write action digest is unavailable",
+            ))
+        })?;
+        let scope_digest = canonical_digest(&serde_json::json!({
+            "workspace_id": workspace_id,
+            "scope": {
+                "kind": "ATTEMPT_EXECUTION",
+                "task_id": task_id,
+                "attempt_id": attempt_id,
+            },
+        }))
+        .ok_or_else(|| {
+            no_store(operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write scope digest is unavailable",
+            ))
+        })?;
+        let admitted = dispatch_store
+            .admit_capability_dispatch(storage_core::AdmitCapabilityDispatchCommit {
+                workspace_id: workspace_id.clone(),
+                runtime_id: state.runtime_id.clone(),
+                runtime_incarnation_id: state.local_incarnation_id.clone(),
+                request_id: format!("golden-write-dispatch:{idempotency}"),
+                invocation_id: invocation_id.clone(),
+                expected_invocation_version: created.invocation.version,
+                effect_id: effect_id.clone(),
+                expected_effect_version: 1,
+                approval_id: approval_id.to_owned(),
+                approval_use_id: format!("use_golden_write_{idempotency}"),
+                trust_decision: storage_core::TrustDispatchDecision {
+                    decision: "REQUIRE_APPROVAL".to_owned(),
+                    reason_code: "APPROVAL_REQUIRED".to_owned(),
+                    policy_id: policy_version.policy_id.clone(),
+                    policy_revision: policy_version.revision,
+                    policy_content_digest: policy_version.content_digest.clone(),
+                    request_digest: request_digest.clone(),
+                    action_digest,
+                    scope_digest,
+                    invocation_id: invocation_id.clone(),
+                    capability_grant_id: grant.capability_grant_id.clone(),
+                    activation_id: ensured.activation_id.clone(),
+                    effect_id: effect_id.clone(),
+                },
+                events: storage_core::CapabilityDispatchEvents {
+                    invocation: storage_core::CapabilityInvocationEventContext {
+                        event_id: format!("event-golden-write-dispatch-{idempotency}"),
+                        origin_runtime_id: state.runtime_id.clone(),
+                        origin_runtime_incarnation_id: state.local_incarnation_id.clone(),
+                        hlc_timestamp: now.clone(),
+                        correlation_id: correlation_id.clone(),
+                        causation_id: Some(invocation_event_id.clone()),
+                        recorded_at: now.clone(),
+                    },
+                    effect: storage_core::EffectEvidenceEventContext {
+                        event_id: format!("event-golden-write-effect-dispatch-{idempotency}"),
+                        origin_runtime_id: state.runtime_id.clone(),
+                        origin_runtime_incarnation_id: state.local_incarnation_id.clone(),
+                        hlc_timestamp: now.clone(),
+                        correlation_id: correlation_id.clone(),
+                        causation_id: Some(invocation_event_id.clone()),
+                        recorded_at: now.clone(),
+                    },
+                    approval_use: storage_core::EffectEvidenceEventContext {
+                        event_id: approval_use_event_id.clone(),
+                        origin_runtime_id: state.runtime_id.clone(),
+                        origin_runtime_incarnation_id: state.local_incarnation_id.clone(),
+                        hlc_timestamp: now.clone(),
+                        correlation_id: correlation_id.clone(),
+                        causation_id: Some(effect_event_id.clone()),
+                        recorded_at: now.clone(),
+                    },
+                },
+            })
+            .map_err(|_| {
+                no_store(operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Golden write Effect admission is unavailable",
+                ))
+            })?;
+        Ok((effect_id.clone(), admitted.effect_version))
+    })();
+    let (effect_id, effect_version) = match admission {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+
+    // Brokered POST outside the admission transaction.
+    let service = Arc::clone(&state.connection_service);
+    let post_result = service
+        .brokered_golden_issue_comment_post(&workspace_id, request, required_digest)
+        .await;
+    let effect_store = SqliteEffectEvidenceStore::new(state.store.clone());
+    match post_result {
+        Ok(result) => {
+            let _ = effect_store.transition_effect(storage_core::TransitionEffectCommit {
+                workspace_id: workspace_id.clone(),
+                runtime_id: state.runtime_id.clone(),
+                runtime_incarnation_id: state.local_incarnation_id.clone(),
+                request_id: format!("golden-write-ack:{idempotency}"),
+                effect_id: effect_id.clone(),
+                expected_version: effect_version,
+                next_state: domain_effects::EffectState::Acknowledged,
+                fence: Some(fence.clone()),
+                metadata: storage_core::EffectTransitionMetadata {
+                    result_ref: Some(serde_json::json!({
+                        "comment_id": result.comment_id,
+                        "http_status": result.http_status,
+                    })),
+                    observed_state: None,
+                    observation_evidence_ref: None,
+                    verification_ref: None,
+                    retry_authorization: None,
+                    failure_code: None,
+                    failure_retryable: None,
+                    failure_digest: None,
+                    ambiguity_reason_digest: None,
+                },
+                event: storage_core::EffectEvidenceEventContext {
+                    event_id: format!("event-golden-write-ack-{idempotency}"),
+                    origin_runtime_id: state.runtime_id.clone(),
+                    origin_runtime_incarnation_id: state.local_incarnation_id.clone(),
+                    hlc_timestamp: now.clone(),
+                    correlation_id: correlation_id.clone(),
+                    causation_id: None,
+                    recorded_at: now.clone(),
+                },
+            });
+            no_store(
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "connection_id": result.connection_id,
+                        "repository": result.repository,
+                        "issue_number": result.issue_number,
+                        "operation_id": result.operation_id,
+                        "invocation_id": result.invocation_id,
+                        "action_digest": result.action_digest,
+                        "http_status": result.http_status,
+                        "body_bytes": result.body_bytes,
+                        "effect_id": effect_id,
+                        "comment_id": result.comment_id,
+                    })),
+                )
+                    .into_response(),
+            )
+        }
+        Err(_) => {
+            let reason_digest = canonical_digest(&serde_json::json!({
+                "reason_code": "BROKER_POST_FAILED",
+                "effect_id": effect_id,
+            }))
+            .unwrap_or_default();
+            let _ = effect_store.transition_effect(storage_core::TransitionEffectCommit {
+                workspace_id: workspace_id.clone(),
+                runtime_id: state.runtime_id.clone(),
+                runtime_incarnation_id: state.local_incarnation_id.clone(),
+                request_id: format!("golden-write-ambiguous:{idempotency}"),
+                effect_id: effect_id.clone(),
+                expected_version: effect_version,
+                next_state: domain_effects::EffectState::Ambiguous,
+                fence: Some(fence.clone()),
+                metadata: storage_core::EffectTransitionMetadata {
+                    result_ref: None,
+                    observed_state: None,
+                    observation_evidence_ref: None,
+                    verification_ref: None,
+                    retry_authorization: None,
+                    failure_code: None,
+                    failure_retryable: None,
+                    failure_digest: None,
+                    ambiguity_reason_digest: Some(reason_digest),
+                },
+                event: storage_core::EffectEvidenceEventContext {
+                    event_id: format!("event-golden-write-ambiguous-{idempotency}"),
+                    origin_runtime_id: state.runtime_id.clone(),
+                    origin_runtime_incarnation_id: state.local_incarnation_id.clone(),
+                    hlc_timestamp: now.clone(),
+                    correlation_id: correlation_id.clone(),
+                    causation_id: None,
+                    recorded_at: now.clone(),
+                },
+            });
+            no_store(operator_error_with_details(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "DEPENDENCY_UNAVAILABLE",
+                "Golden write brokered POST failed; effect is AMBIGUOUS pending reconciliation",
+                Some(serde_json::json!({
+                    "effect_id": effect_id,
+                    "effect_state": "AMBIGUOUS",
+                })),
+            ))
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IssueConnectorReadGrantBody {
@@ -1576,6 +2227,18 @@ mod connection_operator_projection_tests {
     }
 
     fn test_router() -> (Router, tempfile::TempDir, String) {
+        test_router_inner(None)
+    }
+
+    fn test_router_with_fake_broker(
+        fake: crate::brokered_http::FakeBrokerExchange,
+    ) -> (Router, tempfile::TempDir, String) {
+        test_router_inner(Some(fake))
+    }
+
+    fn test_router_inner(
+        fake: Option<crate::brokered_http::FakeBrokerExchange>,
+    ) -> (Router, tempfile::TempDir, String) {
         let directory = tempfile::tempdir().expect("connection route fixture");
         #[cfg(unix)]
         {
@@ -1645,13 +2308,21 @@ mod connection_operator_projection_tests {
                 Some("acct-1"),
             )
             .expect("commit");
-        let connection_service = Arc::new(
-            crate::connection_service::ConnectionService::new_with_store(
+        let connection_service = Arc::new(match &fake {
+            Some(fake) => crate::connection_service::ConnectionService::with_fake_broker_for_test(
+                SqliteConnectionStore::new(store.clone()),
+                fake.clone(),
+                &workspace_id,
+                &access,
+                b"test-token",
+            )
+            .expect("fake connection service"),
+            None => crate::connection_service::ConnectionService::new_with_store(
                 None,
                 SqliteConnectionStore::new(store.clone()),
             )
             .expect("connection service"),
-        );
+        });
         let router = routes_with_state::<TestApiState>().with_state(TestApiState {
             store,
             principal_id: "principal-1".to_owned(),
@@ -2066,6 +2737,325 @@ mod connection_operator_projection_tests {
         );
         assert!(!message.contains("Needs You Approval"));
         assert!(!body.windows(7).any(|window| window == b"secret_"));
+    }
+
+    #[tokio::test]
+    async fn golden_write_attempt_scoped_approval_without_live_attempt_fails_closed() {
+        let (router, directory, workspace_id) = test_router();
+        let idempotency = "idem-golden-write-attempt";
+        let request = crate::capability_broker::GoldenWriteRequest {
+            connection_id: "connection-route-1".to_owned(),
+            repository_owner: "octo".to_owned(),
+            repository_name: "hello".to_owned(),
+            issue_number: 1,
+            body: "hi".to_owned(),
+            invocation_id: format!("inv_golden_write_{idempotency}"),
+        };
+        let digest =
+            crate::capability_broker::golden_write_action_digest(&request).expect("digest");
+        {
+            let connection =
+                rusqlite::Connection::open(directory.path().join("state.sqlite3"))
+                    .expect("open fixture db");
+            connection
+                .pragma_update(None, "foreign_keys", "OFF")
+                .expect("disable fixture-only foreign keys");
+            connection
+                .execute(
+                    "INSERT INTO tasks(
+                        task_id, workspace_id, current_spec_revision, status,
+                        lead_agent_binding_id, priority, created_by_json,
+                        created_at, updated_at, version
+                     ) VALUES (
+                        'task-golden-write-2', ?1, 1, 'READY',
+                        'fixture-agent-binding', 'NORMAL',
+                        '{\"principal_id\":\"principal-1\",\"kind\":\"USER\"}',
+                        '2026-11-29T00:00:00Z', '2026-11-29T00:00:00Z', 1
+                     )",
+                    [&workspace_id],
+                )
+                .expect("seed task");
+            connection
+                .execute(
+                    "INSERT INTO approvals(
+                        approval_id, task_id, requested_by_attempt, kind, action_summary, target_ref_json,
+                        scope_digest, action_digest, risk, required_assurance, status,
+                        requested_at, resolved_by_json, resolved_at, version
+                     ) VALUES (
+                        'approval-golden-write-2', 'task-golden-write-2', 'attempt-golden-1',
+                        'github.issues.comment.create', 'Post approved issue comment',
+                        '{\"capability_ref\":{\"kind\":\"CONNECTOR\",\"connection_id\":\"connection-route-1\"},\"target_digest\":null,\"execution_method\":\"STRUCTURED_API\",\"effect_id\":null}',
+                        ?1, ?2, 'SENSITIVE', 'APPROVE_SENSITIVE', 'APPROVED',
+                        '2026-11-29T00:00:00Z',
+                        '{\"principal_id\":\"principal-1\",\"kind\":\"USER\"}',
+                        '2026-11-29T00:01:00Z', 2
+                     )",
+                    rusqlite::params![digest.clone(), digest],
+                )
+                .expect("seed attempt-scoped approved");
+        }
+
+        let mut write = Request::builder()
+            .method("POST")
+            .uri("/v1/connections/connection-route-1/golden-write")
+            .header("content-type", "application/json")
+            .header("idempotency-key", idempotency)
+            .body(Body::from(
+                r#"{"repository_owner":"octo","repository_name":"hello","issue_number":1,"body":"hi"}"#,
+            ))
+            .expect("request");
+        write.headers_mut().insert(
+            "x-workspace-id",
+            HeaderValue::from_str(&workspace_id).expect("workspace header"),
+        );
+        write.extensions_mut().insert(AuthenticatedLocalPeer);
+        let write = router.oneshot(write).await.expect("golden write");
+        assert_eq!(write.status(), StatusCode::NOT_FOUND);
+        let body = axum::body::to_bytes(write.into_body(), 64 * 1024)
+            .await
+            .expect("body");
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        let message = json["message"].as_str().unwrap_or_default();
+        assert!(
+            message.contains("Attempt is unavailable for golden write"),
+            "attempt-scoped approval without a live Attempt must fail closed: {json}"
+        );
+        let connection =
+            rusqlite::Connection::open(directory.path().join("state.sqlite3")).expect("reopen");
+        let status: String = connection
+            .query_row(
+                "SELECT status FROM approvals WHERE approval_id='approval-golden-write-2'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("read approval status");
+        assert_eq!(status, "APPROVED", "approval must remain unconsumed");
+        let uses: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM approval_uses WHERE approval_id='approval-golden-write-2'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count approval uses");
+        assert_eq!(uses, 0, "no approval use may be claimed");
+    }
+
+    fn seed_attempt_golden_write(
+        directory: &tempfile::TempDir,
+        workspace_id: &str,
+        idempotency: &str,
+    ) -> (String, String, String) {
+        use sha2::{Digest, Sha256};
+        let digest_hex = |bytes: &[u8]| format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+        let canonical_digest = |value: &serde_json::Value| {
+            digest_hex(&serde_json_canonicalizer::to_vec(value).expect("canonical"))
+        };
+        let invocation_id = format!("inv_golden_write_{idempotency}");
+        let tagged = format!("hi\n<!-- litecowork:{invocation_id} -->");
+        let target = serde_json::json!({
+            "kind": "CONNECTOR_WRITE",
+            "connection_id": "connection-route-1",
+            "repository_owner": "octo",
+            "repository_name": "hello",
+            "issue_number": 1,
+            "body_digest": digest_hex(tagged.as_bytes()),
+        });
+        let target_digest = canonical_digest(&target);
+        let scope_digest = canonical_digest(&serde_json::json!({
+            "workspace_id": workspace_id,
+            "scope": {
+                "kind": "ATTEMPT_EXECUTION",
+                "task_id": "task-golden-admit",
+                "attempt_id": "attempt-golden-admit",
+            },
+        }));
+        let effect_id = format!("eff_golden_write_{idempotency}");
+        let target_ref = serde_json::json!({
+            "capability_ref": {"kind": "CONNECTOR", "connection_id": "connection-route-1"},
+            "target_digest": target_digest,
+            "execution_method": "STRUCTURED_API",
+            "effect_id": effect_id,
+        });
+        let action_digest = canonical_digest(&serde_json::json!({
+            "task_id": "task-golden-admit",
+            "attempt_id": "attempt-golden-admit",
+            "action": "github.issues.comment.create",
+            "target": target_ref,
+            "scope_digest": scope_digest,
+        }));
+        let mut connection =
+            rusqlite::Connection::open(directory.path().join("state.sqlite3")).expect("open db");
+        connection
+            .pragma_update(None, "foreign_keys", false)
+            .expect("relax fk");
+        let tx = connection.transaction().expect("seed tx");
+        tx.execute_batch(
+            "INSERT INTO runtimes(runtime_id,device_identity_json,runtime_version,platform,architecture,roles_json,trust_zone,availability,startup_policy,current_incarnation_id,resource_capacity_json,last_seen,version) VALUES ('runtime-local','{}','0.1','linux','x86_64','[\"OPERATOR_ENDPOINT\"]','PERSONAL_DEVICE','ONLINE','MANUAL',NULL,'{}','2026-11-30T00:00:00Z',1);
+             INSERT INTO runtime_incarnations(runtime_incarnation_id,runtime_id,process_started_at,litecowork_version,recovered_from_unclean_shutdown,recovery_state,ready_at,version) VALUES ('incarnation-local','runtime-local','2026-11-30T00:00:00Z','0.1',0,'READY','2026-11-30T00:00:00Z',1);
+             UPDATE runtimes SET current_incarnation_id='incarnation-local' WHERE runtime_id='runtime-local';
+             INSERT INTO runtime_workspace_bindings(runtime_workspace_binding_id,runtime_id,workspace_id,enrollment_mode,status,roles_json,created_at,activated_at,version) VALUES ('rwb-golden-admit','runtime-local','workspace-conn-route','LOCAL_ENROLLMENT','ACTIVE','[\"EXECUTOR\"]','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',1);
+             INSERT INTO agent_profiles(agent_profile_id,provider_key,display_name,discovered_at) VALUES ('profile-golden-admit','OPENCODE','OpenCode','2026-11-30T00:00:00Z');
+             INSERT INTO agent_endpoints(endpoint_id,agent_profile_id,protocol,topology,protocol_version,capabilities_json) VALUES ('endpoint-golden-admit','profile-golden-admit','ACP','PROCESS_ADAPTER','1','{}');
+             INSERT INTO agent_bindings(agent_binding_id,workspace_id,agent_profile_id,runtime_id,endpoint_selection_policy_json,configuration_json,enabled,lead_eligible,created_at,version) VALUES ('binding-golden-admit','workspace-conn-route','profile-golden-admit','runtime-local','{}','{}',1,1,'2026-11-30T00:00:00Z',1);
+             INSERT INTO tasks(task_id,workspace_id,current_spec_revision,current_plan_revision,status,lead_agent_binding_id,priority,created_by_json,created_at,updated_at,version) VALUES ('task-golden-admit','workspace-conn-route',1,1,'RUNNING','binding-golden-admit','NORMAL','{}','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',2);
+             INSERT INTO task_spec_revisions(task_id,workspace_id,revision,parent_revisions_json,objective,constraints_json,non_goals_json,input_refs_json,required_outputs_json,acceptance_criteria_json,approvals_required_json,lead_failover_policy_json,source_message_refs_json,placement_preference,authored_by_json,created_at,delegation_policy_snapshot_json) VALUES ('task-golden-admit','workspace-conn-route',1,'[]','Write a comment.','[]','[]','[]','[]','[]','[]','{\"mode\":\"DISABLED\",\"triggers\":[],\"fallback_agent_binding_ids\":[],\"max_lead_changes\":0}','[]','\"AUTO\"','{}','2026-11-30T00:00:00Z','{\"source\":\"WORKSPACE_DEFAULT\",\"workspace_settings_revision\":1,\"coworker_id\":null,\"coworker_revision\":null,\"strategy\":\"NATIVE_DEFAULT\",\"native_child_model_policy\":\"AGENT_DEFAULT\",\"worker_profiles\":[],\"resolved_at\":\"2026-11-30T00:00:00Z\"}');
+             INSERT INTO agent_sessions(agent_session_id,workspace_id,scope_kind,task_id,task_spec_revision,attempt_id,agent_binding_id,endpoint_id,runtime_id,runtime_incarnation_id,status,started_at,last_event_at,version) VALUES ('planner-golden-admit','workspace-conn-route','TASK_PLANNING','task-golden-admit',1,NULL,'binding-golden-admit','endpoint-golden-admit','runtime-local','incarnation-local','CLOSED','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',3);
+             INSERT INTO plan_revisions(task_id,revision,task_spec_revision,produced_by_agent_session_id,produced_by_attempt_id,steps_json,created_at) VALUES ('task-golden-admit',1,1,'planner-golden-admit',NULL,'[]','2026-11-30T00:00:00Z');
+             INSERT INTO steps(step_id,task_id,plan_revision,logical_key,title,objective,dependencies_json,required_capabilities_json,acceptance_criteria_json,status,current_attempt_id,created_at,updated_at,version) VALUES ('step-golden-admit','task-golden-admit',1,'write','Write','Post comment','[]','[]','[]','RUNNING','attempt-golden-admit','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',2);
+             INSERT INTO environments(environment_id,runtime_id,provider_kind,class,lifetime,owner_workspace_id,owner_task_id,owner_attempt_id,sharing_scope,name,created_by_incarnation_id,status,health,budget_enforcement_policy,budget_enforcement,source_resources_json,resource_limits_json,network_policy_json,budget_ceiling_json,backup_policy,isolation_json,created_at,updated_at,version) VALUES ('environment-golden-admit','runtime-local','local-bubblewrap','LOCAL_WORKSPACE','ATTEMPT','workspace-conn-route','task-golden-admit','attempt-golden-admit','ATTEMPT_PRIVATE','attempt-golden-admit-environment','incarnation-local','READY','HEALTHY','ALLOW_HOST_MONITORED','HOST_MONITORED','[]','{\"cpu_millis\":1000,\"memory_bytes\":1048576,\"storage_bytes\":1073741824,\"max_processes\":null,\"max_lifetime_seconds\":null}','{\"mode\":\"NONE\",\"allowed_domains\":[],\"max_response_bytes\":0,\"max_download_bytes\":0,\"deny_private_networks\":true}','{\"max_wall_time_ms\":60000,\"max_cost_minor_units\":null,\"currency\":null,\"max_tokens\":null,\"max_child_attempts\":null,\"max_concurrency\":1}','EXCLUDED','{\"filesystem\":\"PRIVATE_COPY\",\"process\":\"CONTAINER\",\"network\":\"NONE\",\"write_scope\":{\"workspace_id\":\"workspace-conn-route\",\"resource_ids\":[]}}','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',1);
+             INSERT INTO attempts(attempt_id,task_id,step_id,agent_binding_id,runtime_id,runtime_incarnation_id,environment_id,agent_session_id,capability_grant_ids_json,execution_lease_id,failover_class,status,created_at,version) VALUES ('attempt-golden-admit','task-golden-admit','step-golden-admit','binding-golden-admit','runtime-local','incarnation-local','environment-golden-admit','session-golden-admit','[]','lease-golden-admit','SAFE_PORTABLE','RUNNING','2026-11-30T00:00:00Z',2);
+             INSERT INTO agent_sessions(agent_session_id,workspace_id,scope_kind,task_id,task_spec_revision,attempt_id,agent_binding_id,endpoint_id,runtime_id,runtime_incarnation_id,status,started_at,last_event_at,version,environment_id) VALUES ('session-golden-admit','workspace-conn-route','ATTEMPT_EXECUTION','task-golden-admit',1,'attempt-golden-admit','binding-golden-admit','endpoint-golden-admit','runtime-local','incarnation-local','ACTIVE','2026-11-30T00:00:00Z','2026-11-30T00:00:00Z',2,'environment-golden-admit');
+             INSERT INTO execution_leases(lease_id,task_id,step_id,attempt_id,runtime_id,runtime_incarnation_id,epoch,issuer_key_version,fencing_token_digest,state,checkpoint_ref_json,acquired_at,renew_by,expires_at,version) VALUES ('lease-golden-admit','task-golden-admit','step-golden-admit','attempt-golden-admit','runtime-local','incarnation-local',1,1,'sha256:0000000000000000000000000000000000000000000000000000000000000000','ACTIVE',NULL,'2026-11-30T00:00:00Z','2099-01-01T00:00:00Z','2099-01-01T00:00:00Z',1);",
+        )
+        .expect("seed attempt chain");
+        tx.execute(
+            "INSERT INTO approvals(
+                approval_id, task_id, requested_by_attempt, kind, action_summary, target_ref_json,
+                scope_digest, action_digest, risk, required_assurance, status,
+                requested_at, resolved_by_json, resolved_at, version
+             ) VALUES (
+                'approval-golden-admit', 'task-golden-admit', 'attempt-golden-admit',
+                'github.issues.comment.create', 'Post approved issue comment',
+                ?1, ?2, ?3, 'SENSITIVE', 'APPROVE_SENSITIVE', 'APPROVED',
+                '2026-11-30T00:00:00Z',
+                '{\"principal_id\":\"principal-1\",\"kind\":\"USER\"}',
+                '2026-11-30T00:01:00Z', 2
+             )",
+            rusqlite::params![target_ref.to_string(), scope_digest, action_digest],
+        )
+        .expect("seed approval");
+        tx.commit().expect("seed commit");
+        drop(connection);
+
+        let store = SqliteWorkspaceStore::open(
+            directory.path().join("state.sqlite3"),
+            Arc::new(FileBlobStore::new(directory.path().join("blobs"), TestKeys)),
+            SqliteConfig {
+                writer_queue_capacity: 4,
+                busy_timeout: std::time::Duration::from_secs(2),
+            },
+        )
+        .expect("reopen store for grant");
+        let connections = storage_sqlite::SqliteConnectionStore::new(store);
+        let issued = connections
+            .issue_connector_write_grant(
+                workspace_id,
+                "principal-1",
+                "connection-route-1",
+                "task-golden-admit",
+                "attempt-golden-admit",
+                "octo",
+                "hello",
+                &format!("req-golden-admit-grant-{idempotency}"),
+                "grant-golden-admit",
+                "2099-01-01T00:00:00Z",
+                "2026-11-30T00:00:00Z",
+            )
+            .expect("issue write grant");
+        assert_eq!(issued.capability_grant_id, "grant-golden-admit");
+        (invocation_id, effect_id, action_digest)
+    }
+
+    #[tokio::test]
+    async fn golden_write_attempt_admission_posts_and_acknowledges_effect() {
+        let fake: crate::brokered_http::FakeBrokerExchange =
+            std::sync::Arc::new(|_method, _url, _purpose, _headers, _body| {
+                Box::pin(async move {
+                    Ok(crate::brokered_http::BrokeredHttpResponse {
+                        status: 201,
+                        headers: reqwest::header::HeaderMap::new(),
+                        body: br#"{"id":424242}"#.to_vec(),
+                    })
+                })
+            });
+        let (router, directory, workspace_id) = test_router_with_fake_broker(fake);
+        let idempotency = "idem-golden-admit-ok";
+        let (invocation_id, effect_id, _digest) =
+            seed_attempt_golden_write(&directory, &workspace_id, idempotency);
+        assert_eq!(invocation_id, format!("inv_golden_write_{idempotency}"));
+
+        let mut write = Request::builder()
+            .method("POST")
+            .uri("/v1/connections/connection-route-1/golden-write")
+            .header("content-type", "application/json")
+            .header("idempotency-key", idempotency)
+            .body(Body::from(
+                r#"{"repository_owner":"octo","repository_name":"hello","issue_number":1,"body":"hi"}"#,
+            ))
+            .expect("request");
+        write.headers_mut().insert(
+            "x-workspace-id",
+            HeaderValue::from_str(&workspace_id).expect("workspace header"),
+        );
+        write.extensions_mut().insert(AuthenticatedLocalPeer);
+        let write = router.oneshot(write).await.expect("golden write");
+        let status = write.status();
+        let body = axum::body::to_bytes(write.into_body(), 64 * 1024).await.expect("body");
+        assert_eq!(status, StatusCode::OK, "body: {}", String::from_utf8_lossy(&body));
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(json["comment_id"], 424242);
+        assert_eq!(json["effect_id"], effect_id);
+        let connection =
+            rusqlite::Connection::open(directory.path().join("state.sqlite3")).expect("reopen");
+        let effect_state: String = connection
+            .query_row(
+                "SELECT state FROM effects WHERE effect_id=?1",
+                [&effect_id],
+                |row| row.get(0),
+            )
+            .expect("effect row");
+        assert_eq!(effect_state, "ACKNOWLEDGED");
+        let uses: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM approval_uses WHERE approval_id='approval-golden-admit'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count uses");
+        assert_eq!(uses, 1);
+    }
+
+    #[tokio::test]
+    async fn golden_write_attempt_admission_transport_failure_marks_ambiguous() {
+        let fake: crate::brokered_http::FakeBrokerExchange =
+            std::sync::Arc::new(|_method, _url, _purpose, _headers, _body| {
+                Box::pin(async move {
+                    Err(crate::brokered_http::BrokeredHttpError::Transport(
+                        "boom".to_owned(),
+                    ))
+                })
+            });
+        let (router, directory, workspace_id) = test_router_with_fake_broker(fake);
+        let idempotency = "idem-golden-admit-err";
+        let (_invocation_id, effect_id, _digest) =
+            seed_attempt_golden_write(&directory, &workspace_id, idempotency);
+
+        let mut write = Request::builder()
+            .method("POST")
+            .uri("/v1/connections/connection-route-1/golden-write")
+            .header("content-type", "application/json")
+            .header("idempotency-key", idempotency)
+            .body(Body::from(
+                r#"{"repository_owner":"octo","repository_name":"hello","issue_number":1,"body":"hi"}"#,
+            ))
+            .expect("request");
+        write.headers_mut().insert(
+            "x-workspace-id",
+            HeaderValue::from_str(&workspace_id).expect("workspace header"),
+        );
+        write.extensions_mut().insert(AuthenticatedLocalPeer);
+        let write = router.oneshot(write).await.expect("golden write");
+        assert_eq!(write.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let connection =
+            rusqlite::Connection::open(directory.path().join("state.sqlite3")).expect("reopen");
+        let effect_state: String = connection
+            .query_row(
+                "SELECT state FROM effects WHERE effect_id=?1",
+                [&effect_id],
+                |row| row.get(0),
+            )
+            .expect("effect row");
+        assert_eq!(effect_state, "AMBIGUOUS");
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@ mod automation_host;
 mod backup;
 mod blob;
 mod capability_dispatch;
+mod context_attachments;
 mod context_document_purge;
 mod conversations;
 mod coworkers;
@@ -23,6 +24,7 @@ mod lead_failover_choice_request;
 mod lead_handoff_boundary;
 mod needs_you;
 mod notification;
+mod pending_plan_proposals;
 mod workspace_access;
 pub use notification::NotificationEventContext;
 mod rich_presentations;
@@ -31,6 +33,8 @@ pub use rich_presentations::SqliteRichPresentationStore;
 mod agent_binding_tests;
 #[cfg(test)]
 mod backup_table_map_tests;
+#[cfg(test)]
+mod pending_plan_proposal_tests;
 #[cfg(test)]
 mod context_document_migration_tests;
 #[cfg(test)]
@@ -126,6 +130,7 @@ pub use connections::{
     StoredConnectorReadGrant,
 };
 pub use trust::{KeystoreAvailability, OsSecretStore, SecretResolver, SqliteApprovalStore};
+pub use pending_plan_proposals::SqlitePendingPlanProposalStore;
 pub use user_request_resolutions::SqliteUserRequestResolutionStore;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -245,7 +250,9 @@ const SQLITE_V37_DDL: &str = include_str!("../../../docs/schemas/sqlite-v37.sql"
 const SQLITE_V38_DDL: &str = include_str!("../../../docs/schemas/sqlite-v38.sql");
 const SQLITE_V39_DDL: &str = include_str!("../../../docs/schemas/sqlite-v39.sql");
 const SQLITE_V40_DDL: &str = include_str!("../../../docs/schemas/sqlite-v40.sql");
-const SCHEMA_VERSION: i64 = 40;
+const SQLITE_V41_DDL: &str = include_str!("../../../docs/schemas/sqlite-v41.sql");
+const SQLITE_V42_DDL: &str = include_str!("../../../docs/schemas/sqlite-v42.sql");
+const SCHEMA_VERSION: i64 = 42;
 const V3_SCHEMA_VERSION: i64 = 3;
 const V4_SCHEMA_VERSION: i64 = 4;
 const V5_SCHEMA_VERSION: i64 = 5;
@@ -284,6 +291,8 @@ const V37_SCHEMA_VERSION: i64 = 37;
 const V38_SCHEMA_VERSION: i64 = 38;
 const V39_SCHEMA_VERSION: i64 = 39;
 const V40_SCHEMA_VERSION: i64 = 40;
+const V41_SCHEMA_VERSION: i64 = 41;
+const V42_SCHEMA_VERSION: i64 = 42;
 
 /// Fail closed unless Runtime passed a structural IsolationAttestation proof that
 /// matches the planning session identity and reports all four dimensions ENFORCED
@@ -358,6 +367,8 @@ const V37_MIGRATION_NAME: &str = "connection_auth_attempts_v37";
 const V38_MIGRATION_NAME: &str = "connector_read_invocation_dispatch_v38";
 const V39_MIGRATION_NAME: &str = "context_attachments_retrieval_receipts_v39";
 const V40_MIGRATION_NAME: &str = "artifact_conversation_origin_export_receipts_v40";
+const V41_MIGRATION_NAME: &str = "pending_plan_proposals_v41";
+const V42_MIGRATION_NAME: &str = "verifier_evidence_admission_v42";
 #[cfg(test)]
 const MIGRATION_NAME: &str = V1_MIGRATION_NAME; // version-one compatibility for schema baseline assertions
 const STATE_MEDIA_TYPE: &str = "application/vnd.litecowork.aggregate-state+json";
@@ -945,6 +956,7 @@ enum Command {
         commit: Box<PlanAcceptanceCommit>,
         task_state_ref: AggregateStateRef,
         step_state_refs: Vec<AggregateStateRef>,
+        proposal_consume: Option<Box<storage_core::ConsumePendingPlanProposal>>,
         reply: mpsc::Sender<Result<PlanAcceptance, StoreError>>,
     },
     ListPlanRevisions {
@@ -970,6 +982,12 @@ enum Command {
     },
     MarkStartingAgentSessionLost {
         transition: MarkStartingAgentSessionLost,
+        next: AgentSessionRecord,
+        state_ref: AggregateStateRef,
+        reply: mpsc::Sender<Result<CommittedAgentSession, StoreError>>,
+    },
+    SettleTaskPlanningSession {
+        transition: storage_core::SettleTaskPlanningSession,
         next: AgentSessionRecord,
         state_ref: AggregateStateRef,
         reply: mpsc::Sender<Result<CommittedAgentSession, StoreError>>,
@@ -3271,6 +3289,106 @@ impl AgentSessionStore for SqliteWorkspaceStore {
         )
     }
 
+    fn settle_task_planning_session(
+        &self,
+        mut transition: storage_core::SettleTaskPlanningSession,
+    ) -> Result<CommittedAgentSession, StoreError> {
+        if !matches!(transition.outcome.as_str(), "CLOSED" | "LOST") {
+            return Err(StoreError::Invalid(
+                "planning session settle outcome must be CLOSED or LOST".to_owned(),
+            ));
+        }
+        let expected_event_type = if transition.outcome == "CLOSED" {
+            "agent.session.closed.v1"
+        } else {
+            "agent.session.lost.v1"
+        };
+        transition.occurred_at = canonicalize_utc_timestamp(&transition.occurred_at)?;
+        let current = self
+            .get_agent_session(&transition.workspace_id, &transition.agent_session_id)?
+            .ok_or(StoreError::NotFound)?;
+        if current.scope_kind != "TASK_PLANNING"
+            || current.status != "ACTIVE"
+            || current.version != transition.expected_version
+        {
+            return Err(StoreError::Conflict {
+                expected: Some(transition.expected_version),
+                actual: Some(current.version),
+            });
+        }
+        let next_version = current
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StoreError::Integrity("AgentSession version exhausted".to_owned()))?;
+        let mut next = current;
+        next.status = transition.outcome.clone();
+        next.last_event_at = Some(transition.occurred_at.clone());
+        next.closed_at = Some(transition.occurred_at.clone());
+        next.version = next_version;
+        let task_id = next
+            .task_id
+            .as_deref()
+            .ok_or_else(|| StoreError::Integrity("planning session Task is missing".to_owned()))?;
+        let task_spec_revision = next.task_spec_revision.ok_or_else(|| {
+            StoreError::Integrity("planning session TaskSpec is missing".to_owned())
+        })?;
+        if transition.event.workspace_id != next.workspace_id
+            || transition.event.entity_type != "AgentSession"
+            || transition.event.entity_id != next.agent_session_id
+            || transition.event.event_type != expected_event_type
+            || transition.event.entity_revision != next.version
+            || transition.event.payload
+                != json!({
+                    "agent_session_id": next.agent_session_id,
+                    "scope": {"kind":"TASK_PLANNING", "task_id":task_id},
+                    "agent_binding_id": next.agent_binding_id,
+                    "endpoint_id": next.endpoint_id,
+                    "runtime_id": next.runtime_id,
+                    "runtime_incarnation_id": next.runtime_incarnation_id,
+                    "task_spec_revision": task_spec_revision,
+                    "session_state": transition.outcome,
+                    "reported_at": transition.occurred_at,
+                })
+        {
+            return Err(StoreError::Invalid(
+                "AgentSession settle transition is inconsistent".to_owned(),
+            ));
+        }
+        let bytes = canonical_json(&next)?;
+        let blob = self.inner.blobs.put(
+            &next.workspace_id,
+            BlobPurpose::AggregateState,
+            &bytes,
+            "application/vnd.litecowork.agent-session+json",
+        )?;
+        if blob.size_bytes != bytes.len() as u64
+            || self
+                .inner
+                .blobs
+                .get(&next.workspace_id, BlobPurpose::AggregateState, &blob)?
+                != bytes
+        {
+            return Err(StoreError::Integrity(
+                "AgentSession settle state failed blob verification".to_owned(),
+            ));
+        }
+        let state_ref = AggregateStateRef {
+            blob,
+            entity_revision: next.version,
+            record_schema_version: 1,
+        };
+        let (reply_sender, reply_receiver) = mpsc::channel();
+        self.execute_command(
+            Command::SettleTaskPlanningSession {
+                transition,
+                next,
+                state_ref,
+                reply: reply_sender,
+            },
+            reply_receiver,
+        )
+    }
+
     fn activate_task_planning_session(
         &self,
         mut activation: ActivateTaskPlanningSession,
@@ -4183,87 +4301,17 @@ impl TaskStore for SqliteWorkspaceStore {
 
     fn accept_initial_plan(
         &self,
-        mut commit: PlanAcceptanceCommit,
+        commit: PlanAcceptanceCommit,
     ) -> Result<PlanAcceptance, StoreError> {
-        commit.plan_revision.created_at =
-            canonicalize_utc_timestamp(&commit.plan_revision.created_at)?;
-        validate_plan_acceptance_commit(&commit)?;
+        self.accept_initial_plan_inner(commit, None)
+    }
 
-        let mut task = self
-            .get_task(&commit.workspace_id, &commit.task_id)?
-            .ok_or(StoreError::NotFound)?;
-        task.task.current_plan_revision = Some(1);
-        task.task.version = task
-            .task
-            .version
-            .checked_add(1)
-            .ok_or_else(|| StoreError::Integrity("Task version exhausted".to_owned()))?;
-        task.task.updated_at = commit.plan_revision.created_at.clone();
-        let snapshot = TaskAggregateSnapshot {
-            task: task.task.clone(),
-            current_spec_revision: task.current_spec_revision,
-            current_plan_revision: Some(commit.plan_revision.clone()),
-            current_steps: commit.materialized_steps.clone(),
-        };
-        let snapshot_bytes = canonical_json(&snapshot)?;
-        let task_blob = self.inner.blobs.put(
-            &commit.workspace_id,
-            BlobPurpose::AggregateState,
-            &snapshot_bytes,
-            TASK_STATE_MEDIA_TYPE,
-        )?;
-        if task_blob.size_bytes != snapshot_bytes.len() as u64
-            || self.inner.blobs.get(
-                &commit.workspace_id,
-                BlobPurpose::AggregateState,
-                &task_blob,
-            )? != snapshot_bytes
-        {
-            return Err(StoreError::Integrity(
-                "accepted Task plan snapshot failed verification".to_owned(),
-            ));
-        }
-        let task_state_ref = AggregateStateRef {
-            blob: task_blob,
-            entity_revision: task.task.version,
-            record_schema_version: 1,
-        };
-        let mut step_state_refs = Vec::with_capacity(commit.materialized_steps.len());
-        for step in &commit.materialized_steps {
-            let bytes = canonical_json(step)?;
-            let blob = self.inner.blobs.put(
-                &commit.workspace_id,
-                BlobPurpose::AggregateState,
-                &bytes,
-                "application/vnd.litecowork.step+json",
-            )?;
-            if blob.size_bytes != bytes.len() as u64
-                || self
-                    .inner
-                    .blobs
-                    .get(&commit.workspace_id, BlobPurpose::AggregateState, &blob)?
-                    != bytes
-            {
-                return Err(StoreError::Integrity(
-                    "accepted Step snapshot failed verification".to_owned(),
-                ));
-            }
-            step_state_refs.push(AggregateStateRef {
-                blob,
-                entity_revision: step.version,
-                record_schema_version: 1,
-            });
-        }
-        let (reply_sender, reply_receiver) = mpsc::channel();
-        self.execute_command(
-            Command::AcceptInitialPlan {
-                commit: Box::new(commit),
-                task_state_ref,
-                step_state_refs,
-                reply: reply_sender,
-            },
-            reply_receiver,
-        )
+    fn accept_initial_plan_with_proposal(
+        &self,
+        commit: PlanAcceptanceCommit,
+        consume: storage_core::ConsumePendingPlanProposal,
+    ) -> Result<PlanAcceptance, StoreError> {
+        self.accept_initial_plan_inner(commit, Some(Box::new(consume)))
     }
 
     fn list_plan_revisions(
@@ -4397,6 +4445,93 @@ impl TaskStore for SqliteWorkspaceStore {
 }
 
 impl SqliteWorkspaceStore {
+    fn accept_initial_plan_inner(
+        &self,
+        mut commit: PlanAcceptanceCommit,
+        proposal_consume: Option<Box<storage_core::ConsumePendingPlanProposal>>,
+    ) -> Result<PlanAcceptance, StoreError> {
+        commit.plan_revision.created_at =
+            canonicalize_utc_timestamp(&commit.plan_revision.created_at)?;
+        validate_plan_acceptance_commit(&commit)?;
+
+        let mut task = self
+            .get_task(&commit.workspace_id, &commit.task_id)?
+            .ok_or(StoreError::NotFound)?;
+        task.task.current_plan_revision = Some(1);
+        task.task.version = task
+            .task
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StoreError::Integrity("Task version exhausted".to_owned()))?;
+        task.task.updated_at = commit.plan_revision.created_at.clone();
+        let snapshot = TaskAggregateSnapshot {
+            task: task.task.clone(),
+            current_spec_revision: task.current_spec_revision,
+            current_plan_revision: Some(commit.plan_revision.clone()),
+            current_steps: commit.materialized_steps.clone(),
+        };
+        let snapshot_bytes = canonical_json(&snapshot)?;
+        let task_blob = self.inner.blobs.put(
+            &commit.workspace_id,
+            BlobPurpose::AggregateState,
+            &snapshot_bytes,
+            TASK_STATE_MEDIA_TYPE,
+        )?;
+        if task_blob.size_bytes != snapshot_bytes.len() as u64
+            || self.inner.blobs.get(
+                &commit.workspace_id,
+                BlobPurpose::AggregateState,
+                &task_blob,
+            )? != snapshot_bytes
+        {
+            return Err(StoreError::Integrity(
+                "accepted Task plan snapshot failed verification".to_owned(),
+            ));
+        }
+        let task_state_ref = AggregateStateRef {
+            blob: task_blob,
+            entity_revision: task.task.version,
+            record_schema_version: 1,
+        };
+        let mut step_state_refs = Vec::with_capacity(commit.materialized_steps.len());
+        for step in &commit.materialized_steps {
+            let bytes = canonical_json(step)?;
+            let blob = self.inner.blobs.put(
+                &commit.workspace_id,
+                BlobPurpose::AggregateState,
+                &bytes,
+                "application/vnd.litecowork.step+json",
+            )?;
+            if blob.size_bytes != bytes.len() as u64
+                || self
+                    .inner
+                    .blobs
+                    .get(&commit.workspace_id, BlobPurpose::AggregateState, &blob)?
+                    != bytes
+            {
+                return Err(StoreError::Integrity(
+                    "accepted Step snapshot failed verification".to_owned(),
+                ));
+            }
+            step_state_refs.push(AggregateStateRef {
+                blob,
+                entity_revision: step.version,
+                record_schema_version: 1,
+            });
+        }
+        let (reply_sender, reply_receiver) = mpsc::channel();
+        self.execute_command(
+            Command::AcceptInitialPlan {
+                commit: Box::new(commit),
+                task_state_ref,
+                step_state_refs,
+                proposal_consume,
+                reply: reply_sender,
+            },
+            reply_receiver,
+        )
+    }
+
     pub fn read_task_version(
         &self,
         workspace_id: &str,
@@ -14355,17 +14490,23 @@ fn start_task_planning_session_transaction(
             "AgentBinding endpoint or Runtime is not ready for planning".to_owned(),
         ));
     }
+    let proof_environment_id = start
+        .isolation_admission
+        .as_ref()
+        .map(|proof| proof.environment_id.clone())
+        .ok_or_else(|| StoreError::Invalid("planning isolation admission is required".to_owned()))?;
     tx.execute(
         "INSERT INTO agent_sessions(agent_session_id, workspace_id, scope_kind, conversation_id,
           conversation_turn_id, task_id, task_spec_revision, attempt_id, agent_binding_id, endpoint_id,
           runtime_id, runtime_incarnation_id, configuration_digest, harness_descriptor_digest,
-          status, started_at, last_event_at, closed_at, version)
+          status, started_at, last_event_at, closed_at, version, environment_id)
          VALUES (?1, ?2, 'TASK_PLANNING', NULL, NULL, ?3, ?4, NULL, ?5, ?6, ?7, ?8, ?9, ?10,
-          'STARTING', ?11, ?11, NULL, 1)",
+          'STARTING', ?11, ?11, NULL, 1, ?12)",
         params![session.agent_session_id, session.workspace_id, task_id,
             to_sql_i64(task_spec_revision, "TaskSpec revision")?, session.agent_binding_id,
             session.endpoint_id, session.runtime_id, session.runtime_incarnation_id,
-            session.configuration_digest, session.harness_descriptor_digest, session.started_at],
+            session.configuration_digest, session.harness_descriptor_digest, session.started_at,
+            proof_environment_id],
     ).map_err(map_database_error)?;
     let event = insert_domain_event(&tx, start.event, state_ref)?;
     let committed = CommittedAgentSession {
@@ -14449,6 +14590,89 @@ fn mark_starting_agent_session_lost_transaction(
         )
         .map_err(map_database_error)?;
     }
+    let event = insert_domain_event(&tx, transition.event, state_ref)?;
+    tx.commit().map_err(map_database_error)?;
+    Ok(CommittedAgentSession {
+        session: next,
+        event,
+    })
+}
+
+fn settle_task_planning_session_transaction(
+    connection: &mut Connection,
+    transition: storage_core::SettleTaskPlanningSession,
+    next: AgentSessionRecord,
+    state_ref: AggregateStateRef,
+) -> Result<CommittedAgentSession, StoreError> {
+    let expected_event_type = if transition.outcome == "CLOSED" {
+        "agent.session.closed.v1"
+    } else {
+        "agent.session.lost.v1"
+    };
+    if transition.workspace_id != next.workspace_id
+        || transition.agent_session_id != next.agent_session_id
+        || transition.expected_version.checked_add(1) != Some(next.version)
+        || next.scope_kind != "TASK_PLANNING"
+        || next.status != transition.outcome
+        || next.version != state_ref.entity_revision
+        || state_ref.record_schema_version != 1
+        || transition.event.workspace_id != next.workspace_id
+        || transition.event.entity_type != "AgentSession"
+        || transition.event.entity_id != next.agent_session_id
+        || transition.event.schema_version != 1
+        || transition.event.entity_revision != next.version
+        || transition.event.event_type != expected_event_type
+    {
+        return Err(StoreError::Invalid(
+            "planning session settle identity is inconsistent".to_owned(),
+        ));
+    }
+    let tx = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    let current: Option<(String, i64)> = tx
+        .query_row(
+            "SELECT status, version FROM agent_sessions WHERE workspace_id = ?1 AND agent_session_id = ?2 AND scope_kind = 'TASK_PLANNING'",
+            params![transition.workspace_id, transition.agent_session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(map_database_error)?;
+    let Some((status, version)) = current else {
+        return Err(StoreError::NotFound);
+    };
+    let version = from_sql_i64(version, "AgentSession version")?;
+    if status != "ACTIVE" || version != transition.expected_version {
+        return Err(StoreError::Conflict {
+            expected: Some(transition.expected_version),
+            actual: Some(version),
+        });
+    }
+    let changed = tx.execute(
+        "UPDATE agent_sessions SET status = ?1, last_event_at = ?2, closed_at = ?2, version = ?3
+         WHERE workspace_id = ?4 AND agent_session_id = ?5 AND scope_kind = 'TASK_PLANNING'
+           AND status = 'ACTIVE' AND version = ?6",
+        params![
+            transition.outcome,
+            transition.occurred_at,
+            to_sql_i64(next.version, "AgentSession version")?,
+            transition.workspace_id,
+            transition.agent_session_id,
+            to_sql_i64(transition.expected_version, "AgentSession version")?,
+        ],
+    ).map_err(map_database_error)?;
+    if changed != 1 {
+        return Err(StoreError::Conflict {
+            expected: Some(transition.expected_version),
+            actual: Some(version),
+        });
+    }
+    // Settle releases the Runtime-local host binding in the same tx.
+    tx.execute(
+        "DELETE FROM agent_session_host_bindings WHERE agent_session_id=?1",
+        [&transition.agent_session_id],
+    )
+    .map_err(map_database_error)?;
     let event = insert_domain_event(&tx, transition.event, state_ref)?;
     tx.commit().map_err(map_database_error)?;
     Ok(CommittedAgentSession {
@@ -17329,20 +17553,41 @@ fn accept_initial_plan_transaction(
     task_state_ref: AggregateStateRef,
     step_state_refs: Vec<AggregateStateRef>,
 ) -> Result<PlanAcceptance, StoreError> {
-    if task_state_ref.entity_revision != commit.expected_task_version.saturating_add(1)
-        || task_state_ref.record_schema_version != 1
-        || step_state_refs.len() != commit.materialized_steps.len()
-        || step_state_refs
-            .iter()
-            .zip(&commit.materialized_steps)
-            .any(|(state, step)| {
-                state.entity_revision != step.version || state.record_schema_version != 1
-            })
-    {
-        return Err(StoreError::Invalid(
-            "plan aggregate state references are inconsistent".to_owned(),
-        ));
-    }
+    accept_initial_plan_transaction_inner(connection, commit, task_state_ref, step_state_refs, None)
+}
+
+/// P0-06: acceptance that atomically compares-and-consumes the staged
+/// SQLite proposal inside the acceptance transaction. Receipt replay still
+/// resolves first (inside the inner transaction), so an exact replay after
+/// consumption returns the committed acceptance instead of conflicting.
+fn accept_initial_plan_consuming_proposal_transaction(
+    connection: &mut Connection,
+    commit: PlanAcceptanceCommit,
+    task_state_ref: AggregateStateRef,
+    step_state_refs: Vec<AggregateStateRef>,
+    consume: &storage_core::ConsumePendingPlanProposal,
+) -> Result<PlanAcceptance, StoreError> {
+    accept_initial_plan_transaction_inner(
+        connection,
+        commit,
+        task_state_ref,
+        step_state_refs,
+        Some(consume),
+    )
+}
+
+fn accept_initial_plan_transaction_inner(
+    connection: &mut Connection,
+    commit: PlanAcceptanceCommit,
+    task_state_ref: AggregateStateRef,
+    step_state_refs: Vec<AggregateStateRef>,
+    proposal_consume: Option<&storage_core::ConsumePendingPlanProposal>,
+) -> Result<PlanAcceptance, StoreError> {
+    // NOTE: aggregate state-reference consistency is checked AFTER the
+    // idempotency-receipt return below. On an exact replay the wrapper
+    // recomputes refs from the already-advanced Task version, so checking
+    // them first would defeat receipt replay (OpenAPI submitTaskPlan
+    // contract: replay returns the committed PlanAcceptance).
     let transaction = connection
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(map_database_error)?;
@@ -17385,6 +17630,20 @@ fn accept_initial_plan_transaction(
         }
         return serde_json::from_str(&response_json)
             .map_err(|error| StoreError::Integrity(error.to_string()));
+    }
+    if task_state_ref.entity_revision != commit.expected_task_version.saturating_add(1)
+        || task_state_ref.record_schema_version != 1
+        || step_state_refs.len() != commit.materialized_steps.len()
+        || step_state_refs
+            .iter()
+            .zip(&commit.materialized_steps)
+            .any(|(state, step)| {
+                state.entity_revision != step.version || state.record_schema_version != 1
+            })
+    {
+        return Err(StoreError::Invalid(
+            "plan aggregate state references are inconsistent".to_owned(),
+        ));
     }
     if workspace_status != "ACTIVE" {
         return Err(StoreError::Invalid(
@@ -17481,6 +17740,29 @@ fn accept_initial_plan_transaction(
         return Err(StoreError::Invalid(
             "plan producer is no longer the active lead planning session".to_owned(),
         ));
+    }
+
+    // P0-06 compare-and-consume: evaluated at the durable admission clock
+    // (never the caller's timestamp) in this same IMMEDIATE transaction, so
+    // a replaced/expired proposal cannot commit Steps. Any mismatch returns
+    // before the plan INSERTs and the transaction rolls back untouched.
+    if let Some(consume) = proposal_consume {
+        let mut consume = consume.clone();
+        consume.now_ms =
+            i64::try_from(clock_now.unix_timestamp_nanos() / 1_000_000).unwrap_or(i64::MAX);
+        let consumed = pending_plan_proposals::consume_pending_plan_proposal_tx(
+            &transaction,
+            &commit.workspace_id,
+            &commit.task_id,
+            &consume,
+        )?;
+        if consumed.steps != commit.plan_revision.steps
+            || consumed.agent_session_id != commit.plan_revision.produced_by_agent_session_id
+        {
+            return Err(StoreError::Invalid(
+                "PENDING_PLAN_PROPOSAL_STEPS_MISMATCH: staged proposal does not match the submitted plan".to_owned(),
+            ));
+        }
     }
 
     let steps_json = String::from_utf8(canonical_json(&commit.plan_revision.steps)?)
@@ -21982,13 +22264,15 @@ fn writer_loop(
                         commit,
                         task_state_ref,
                         step_state_refs,
+                        proposal_consume,
                         reply,
                     } => {
-                        let _ = reply.send(accept_initial_plan_transaction(
+                        let _ = reply.send(accept_initial_plan_transaction_inner(
                             &mut connection,
                             *commit,
                             task_state_ref,
                             step_state_refs,
+                            proposal_consume.as_deref(),
                         ));
                     }
                     Command::ListPlanRevisions {
@@ -22046,6 +22330,19 @@ fn writer_loop(
                             next,
                             state_ref,
                             "TASK_PLANNING",
+                        ));
+                    }
+                    Command::SettleTaskPlanningSession {
+                        transition,
+                        next,
+                        state_ref,
+                        reply,
+                    } => {
+                        let _ = reply.send(settle_task_planning_session_transaction(
+                            &mut connection,
+                            transition,
+                            next,
+                            state_ref,
                         ));
                     }
                     Command::ActivateTaskPlanningSession {
@@ -22879,7 +23176,9 @@ fn migrate_with_failpoint(
         verify_migration_record(connection, 37, V37_MIGRATION_NAME, SQLITE_V37_DDL, false)?;
         verify_migration_record(connection, 38, V38_MIGRATION_NAME, SQLITE_V38_DDL, false)?;
         verify_migration_record(connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)?;
-        verify_migration_record(connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)?;
+        verify_migration_record(connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, false)?;
+        verify_migration_record(connection, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL, false)?;
+        verify_migration_record(connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, true)?;
         return Ok(());
     }
 
@@ -23790,6 +24089,26 @@ fn migrate_with_failpoint(
             "migration stopped at unexpected schema version {current_version}"
         )));
     }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V40_SCHEMA_VERSION {
+        migrate_pending_plan_proposals(connection, failpoint)?;
+    } else if current_version != V41_SCHEMA_VERSION {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V41_SCHEMA_VERSION {
+        migrate_verifier_evidence_admission(connection, failpoint)?;
+    } else if current_version != V42_SCHEMA_VERSION {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
     Ok(())
 }
 
@@ -23850,6 +24169,49 @@ fn migrate_artifact_conversation_origin_and_export_receipts(
     record_migration(&transaction, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL)?;
     transaction
         .pragma_update(None, "user_version", V40_SCHEMA_VERSION)
+        .map_err(map_database_error)?;
+    validate_schema(&transaction)?;
+    transaction.commit().map_err(map_database_error)?;
+    validate_schema(connection)
+}
+
+/// Version forty-one adds authoritative pending plan proposals (P0-06).
+fn migrate_pending_plan_proposals(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    transaction
+        .execute_batch(SQLITE_V41_DDL)
+        .map_err(map_database_error)?;
+    fail_if(failpoint, Failpoint::DuringV41Migration)?;
+    record_migration(&transaction, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL)?;
+    transaction
+        .pragma_update(None, "user_version", V41_SCHEMA_VERSION)
+        .map_err(map_database_error)?;
+    validate_schema(&transaction)?;
+    transaction.commit().map_err(map_database_error)?;
+    validate_schema(connection)
+}
+
+/// Version forty-two admits VERIFIED Evidence only through a bound RUNNING
+/// VerificationRun (replaces the v9 blanket admission block).
+fn migrate_verifier_evidence_admission(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    transaction
+        .execute_batch(SQLITE_V42_DDL)
+        .map_err(map_database_error)?;
+    fail_if(failpoint, Failpoint::DuringV42Migration)?;
+    record_migration(&transaction, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL)?;
+    transaction
+        .pragma_update(None, "user_version", V42_SCHEMA_VERSION)
         .map_err(map_database_error)?;
     validate_schema(&transaction)?;
     transaction.commit().map_err(map_database_error)?;
@@ -25338,6 +25700,8 @@ enum Failpoint {
     DuringV38Migration,
     DuringV39Migration,
     DuringV40Migration,
+    DuringV41Migration,
+    DuringV42Migration,
     AfterAggregate,
     AfterSequence,
     AfterEvent,
