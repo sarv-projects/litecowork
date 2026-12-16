@@ -38,7 +38,7 @@ impl SqliteConversationStore {
         self.run(move |connection| load_turn(connection, &workspace, &conversation, &turn))
     }
 
-    fn run<T: Send + 'static>(
+    pub(crate) fn run<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
     ) -> Result<T, StoreError> {
@@ -477,7 +477,20 @@ impl ConversationStore for SqliteConversationStore {
     }
 }
 
-impl ConversationTurnStore for SqliteConversationStore {
+impl SqliteConversationStore {
+    /// Atomic turn admission with a committed retrieval receipt + attachments
+    /// (Feature 003 T09/T10, EXEC-05): the context candidate is written inside
+    /// the same IMMEDIATE transaction as the USER message, turn, dispatch
+    /// intent and idempotency receipt. Retrieval itself already ran outside
+    /// SQLite; any digest/root failure aborts the whole admission.
+    pub fn create_conversation_turn_with_context(
+        &self,
+        commit: CreateConversationTurnCommit,
+        context_admission: Option<storage_core::ConversationContextAdmission>,
+    ) -> Result<CommittedConversationTurn, StoreError> {
+        self.create_conversation_turn_inner(commit, context_admission)
+    }
+
     fn replay_conversation_turn(
         &self,
         principal_id: &str,
@@ -502,11 +515,14 @@ impl ConversationTurnStore for SqliteConversationStore {
         })
     }
 
-    fn create_conversation_turn(
+    fn create_conversation_turn_inner(
         &self,
         commit: CreateConversationTurnCommit,
+        context_admission: Option<storage_core::ConversationContextAdmission>,
     ) -> Result<CommittedConversationTurn, StoreError> {
         validate_turn_create(&commit)?;
+        validate_context_admission_scope(&commit, context_admission.as_ref())?;
+        let context_admission_writer = context_admission.clone();
         let request_digest = digest(&canonical_json(&commit.request.request_payload)?);
         let message = commit.message.clone();
         let turn = commit.turn.clone();
@@ -772,6 +788,9 @@ impl ConversationTurnStore for SqliteConversationStore {
                 params![commit.turn.turn_id, commit.turn.conversation_id, commit.turn.created_at],
             )
             .map_err(map_database_error)?;
+            if let Some(admission) = &context_admission_writer {
+                super::context_attachments::insert_context_admission(&tx, admission)?;
+            }
             let updated = tx.execute(
                 "UPDATE conversations SET version=?1 WHERE workspace_id=?2 AND conversation_id=?3 AND version=?4",
                 params![next_conversation_version, commit.workspace_id, commit.turn.conversation_id, current_version],
@@ -801,10 +820,26 @@ impl ConversationTurnStore for SqliteConversationStore {
         })
     }
 
-    fn create_conversation_with_first_turn(
+}
+
+impl SqliteConversationStore {
+    /// First-turn admission with committed retrieval context (Feature 003
+    /// T09/T10): same atomic boundary as `create_conversation_turn_with_context`.
+    pub fn create_conversation_with_first_turn_with_context(
         &self,
         commit: CreateConversationWithFirstTurnCommit,
+        context_admission: Option<storage_core::ConversationContextAdmission>,
     ) -> Result<CommittedConversationFirstTurn, StoreError> {
+        self.create_conversation_with_first_turn_inner(commit, context_admission)
+    }
+
+    fn create_conversation_with_first_turn_inner(
+        &self,
+        commit: CreateConversationWithFirstTurnCommit,
+        context_admission: Option<storage_core::ConversationContextAdmission>,
+    ) -> Result<CommittedConversationFirstTurn, StoreError> {
+        validate_context_admission_scope_for_first_turn(&commit, context_admission.as_ref())?;
+        let context_admission_writer = context_admission.clone();
         let turn_commit = CreateConversationTurnCommit {
             request: commit.request.clone(),
             principal_id: commit.principal_id.clone(),
@@ -1025,6 +1060,9 @@ impl ConversationTurnStore for SqliteConversationStore {
                 params![commit.turn.turn_id, commit.turn.conversation_id, commit.turn.created_at],
             )
             .map_err(map_database_error)?;
+            if let Some(admission) = &context_admission_writer {
+                super::context_attachments::insert_context_admission(&tx, admission)?;
+            }
 
             tx.execute(
                 "UPDATE conversations SET version=2 WHERE workspace_id=?1 AND conversation_id=?2 AND version=1",
@@ -1056,6 +1094,32 @@ impl ConversationTurnStore for SqliteConversationStore {
             tx.commit().map_err(map_database_error)?;
             Ok(accepted)
         })
+    }
+
+}
+
+impl ConversationTurnStore for SqliteConversationStore {
+    fn replay_conversation_turn(
+        &self,
+        principal_id: &str,
+        request_id: &str,
+        request_payload: &Value,
+    ) -> Result<Option<CommittedConversationTurn>, StoreError> {
+        self.replay_conversation_turn(principal_id, request_id, request_payload)
+    }
+
+    fn create_conversation_turn(
+        &self,
+        commit: CreateConversationTurnCommit,
+    ) -> Result<CommittedConversationTurn, StoreError> {
+        self.create_conversation_turn_inner(commit, None)
+    }
+
+    fn create_conversation_with_first_turn(
+        &self,
+        commit: CreateConversationWithFirstTurnCommit,
+    ) -> Result<CommittedConversationFirstTurn, StoreError> {
+        self.create_conversation_with_first_turn_inner(commit, None)
     }
 
     fn settle_conversation_turn(
@@ -2989,6 +3053,46 @@ pub(super) fn resolve_conversation_session_host_in_transaction(
         runtime_id,
         runtime_incarnation_id,
     }))
+}
+
+fn validate_context_admission_scope(
+    commit: &CreateConversationTurnCommit,
+    admission: Option<&storage_core::ConversationContextAdmission>,
+) -> Result<(), StoreError> {
+    let Some(admission) = admission else {
+        return Ok(());
+    };
+    admission.validate()?;
+    let receipt = &admission.receipt;
+    if receipt.workspace_id != commit.workspace_id
+        || receipt.conversation_id != commit.turn.conversation_id
+        || receipt.turn_id != commit.turn.turn_id
+    {
+        return Err(StoreError::Invalid(
+            "context admission scope does not match the admitted turn".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_context_admission_scope_for_first_turn(
+    commit: &CreateConversationWithFirstTurnCommit,
+    admission: Option<&storage_core::ConversationContextAdmission>,
+) -> Result<(), StoreError> {
+    let Some(admission) = admission else {
+        return Ok(());
+    };
+    admission.validate()?;
+    let receipt = &admission.receipt;
+    if receipt.workspace_id != commit.workspace_id
+        || receipt.conversation_id != commit.turn.conversation_id
+        || receipt.turn_id != commit.turn.turn_id
+    {
+        return Err(StoreError::Invalid(
+            "context admission scope does not match the admitted turn".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_turn_create(commit: &CreateConversationTurnCommit) -> Result<(), StoreError> {

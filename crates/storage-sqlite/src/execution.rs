@@ -6,7 +6,9 @@
 
 use super::*;
 use storage_core::{
-    AdmitStepAttempt, AttemptAdmissionChecks, AttemptBudgetAdmission, ChildAttemptAdmissionProofs,
+    AdmitStepAttempt, AttemptAdmissionChecks, AttemptBudgetAdmission, AttemptState,
+    BeginStepVerificationCommit, ChildAttemptAdmissionProofs, CommittedBeginStepVerification,
+    CompleteVerifyingTaskCommit, CommittedCompleteVerifyingTask,
     ChildAttemptAdmissionSnapshot, DelegationProfileAdmissionProjection, ExecutionCheck,
     ExecutionLeaseCommand, ExecutionLeaseMutationSnapshot, ExpireExecutionLease,
     StepAttemptAdmissionSnapshot, StepAttemptStore,
@@ -426,7 +428,629 @@ impl StepAttemptStore for SqliteStepAttemptStore {
         })
     }
 
-    fn expire_execution_lease(
+    fn begin_step_verification(
+        &self,
+        commit: BeginStepVerificationCommit,
+    ) -> Result<CommittedBeginStepVerification, StoreError> {
+        let workspace_id = commit.workspace_id.clone();
+        let task_id = commit.task_id.clone();
+        let attempt_id = commit.attempt_id.clone();
+        let step_id = commit.step_id.clone();
+        let current_attempt = self
+            .get_step_attempt(&workspace_id, &task_id, &attempt_id)?
+            .ok_or(StoreError::NotFound)?;
+        if current_attempt.status != AttemptState::Running
+            || current_attempt.version != commit.expected_attempt_version
+            || current_attempt.step_id != step_id
+        {
+            return Err(StoreError::Conflict {
+                expected: Some(commit.expected_attempt_version),
+                actual: Some(current_attempt.version),
+            });
+        }
+        let lease_id = current_attempt
+            .execution_lease_id
+            .clone()
+            .ok_or_else(|| StoreError::Integrity("attempt has no execution lease".into()))?;
+        let task_view = self
+            .store
+            .get_task(&workspace_id, &task_id)?
+            .ok_or(StoreError::NotFound)?;
+        if task_view.task.version != commit.expected_task_version
+            || task_view.task.status != "RUNNING"
+        {
+            return Err(StoreError::Conflict {
+                expected: Some(commit.expected_task_version),
+                actual: Some(task_view.task.version),
+            });
+        }
+        let plan_revision = task_view.task.current_plan_revision.ok_or_else(|| {
+            StoreError::Integrity("task has no accepted plan revision".into())
+        })?;
+        use storage_core::TaskStore as _;
+        let steps = self
+            .store
+            .list_steps(&workspace_id, &task_id, Some(plan_revision))?;
+        let current_step = steps
+            .iter()
+            .find(|step| step.step_id == step_id)
+            .cloned()
+            .ok_or(StoreError::NotFound)?;
+        if current_step.status != "RUNNING"
+            || current_step.version != commit.expected_step_version
+            || current_step.current_attempt_id.as_deref() != Some(attempt_id.as_str())
+        {
+            return Err(StoreError::Conflict {
+                expected: Some(commit.expected_step_version),
+                actual: Some(current_step.version),
+            });
+        }
+        let task_transitioned = steps.iter().all(|step| {
+            step.step_id == step_id
+                || matches!(step.status.as_str(), "VERIFYING" | "COMPLETED")
+        });
+        if task_transitioned != commit.task_event.is_some() {
+            return Err(StoreError::Invalid(
+                "task verification transition expectation is inconsistent".into(),
+            ));
+        }
+
+        let mut next_attempt = current_attempt.clone();
+        next_attempt.status = AttemptState::Completed;
+        next_attempt.settled_at = Some(commit.occurred_at.clone());
+        next_attempt.version = next_attempt
+            .version
+            .checked_add(1)
+            .ok_or(StoreError::Integrity("attempt version overflow".into()))?;
+        let mut next_step = current_step.clone();
+        next_step.status = "VERIFYING".to_owned();
+        next_step.updated_at = commit.occurred_at.clone();
+        next_step.version = next_step
+            .version
+            .checked_add(1)
+            .ok_or(StoreError::Integrity("step version overflow".into()))?;
+        let mut next_task = task_view.task.clone();
+        if task_transitioned {
+            next_task.status = "VERIFYING".to_owned();
+            next_task.updated_at = commit.occurred_at.clone();
+            next_task.version = next_task
+                .version
+                .checked_add(1)
+                .ok_or(StoreError::Integrity("task version overflow".into()))?;
+        }
+
+        if commit.attempt_event.workspace_id != workspace_id
+            || commit.attempt_event.schema_version != 1
+            || commit.attempt_event.entity_type != "Attempt"
+            || commit.attempt_event.entity_id != attempt_id
+            || commit.attempt_event.event_type != "attempt.status.changed.v1"
+            || commit.attempt_event.entity_revision != next_attempt.version
+            || commit.attempt_event.payload
+                != json!({
+                    "attempt_id": attempt_id,
+                    "from": "RUNNING",
+                    "to": "COMPLETED",
+                    "reason_code": "EXECUTION_COMPLETED",
+                    "aggregate_version": next_attempt.version,
+                })
+            || commit.step_event.workspace_id != workspace_id
+            || commit.step_event.schema_version != 1
+            || commit.step_event.entity_type != "Step"
+            || commit.step_event.entity_id != step_id
+            || commit.step_event.event_type != "step.status.changed.v1"
+            || commit.step_event.entity_revision != next_step.version
+            || commit.step_event.payload
+                != json!({
+                    "step_id": step_id,
+                    "task_id": task_id,
+                    "from": "RUNNING",
+                    "to": "VERIFYING",
+                    "reason_code": "ATTEMPT_COMPLETED",
+                    "aggregate_version": next_step.version,
+                })
+        {
+            return Err(StoreError::Invalid(
+                "begin-verification attempt/step events are inconsistent".into(),
+            ));
+        }
+        if let Some(task_event) = &commit.task_event {
+            if task_event.workspace_id != workspace_id
+                || task_event.schema_version != 1
+                || task_event.entity_type != "Task"
+                || task_event.entity_id != task_id
+                || task_event.event_type != "task.status.changed.v1"
+                || task_event.entity_revision != next_task.version
+                || task_event.payload
+                    != json!({
+                        "task_id": task_id,
+                        "from": "RUNNING",
+                        "to": "VERIFYING",
+                        "reason_code": "ALL_STEPS_VERIFYING",
+                        "aggregate_version": next_task.version,
+                    })
+            {
+                return Err(StoreError::Invalid(
+                    "begin-verification task event is inconsistent".into(),
+                ));
+            }
+        }
+
+        let attempt_state = put_state(
+            &self.store,
+            &workspace_id,
+            &next_attempt,
+            "application/vnd.litecowork.attempt+json",
+            next_attempt.version,
+        )?;
+        let step_state = put_state(
+            &self.store,
+            &workspace_id,
+            &next_step,
+            "application/vnd.litecowork.step+json",
+            next_step.version,
+        )?;
+        let task_state = if task_transitioned {
+            Some(put_state(
+                &self.store,
+                &workspace_id,
+                &next_task,
+                "application/vnd.litecowork.task+json",
+                next_task.version,
+            )?)
+        } else {
+            None
+        };
+        let request_digest = digest(&canonical_json(&json!({
+            "operation": "step-attempt.begin-verification.v1",
+            "request": commit.request_payload,
+            "workspace_id": workspace_id,
+            "task_id": task_id,
+            "step_id": step_id,
+            "attempt_id": attempt_id,
+            "expected_task_version": commit.expected_task_version,
+            "expected_step_version": commit.expected_step_version,
+            "expected_attempt_version": commit.expected_attempt_version,
+        }))?);
+        let result = self.run(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            let prior: Option<(String, Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT request_digest, response_json, response_digest FROM request_dedup WHERE principal_id = ?1 AND request_id = ?2",
+                    params![commit.principal_id, commit.request_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            if let Some((prior_digest, response_json, response_digest)) = prior {
+                if prior_digest != request_digest {
+                    return Err(StoreError::Conflict {
+                        expected: None,
+                        actual: None,
+                    });
+                }
+                let response_json = response_json.ok_or_else(|| {
+                    StoreError::Integrity("begin-verification idempotency receipt is incomplete".into())
+                })?;
+                if response_digest.as_deref() != Some(digest(response_json.as_bytes()).as_str()) {
+                    return Err(StoreError::Integrity(
+                        "begin-verification idempotency response digest does not match".into(),
+                    ));
+                }
+                let mut replayed: CommittedBeginStepVerification =
+                    serde_json::from_str(&response_json)
+                        .map_err(|error| StoreError::Integrity(error.to_string()))?;
+                replayed.replayed = true;
+                return Ok(replayed);
+            }
+            if tx
+                .execute(
+                    "UPDATE execution_leases SET state='RELEASED', version=version+1 WHERE lease_id=?1 AND task_id=?2 AND attempt_id=?3 AND state='ACTIVE'",
+                    params![lease_id, task_id, attempt_id],
+                )
+                .map_err(map_database_error)?
+                != 1
+            {
+                return Err(StoreError::Conflict {
+                    expected: None,
+                    actual: None,
+                });
+            }
+            if tx
+                .execute(
+                    "UPDATE attempts SET status='COMPLETED', settled_at=?1, version=?2 WHERE task_id=?3 AND attempt_id=?4 AND status='RUNNING' AND version=?5",
+                    params![
+                        commit.occurred_at,
+                        to_sql_i64(next_attempt.version, "Attempt version")?,
+                        task_id,
+                        attempt_id,
+                        to_sql_i64(commit.expected_attempt_version, "Attempt version")?,
+                    ],
+                )
+                .map_err(map_database_error)?
+                != 1
+            {
+                return Err(StoreError::Conflict {
+                    expected: Some(commit.expected_attempt_version),
+                    actual: None,
+                });
+            }
+            insert_domain_event(&tx, commit.attempt_event, attempt_state)?;
+            if tx
+                .execute(
+                    "UPDATE steps SET status='VERIFYING', updated_at=?1, version=?2 WHERE task_id=?3 AND step_id=?4 AND status='RUNNING' AND version=?5 AND current_attempt_id=?6",
+                    params![
+                        commit.occurred_at,
+                        to_sql_i64(next_step.version, "Step version")?,
+                        task_id,
+                        step_id,
+                        to_sql_i64(commit.expected_step_version, "Step version")?,
+                        attempt_id,
+                    ],
+                )
+                .map_err(map_database_error)?
+                != 1
+            {
+                return Err(StoreError::Conflict {
+                    expected: Some(commit.expected_step_version),
+                    actual: None,
+                });
+            }
+            insert_domain_event(&tx, commit.step_event, step_state)?;
+            if task_transitioned {
+                if tx
+                    .execute(
+                        "UPDATE tasks SET status='VERIFYING', updated_at=?1, version=?2 WHERE workspace_id=?3 AND task_id=?4 AND status='RUNNING' AND version=?5",
+                        params![
+                            commit.occurred_at,
+                            to_sql_i64(next_task.version, "Task version")?,
+                            workspace_id,
+                            task_id,
+                            to_sql_i64(commit.expected_task_version, "Task version")?,
+                        ],
+                    )
+                    .map_err(map_database_error)?
+                    != 1
+                {
+                    return Err(StoreError::Conflict {
+                        expected: Some(commit.expected_task_version),
+                        actual: None,
+                    });
+                }
+                insert_domain_event(
+                    &tx,
+                    commit.task_event.clone().expect("task event present"),
+                    task_state.expect("task state present"),
+                )?;
+            }
+            let committed = CommittedBeginStepVerification {
+                attempt: next_attempt.clone(),
+                step: next_step.clone(),
+                task_version: next_task.version,
+                task_transitioned,
+                replayed: false,
+            };
+            let response_json = String::from_utf8(canonical_json(&committed)?)
+                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+            tx.execute(
+                "INSERT INTO request_dedup(principal_id,request_id,request_digest,response_json,response_digest,created_at,expires_at) VALUES (?1,?2,?3,?4,?5,?6,NULL)",
+                params![
+                    commit.principal_id,
+                    commit.request_id,
+                    request_digest,
+                    response_json,
+                    digest(response_json.as_bytes()),
+                    commit.occurred_at,
+                ],
+            )
+            .map_err(map_database_error)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(committed)
+        })?;
+        Ok(result)
+    }    fn complete_verifying_task(
+        &self,
+        commit: CompleteVerifyingTaskCommit,
+    ) -> Result<CommittedCompleteVerifyingTask, StoreError> {
+        use storage_core::TaskStore as _;
+
+        let workspace_id = commit.workspace_id.clone();
+        let task_id = commit.task_id.clone();
+        let task_view = self
+            .store
+            .get_task(&workspace_id, &task_id)?
+            .ok_or(StoreError::NotFound)?;
+        if task_view.task.status != "VERIFYING"
+            || task_view.task.version != commit.expected_task_version
+        {
+            return Err(StoreError::Conflict {
+                expected: Some(commit.expected_task_version),
+                actual: Some(task_view.task.version),
+            });
+        }
+        let plan_revision = task_view.task.current_plan_revision.ok_or_else(|| {
+            StoreError::Integrity("task has no accepted plan revision".into())
+        })?;
+        let mut steps = self
+            .store
+            .list_steps(&workspace_id, &task_id, Some(plan_revision))?;
+        if steps
+            .iter()
+            .any(|step| !matches!(step.status.as_str(), "VERIFYING" | "COMPLETED"))
+        {
+            return Err(StoreError::Invalid(
+                "task steps are not settled for completion".into(),
+            ));
+        }
+        steps.sort_by(|left, right| left.step_id.cmp(&right.step_id));
+        let verifying: Vec<StepRecord> = steps
+            .iter()
+            .filter(|step| step.status == "VERIFYING")
+            .cloned()
+            .collect();
+        if commit.step_events.len() != verifying.len() {
+            return Err(StoreError::Invalid(
+                "completion step events do not match VERIFYING steps".into(),
+            ));
+        }
+        let spec = self
+            .store
+            .list_task_spec_revisions(&workspace_id, &task_id)?
+            .into_iter()
+            .find(|spec| spec.revision == task_view.task.current_spec_revision)
+            .ok_or(StoreError::NotFound)?;
+        let mandatory_ids: Vec<String> = spec
+            .acceptance_criteria
+            .iter()
+            .filter(|criterion| criterion.get("mandatory") != Some(&Value::Bool(false)))
+            .filter_map(|criterion| {
+                criterion
+                    .get("criterion_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .collect();
+
+        let mut next_steps: Vec<StepRecord> = Vec::new();
+        let mut step_states = Vec::new();
+        for step in &verifying {
+            let mut next = step.clone();
+            next.status = "COMPLETED".to_owned();
+            next.updated_at = commit.occurred_at.clone();
+            next.version = next
+                .version
+                .checked_add(1)
+                .ok_or(StoreError::Integrity("step version overflow".into()))?;
+            step_states.push(put_state(
+                &self.store,
+                &workspace_id,
+                &next,
+                "application/vnd.litecowork.step+json",
+                next.version,
+            )?);
+            next_steps.push(next);
+        }
+        let mut next_task = task_view.task.clone();
+        next_task.status = "COMPLETED".to_owned();
+        next_task.completed_at = Some(commit.occurred_at.clone());
+        next_task.updated_at = commit.occurred_at.clone();
+        next_task.version = next_task
+            .version
+            .checked_add(1)
+            .ok_or(StoreError::Integrity("task version overflow".into()))?;
+        let task_state = put_state(
+            &self.store,
+            &workspace_id,
+            &next_task,
+            "application/vnd.litecowork.task+json",
+            next_task.version,
+        )?;
+        let request_digest = digest(&canonical_json(&json!({
+            "operation": "step-attempt.complete-verifying-task.v1",
+            "request": commit.request_payload,
+            "workspace_id": workspace_id,
+            "task_id": task_id,
+            "expected_task_version": commit.expected_task_version,
+        }))?);
+        let completed_step_ids: Vec<String> =
+            next_steps.iter().map(|step| step.step_id.clone()).collect();
+        self.run(move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            let prior: Option<(String, Option<String>, Option<String>)> = tx
+                .query_row(
+                    "SELECT request_digest, response_json, response_digest FROM request_dedup WHERE principal_id = ?1 AND request_id = ?2",
+                    params![commit.principal_id, commit.request_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()
+                .map_err(map_database_error)?;
+            if let Some((prior_digest, response_json, response_digest)) = prior {
+                if prior_digest != request_digest {
+                    return Err(StoreError::Conflict {
+                        expected: None,
+                        actual: None,
+                    });
+                }
+                let response_json = response_json.ok_or_else(|| {
+                    StoreError::Integrity("completion idempotency receipt is incomplete".into())
+                })?;
+                if response_digest.as_deref() != Some(digest(response_json.as_bytes()).as_str()) {
+                    return Err(StoreError::Integrity(
+                        "completion idempotency response digest does not match".into(),
+                    ));
+                }
+                let mut replayed: CommittedCompleteVerifyingTask =
+                    serde_json::from_str(&response_json)
+                        .map_err(|error| StoreError::Integrity(error.to_string()))?;
+                replayed.replayed = true;
+                return Ok(replayed);
+            }
+            let (task_status, task_version): (String, i64) = tx
+                .query_row(
+                    "SELECT status, version FROM tasks WHERE workspace_id=?1 AND task_id=?2",
+                    params![workspace_id, task_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(map_database_error)?;
+            if task_status != "VERIFYING"
+                || from_sql_i64(task_version, "Task version")? != commit.expected_task_version
+            {
+                return Err(StoreError::Conflict {
+                    expected: Some(commit.expected_task_version),
+                    actual: Some(from_sql_i64(task_version, "Task version")?),
+                });
+            }
+            for criterion_id in &mandatory_ids {
+                let passed: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM verification_runs WHERE task_id=?1 AND criterion_id=?2 AND task_spec_revision=?3 AND status='PASSED')",
+                    params![task_id, criterion_id, to_sql_i64(spec.revision, "TaskSpec revision")?],
+                    |row| row.get(0),
+                ).map_err(map_database_error)?;
+                if !passed {
+                    return Err(StoreError::Invalid(format!(
+                        "mandatory criterion {criterion_id} has no PASSED VerificationRun"
+                    )));
+                }
+            }
+            let open_effects: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM effects WHERE task_id=?1 AND state NOT IN ('VERIFIED','FAILED')",
+                params![task_id],
+                |row| row.get(0),
+            ).map_err(map_database_error)?;
+            if open_effects != 0 {
+                return Err(StoreError::Invalid(
+                    "task has nonterminal Effects blocking completion".into(),
+                ));
+            }
+            let open_attempts: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM attempts WHERE task_id=?1 AND status NOT IN ('COMPLETED','FAILED','ABANDONED','CANCELLED')",
+                params![task_id],
+                |row| row.get(0),
+            ).map_err(map_database_error)?;
+            if open_attempts != 0 {
+                return Err(StoreError::Invalid(
+                    "task has nonterminal Attempts blocking completion".into(),
+                ));
+            }
+            let pending_approvals: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM approvals WHERE task_id=?1 AND status='PENDING'",
+                params![task_id],
+                |row| row.get(0),
+            ).map_err(map_database_error)?;
+            if pending_approvals != 0 {
+                return Err(StoreError::Invalid(
+                    "task has pending Approvals blocking completion".into(),
+                ));
+            }
+            for ((step, event), state_ref) in verifying
+                .iter()
+                .zip(commit.step_events.iter())
+                .zip(step_states.iter())
+            {
+                if event.workspace_id != workspace_id
+                    || event.schema_version != 1
+                    || event.entity_type != "Step"
+                    || event.entity_id != step.step_id
+                    || event.event_type != "step.status.changed.v1"
+                    || event.payload
+                        != json!({
+                            "step_id": step.step_id,
+                            "task_id": task_id,
+                            "from": "VERIFYING",
+                            "to": "COMPLETED",
+                            "reason_code": "CRITERIA_VERIFIED",
+                            "aggregate_version": step.version + 1,
+                        })
+                {
+                    return Err(StoreError::Invalid(
+                        "completion step event is inconsistent".into(),
+                    ));
+                }
+                if tx
+                    .execute(
+                        "UPDATE steps SET status='COMPLETED', updated_at=?1, version=?2 WHERE task_id=?3 AND step_id=?4 AND status='VERIFYING' AND version=?5",
+                        params![
+                            commit.occurred_at,
+                            to_sql_i64(step.version + 1, "Step version")?,
+                            task_id,
+                            step.step_id,
+                            to_sql_i64(step.version, "Step version")?,
+                        ],
+                    )
+                    .map_err(map_database_error)?
+                    != 1
+                {
+                    return Err(StoreError::Conflict {
+                        expected: Some(step.version),
+                        actual: None,
+                    });
+                }
+                insert_domain_event(&tx, event.clone(), state_ref.clone())?;
+            }
+            if commit.task_event.workspace_id != workspace_id
+                || commit.task_event.schema_version != 1
+                || commit.task_event.entity_type != "Task"
+                || commit.task_event.entity_id != task_id
+                || commit.task_event.event_type != "task.status.changed.v1"
+                || commit.task_event.payload
+                    != json!({
+                        "task_id": task_id,
+                        "from": "VERIFYING",
+                        "to": "COMPLETED",
+                        "reason_code": "ALL_CRITERIA_VERIFIED",
+                        "aggregate_version": next_task.version,
+                    })
+            {
+                return Err(StoreError::Invalid(
+                    "completion task event is inconsistent".into(),
+                ));
+            }
+            if tx
+                .execute(
+                    "UPDATE tasks SET status='COMPLETED', completed_at=?1, updated_at=?1, version=?2 WHERE workspace_id=?3 AND task_id=?4 AND status='VERIFYING' AND version=?5",
+                    params![
+                        commit.occurred_at,
+                        to_sql_i64(next_task.version, "Task version")?,
+                        workspace_id,
+                        task_id,
+                        to_sql_i64(commit.expected_task_version, "Task version")?,
+                    ],
+                )
+                .map_err(map_database_error)?
+                != 1
+            {
+                return Err(StoreError::Conflict {
+                    expected: Some(commit.expected_task_version),
+                    actual: None,
+                });
+            }
+            insert_domain_event(&tx, commit.task_event, task_state)?;
+            let committed = CommittedCompleteVerifyingTask {
+                task_version: next_task.version,
+                completed_step_ids: completed_step_ids.clone(),
+                replayed: false,
+            };
+            let response_json = String::from_utf8(canonical_json(&committed)?)
+                .map_err(|error| StoreError::Invalid(error.to_string()))?;
+            tx.execute(
+                "INSERT INTO request_dedup(principal_id,request_id,request_digest,response_json,response_digest,created_at,expires_at) VALUES (?1,?2,?3,?4,?5,?6,NULL)",
+                params![
+                    commit.principal_id,
+                    commit.request_id,
+                    request_digest,
+                    response_json,
+                    digest(response_json.as_bytes()),
+                    commit.occurred_at,
+                ],
+            )
+            .map_err(map_database_error)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(committed)
+        })
+    }    fn expire_execution_lease(
         &self,
         mut command: ExpireExecutionLease,
     ) -> Result<storage_core::CommittedExecutionLeaseMutation, StoreError> {

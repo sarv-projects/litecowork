@@ -287,6 +287,24 @@ pub struct CommittedCapabilityActivation {
 /// Invocation, links and starts its Effect, appends the single `ApprovalUse`,
 /// and writes the state snapshots, events, audit record and idempotency
 /// receipt together. A rejected admission writes nothing.
+/// Ensure an ACTIVE Attempt-scoped Activation for an arbitrary capability
+/// ref (connector writes). Mirrors the Core-builtin ensure contract: replays
+/// an existing ACTIVE row with the same Attempt + capability_ref + Runtime
+/// incarnation; creates no host binding.
+#[derive(Clone, Debug)]
+pub struct EnsureAttemptCapabilityActivationCommit {
+    pub workspace_id: String,
+    pub runtime_id: String,
+    pub runtime_incarnation_id: String,
+    pub request_id: String,
+    pub activation_id: String,
+    pub task_id: String,
+    pub attempt_id: String,
+    pub capability_ref: serde_json::Value,
+    pub mode: String,
+    pub recorded_at: String,
+}
+
 pub trait CapabilityDispatchStore: Send + Sync {
     fn admit_capability_dispatch(
         &self,
@@ -323,6 +341,16 @@ pub trait CapabilityDispatchStore: Send + Sync {
         &self,
         commit: EnsureCoreBuiltinAttemptActivationCommit,
     ) -> Result<CommittedCapabilityActivation, StoreError>;
+
+    /// Ensure an ACTIVE Attempt Activation for an arbitrary capability ref.
+    fn ensure_attempt_capability_activation(
+        &self,
+        _commit: EnsureAttemptCapabilityActivationCommit,
+    ) -> Result<CommittedCapabilityActivation, StoreError> {
+        Err(StoreError::Invalid(
+            "ATTEMPT_CAPABILITY_ACTIVATION_ENSURE_UNSUPPORTED".to_owned(),
+        ))
+    }
 
     /// DISPATCH a connector READ Invocation that stays Effect-free.
     ///

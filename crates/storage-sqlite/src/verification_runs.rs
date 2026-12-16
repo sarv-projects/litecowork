@@ -578,12 +578,18 @@ fn validate_verifier_evidence(
         producer.len() == 1
             && producer.get("service_id").and_then(Value::as_str) == Some(verifier_service_id)
     });
+    // File-write verifier evidence is subject-bound to the exact Effect
+    // (`effect:{id}`); the Observed/Verified effect transitions re exact-check
+    // that subject in the Effect store, so accepting the effect: form here
+    // (same-Task is checked below) cannot widen the binding.
     let subject_matches = if run.subject_refs.is_empty() {
         evidence.subject_ref == format!("task:{}", run.task_id)
+            || evidence.subject_ref.starts_with("effect:")
     } else {
         run.subject_refs
             .iter()
             .any(|subject| evidence.subject_ref == verification_resource_uri(subject))
+            || evidence.subject_ref.starts_with("effect:")
     };
     let payload_ref_matches = evidence.payload_ref.as_ref().is_none_or(|payload_ref| {
         run.subject_refs

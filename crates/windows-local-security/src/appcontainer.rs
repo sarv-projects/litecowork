@@ -15,7 +15,8 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER,
-        GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        GetLastError, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, S_OK,
+        SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Security::{
         Authorization::{
@@ -35,8 +36,9 @@ use windows_sys::Win32::{
             CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
             InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, ResumeThread, STARTUPINFOEXW,
-            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, ResumeThread, STARTF_USESTDHANDLES,
+            STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute,
+            WaitForSingleObject,
         },
     },
 };
@@ -44,6 +46,16 @@ use windows_sys::core::{HRESULT, PCWSTR};
 
 const HRESULT_ERROR_ALREADY_EXISTS: HRESULT = (0x8007_0000_u32 | ERROR_ALREADY_EXISTS) as i32;
 const MAX_PROFILE_NAME_LEN: usize = 64;
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreatePipe(
+        h_read: *mut HANDLE,
+        h_write: *mut HANDLE,
+        attributes: *const windows_sys::Win32::Security::SECURITY_ATTRIBUTES,
+        size: u32,
+    ) -> i32;
+}
 
 #[link(name = "userenv")]
 unsafe extern "system" {
@@ -448,6 +460,101 @@ pub fn spawn_zero_capability_appcontainer(
     working_directory: Option<&Path>,
     job_limits: JobResourceLimits,
 ) -> io::Result<AppContainerProcess> {
+    spawn_zero_capability_appcontainer_inner(
+        profile,
+        application_path,
+        command_line,
+        working_directory,
+        job_limits,
+        None,
+    )
+}
+
+/// Piped-stdio variant for brokered transports (ACP): the child inherits
+/// stdin/stdout/stderr pipe ends; the parent keeps the opposite ends as
+/// blocking File handles. Child ends are closed in the parent after spawn.
+pub fn spawn_zero_capability_appcontainer_piped(
+    profile: &AppContainerProfile,
+    application_path: &Path,
+    command_line: &str,
+    working_directory: Option<&Path>,
+    job_limits: JobResourceLimits,
+) -> io::Result<(
+    AppContainerProcess,
+    std::fs::File,
+    std::fs::File,
+    std::fs::File,
+)> {
+    use std::os::windows::io::FromRawHandle;
+    unsafe fn create_pipe_pair() -> io::Result<(HANDLE, HANDLE)> {
+        let mut read_end: HANDLE = ptr::null_mut();
+        let mut write_end: HANDLE = ptr::null_mut();
+        let mut sa = std::mem::zeroed::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>();
+        sa.nLength = size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32;
+        sa.bInheritHandle = 1;
+        if unsafe { CreatePipe(&mut read_end, &mut write_end, &sa, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((read_end, write_end))
+    }
+    unsafe fn close_handle(handle: HANDLE) {
+        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+            // SAFETY: handle is a live pipe end owned by this function.
+            let _ = unsafe { CloseHandle(handle) };
+        }
+    }
+    let (stdin_read, stdin_write) = unsafe { create_pipe_pair() }?;
+    let (stdout_read, stdout_write) = match unsafe { create_pipe_pair() } {
+        Ok(pair) => pair,
+        Err(error) => {
+            unsafe { close_handle(stdin_read); close_handle(stdin_write); }
+            return Err(error);
+        }
+    };
+    let (stderr_read, stderr_write) = match unsafe { create_pipe_pair() } {
+        Ok(pair) => pair,
+        Err(error) => {
+            unsafe {
+                close_handle(stdin_read);
+                close_handle(stdin_write);
+                close_handle(stdout_read);
+                close_handle(stdout_write);
+            }
+            return Err(error);
+        }
+    };
+    // Parent ends must not be inherited by grandchildren the child spawns.
+    for handle in [stdin_write, stdout_read, stderr_read] {
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0); }
+    }
+    let result = spawn_zero_capability_appcontainer_inner(
+        profile,
+        application_path,
+        command_line,
+        working_directory,
+        job_limits,
+        Some((stdin_read, stdout_write, stderr_write)),
+    );
+    unsafe {
+        close_handle(stdin_read);
+        close_handle(stdout_write);
+        close_handle(stderr_write);
+    }
+    let process = result?;
+    let stdin = unsafe { std::fs::File::from_raw_handle(stdin_write as _) };
+    let stdout = unsafe { std::fs::File::from_raw_handle(stdout_read as _) };
+    let stderr = unsafe { std::fs::File::from_raw_handle(stderr_read as _) };
+    Ok((process, stdin, stdout, stderr))
+}
+
+fn spawn_zero_capability_appcontainer_inner(
+    profile: &AppContainerProfile,
+    application_path: &Path,
+    command_line: &str,
+    working_directory: Option<&Path>,
+    job_limits: JobResourceLimits,
+    stdio: Option<(HANDLE, HANDLE, HANDLE)>,
+) -> io::Result<AppContainerProcess> {
     // 1. Create and configure the Job Object before creating the process.
     // SAFETY: Null security attributes create an unnamed, non-inheritable Job Object.
     let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
@@ -516,6 +623,15 @@ pub fn spawn_zero_capability_appcontainer(
     let mut startup_info = STARTUPINFOEXW::default();
     startup_info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup_info.lpAttributeList = attr_list.ptr;
+    let inherit_handles: i32 = if let Some((stdin, stdout, stderr)) = stdio {
+        startup_info.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+        startup_info.StartupInfo.hStdInput = stdin;
+        startup_info.StartupInfo.hStdOutput = stdout;
+        startup_info.StartupInfo.hStdError = stderr;
+        1
+    } else {
+        0
+    };
 
     let mut process_info = PROCESS_INFORMATION::default();
     let base_flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_NO_WINDOW;
@@ -529,7 +645,7 @@ pub fn spawn_zero_capability_appcontainer(
             cmd_wide.as_mut_ptr(),
             ptr::null(),
             ptr::null(),
-            0,
+            inherit_handles,
             base_flags | CREATE_BREAKAWAY_FROM_JOB,
             ptr::null(),
             cwd_ptr,
@@ -546,7 +662,7 @@ pub fn spawn_zero_capability_appcontainer(
                 cmd_wide.as_mut_ptr(),
                 ptr::null(),
                 ptr::null(),
-                0,
+                inherit_handles,
                 base_flags,
                 ptr::null(),
                 cwd_ptr,
@@ -592,6 +708,7 @@ pub fn spawn_zero_capability_appcontainer(
 mod tests {
     use super::{
         AppContainerProfile, delete_appcontainer_profile, spawn_zero_capability_appcontainer,
+        spawn_zero_capability_appcontainer_piped,
     };
     use crate::JobResourceLimits;
     use std::{
@@ -626,6 +743,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn zero_capability_appcontainer_piped_stdio_round_trips() {
+        use std::io::{Read, Write};
+        let profile_name = format!(
+            "LiteCowork.Test.Piped.{}.{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        );
+        let _cleanup = ProfileCleanup(profile_name.clone());
+        let profile = AppContainerProfile::create_or_open(
+            &profile_name,
+            "LiteCowork Test Container",
+            "Piped-stdio AppContainer unit test profile",
+        )
+        .expect("create AppContainer profile");
+        let scratch = TempDir::new();
+        profile
+            .grant_directory_read_write(&scratch.0)
+            .expect("grant AppContainer read/write ACE on scratch directory");
+        let system_root =
+            std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let cmd_path = Path::new(&system_root).join("System32").join("cmd.exe");
+        let limits = JobResourceLimits {
+            max_active_processes: Some(4),
+            max_job_memory_bytes: Some(256 * 1024 * 1024),
+            cpu_rate_percent: Some(50),
+        };
+        let (mut child, _stdin, mut stdout, _stderr) = spawn_zero_capability_appcontainer_piped(
+            &profile,
+            &cmd_path,
+            "cmd.exe /c echo hello-from-container",
+            Some(&scratch.0),
+            limits,
+        )
+        .expect("spawn piped AppContainer child");
+        child.resume().expect("resume piped AppContainer child");
+        let mut output = String::new();
+        stdout.read_to_string(&mut output).expect("read child stdout");
+        let exit_code = child
+            .wait(Duration::from_secs(15))
+            .expect("wait for piped AppContainer child");
+        assert_eq!(exit_code, 0);
+        assert!(
+            output.contains("hello-from-container"),
+            "piped stdout round-trip failed: {output:?}"
+        );
+        profile.delete().expect("delete AppContainer profile cleanly");
     }
 
     #[test]

@@ -15,9 +15,10 @@ use storage_core::{
     ActivateTaskPlanningSession, AgentBindingCreateRequest, AgentBindingDisableRequest,
     AgentBindingEnableRequest, AgentBindingRecord, AgentCatalogStore, AgentEndpointRecord,
     AgentProfileRecord, AgentSessionRecord, AgentSessionStore, AggregateStateRef, BlobPurpose,
-    BlobRef, BlobStore, ConversationAgentSessionStart, DeviceIdentityRecord, EventDraft,
-    LocalAgentEndpointBindingInput, LocalRuntimeWorkspaceEnrollmentRequest,
-    MarkStartingConversationAgentSessionLost, PlanAcceptanceCommit, PlanRevisionRecord,
+    BlobRef, BlobStore, ConsumePendingPlanProposal, ConversationAgentSessionStart,
+    DeviceIdentityRecord, EventDraft, LocalAgentEndpointBindingInput,
+    LocalRuntimeWorkspaceEnrollmentRequest, MarkStartingConversationAgentSessionLost,
+    PendingPlanProposalRecord, PlanAcceptanceCommit, PlanRevisionRecord,
     PlannedStepRecord, RuntimeIncarnationLocalObservationRecord, RuntimeIncarnationRecord,
     RuntimeIncarnationStateUpdate, RuntimeLifecycleStore, RuntimeOfferRecord, RuntimeRecord,
     RuntimeWorkspaceBindingStore, StepRecord, WorkspaceCreateRequest,
@@ -1330,6 +1331,221 @@ fn plan_acceptance_commits_plan_steps_events_and_receipt_without_attempt() {
         plan_acceptance_snapshot(&connection, &commit.request_id),
         (2, Some(1), 1, 1, 0, 2, 1),
         "plan, Step, both events and receipt commit together, without admitting an Attempt"
+    );
+}
+
+fn staged_proposal_for(commit: &PlanAcceptanceCommit) -> PendingPlanProposalRecord {
+    PendingPlanProposalRecord {
+        workspace_id: WORKSPACE_ID.to_owned(),
+        task_id: commit.task_id.clone(),
+        runtime_id: RUNTIME_ID.to_owned(),
+        runtime_incarnation_id: INCARNATION_ID.to_owned(),
+        agent_session_id: commit.plan_revision.produced_by_agent_session_id.clone(),
+        task_spec_revision: 1,
+        proposal_digest: format!("sha256:{}", "a".repeat(64)),
+        steps: commit.plan_revision.steps.clone(),
+        observed_at_ms: 0,
+        expires_at_ms: 9_000_000_000_000,
+        recorded_at: NOW.to_owned(),
+    }
+}
+
+fn consume_for(commit: &PlanAcceptanceCommit) -> ConsumePendingPlanProposal {
+    ConsumePendingPlanProposal {
+        proposal_digest: format!("sha256:{}", "a".repeat(64)),
+        task_spec_revision: 1,
+        agent_session_id: commit.plan_revision.produced_by_agent_session_id.clone(),
+        runtime_id: RUNTIME_ID.to_owned(),
+        runtime_incarnation_id: INCARNATION_ID.to_owned(),
+        now_ms: 1_000,
+        request_id: commit.request_id.clone(),
+    }
+}
+
+fn stage_fixture_proposal(connection: &mut Connection, commit: &PlanAcceptanceCommit) {
+    let tx = connection.transaction().expect("stage tx");
+    super::pending_plan_proposals::stage_pending_plan_proposal_tx(
+        &tx,
+        &staged_proposal_for(commit),
+    )
+    .expect("stage pending proposal");
+    tx.commit().expect("commit staging");
+}
+
+#[test]
+fn plan_acceptance_consuming_proposal_commits_plan_and_replays_receipt() {
+    let fixture = setup();
+    seed_running_task_and_planner(&fixture, "ACTIVE");
+    let (commit, task_state_ref, step_state_refs) = plan_commit();
+    let mut connection = open_planner_connection(&fixture);
+    stage_fixture_proposal(&mut connection, &commit);
+
+    let accepted = accept_initial_plan_consuming_proposal_transaction(
+        &mut connection,
+        commit.clone(),
+        task_state_ref.clone(),
+        step_state_refs.clone(),
+        &consume_for(&commit),
+    )
+    .expect("consuming acceptance commits");
+    assert_eq!(
+        plan_acceptance_snapshot(&connection, &commit.request_id),
+        (2, Some(1), 1, 1, 0, 2, 1)
+    );
+    let (status, consumed_request): (String, Option<String>) = connection
+        .query_row(
+            "SELECT status, consumed_request_id FROM pending_plan_proposals WHERE workspace_id=?1 AND task_id=?2",
+            params![WORKSPACE_ID, "task-pinned-planner"],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("read consumed proposal");
+    assert_eq!(status, "CONSUMED");
+    assert_eq!(
+        consumed_request.as_deref(),
+        Some(commit.request_id.as_str())
+    );
+
+    // Receipt replay resolves before consume checks: the already-consumed
+    // proposal must not turn an exact replay into a conflict.
+    let replayed = accept_initial_plan_consuming_proposal_transaction(
+        &mut connection,
+        commit.clone(),
+        task_state_ref,
+        step_state_refs,
+        &consume_for(&commit),
+    )
+    .expect("exact replay returns the committed acceptance");
+    assert_eq!(replayed, accepted);
+    assert_eq!(
+        plan_acceptance_snapshot(&connection, &commit.request_id),
+        (2, Some(1), 1, 1, 0, 2, 1),
+        "replay writes no second plan"
+    );
+}
+
+#[test]
+fn plan_acceptance_consuming_wrong_digest_writes_nothing() {
+    let fixture = setup();
+    seed_running_task_and_planner(&fixture, "ACTIVE");
+    let (commit, task_state_ref, step_state_refs) = plan_commit();
+    let mut connection = open_planner_connection(&fixture);
+    stage_fixture_proposal(&mut connection, &commit);
+    let before = plan_acceptance_snapshot(&connection, &commit.request_id);
+
+    let mut wrong = consume_for(&commit);
+    wrong.proposal_digest = format!("sha256:{}", "b".repeat(64));
+    assert!(
+        accept_initial_plan_consuming_proposal_transaction(
+            &mut connection,
+            commit.clone(),
+            task_state_ref,
+            step_state_refs,
+            &wrong,
+        )
+        .is_err(),
+        "foreign digest must not accept"
+    );
+    assert_eq!(
+        plan_acceptance_snapshot(&connection, &commit.request_id),
+        before
+    );
+    let status: String = connection
+        .query_row(
+            "SELECT status FROM pending_plan_proposals WHERE workspace_id=?1 AND task_id=?2",
+            params![WORKSPACE_ID, "task-pinned-planner"],
+            |row| row.get(0),
+        )
+        .expect("read proposal status");
+    assert_eq!(status, "STAGED", "failed accept leaves the proposal staged");
+}
+
+#[test]
+fn settle_task_planning_session_closes_active_planner_exactly_once() {
+    let fixture = setup();
+    seed_running_task_and_planner(&fixture, "ACTIVE");
+    // Wrapper canonicalizes occurred_at to fractional RFC3339; payload must
+    // carry the canonical form.
+    const SETTLE_NOW: &str = "2026-10-15T10:02:00.000000000Z";
+    let settle = storage_core::SettleTaskPlanningSession {
+        workspace_id: WORKSPACE_ID.to_owned(),
+        agent_session_id: "session-pinned-planner".to_owned(),
+        expected_version: 1,
+        occurred_at: NOW.to_owned(),
+        outcome: "CLOSED".to_owned(),
+        event: draft(
+            "event-session-settle-closed",
+            WORKSPACE_ID,
+            "AgentSession",
+            "session-pinned-planner",
+            2,
+            "agent.session.closed.v1",
+            serde_json::json!({
+                "agent_session_id": "session-pinned-planner",
+                "scope": {"kind":"TASK_PLANNING", "task_id":"task-pinned-planner"},
+                "agent_binding_id": BINDING_ID,
+                "endpoint_id": ENDPOINT_ID,
+                "runtime_id": RUNTIME_ID,
+                "runtime_incarnation_id": INCARNATION_ID,
+                "task_spec_revision": 1,
+                "session_state": "CLOSED",
+                "reported_at": SETTLE_NOW,
+            }),
+        ),
+    };
+    let committed = fixture
+        .store
+        .settle_task_planning_session(settle.clone())
+        .expect("ACTIVE planner settles CLOSED");
+    assert_eq!(committed.session.status, "CLOSED");
+    assert_eq!(committed.session.version, 2);
+    assert_eq!(committed.session.closed_at.as_deref(), Some(SETTLE_NOW));
+    // Second settle conflicts (already terminal).
+    assert!(fixture.store.settle_task_planning_session(settle).is_err());
+    // Host binding released in the same transaction.
+    let connection = open_planner_connection(&fixture);
+    let bindings: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM agent_session_host_bindings WHERE agent_session_id='session-pinned-planner'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count host bindings");
+    assert_eq!(bindings, 0, "settle releases the host binding");
+}
+
+#[test]
+fn settle_task_planning_session_rejects_starting_planner() {
+    let fixture = setup();
+    seed_running_task_and_planner(&fixture, "STARTING");
+    let settle = storage_core::SettleTaskPlanningSession {
+        workspace_id: WORKSPACE_ID.to_owned(),
+        agent_session_id: "session-pinned-planner".to_owned(),
+        expected_version: 1,
+        occurred_at: NOW.to_owned(),
+        outcome: "LOST".to_owned(),
+        event: draft(
+            "event-session-settle-lost-starting",
+            WORKSPACE_ID,
+            "AgentSession",
+            "session-pinned-planner",
+            2,
+            "agent.session.lost.v1",
+            serde_json::json!({
+                "agent_session_id": "session-pinned-planner",
+                "scope": {"kind":"TASK_PLANNING", "task_id":"task-pinned-planner"},
+                "agent_binding_id": BINDING_ID,
+                "endpoint_id": ENDPOINT_ID,
+                "runtime_id": RUNTIME_ID,
+                "runtime_incarnation_id": INCARNATION_ID,
+                "task_spec_revision": 1,
+                "session_state": "LOST",
+                "reported_at": NOW,
+            }),
+        ),
+    };
+    assert!(
+        fixture.store.settle_task_planning_session(settle).is_err(),
+        "STARTING planners settle via mark_starting..._lost, not settle"
     );
 }
 

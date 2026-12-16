@@ -7,6 +7,7 @@ pub mod appcontainer;
 pub use appcontainer::{
     AppContainerProcess, AppContainerProfile, delete_appcontainer_profile,
     grant_appcontainer_directory_access, spawn_zero_capability_appcontainer,
+    spawn_zero_capability_appcontainer_piped,
 };
 
 #[cfg(any(windows, test))]

@@ -2,7 +2,7 @@
 //! may claim support from a process start or caller-supplied eligibility flags.
 
 use crate::ChildAttemptAdmissionSnapshot;
-use crate::{DomainEvent, PlanRevisionRecord, StepRecord, StoreError, TaskRecord};
+use crate::{DomainEvent, EventDraft, PlanRevisionRecord, StepRecord, StoreError, TaskRecord};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -399,6 +399,67 @@ fn unsupported() -> StoreError {
 /// requires authoritative quiescence, Invocation settlement and Effect reconciliation.
 /// All mediated mutations recheck the current fence at their own commit authority.
 /// Defaults fail closed: existing stores cannot imply these guarantees by omission.
+/// Atomically complete one RUNNING Attempt, release its lease, move its Step
+/// to VERIFYING, and (only when every Step of the accepted plan is VERIFYING
+/// or COMPLETED) move the Task RUNNING -> VERIFYING. This is the sole entry
+/// into VERIFYING; VerificationRun start requires it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BeginStepVerificationCommit {
+    pub workspace_id: String,
+    pub principal_id: String,
+    pub request_id: String,
+    pub request_payload: serde_json::Value,
+    pub task_id: String,
+    pub step_id: String,
+    pub attempt_id: String,
+    pub expected_task_version: u64,
+    pub expected_step_version: u64,
+    pub expected_attempt_version: u64,
+    pub occurred_at: String,
+    pub attempt_event: EventDraft,
+    pub step_event: EventDraft,
+    /// Present exactly when the caller expects the Task to transition.
+    pub task_event: Option<EventDraft>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommittedBeginStepVerification {
+    pub attempt: AttemptRecord,
+    pub step: StepRecord,
+    pub task_version: u64,
+    pub task_transitioned: bool,
+    pub replayed: bool,
+}
+
+/// Atomically complete a VERIFYING Task: every mandatory TaskSpec criterion
+/// has a PASSED VerificationRun pinned to the current spec revision, no
+/// Attempt is nonterminal, no Approval is pending, and no Effect is
+/// nonterminal. VERIFYING steps complete in the same transaction.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CompleteVerifyingTaskCommit {
+    pub workspace_id: String,
+    pub principal_id: String,
+    pub request_id: String,
+    pub request_payload: serde_json::Value,
+    pub task_id: String,
+    pub expected_task_version: u64,
+    pub occurred_at: String,
+    /// One event per VERIFYING step, in step_id order.
+    pub step_events: Vec<EventDraft>,
+    pub task_event: EventDraft,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommittedCompleteVerifyingTask {
+    pub task_version: u64,
+    pub completed_step_ids: Vec<String>,
+    pub replayed: bool,
+}
+
 pub trait StepAttemptStore: Send + Sync {
     /// Read exact durable Task/Step/parent/profile facts for a proposed hosted child.
     /// This projection is advisory; final admission must repeat all mutable checks
@@ -482,6 +543,20 @@ pub trait StepAttemptStore: Send + Sync {
         &self,
         _command: ExpireExecutionLease,
     ) -> Result<CommittedExecutionLeaseMutation, StoreError> {
+        Err(unsupported())
+    }
+    /// Complete the Attempt and move Step (and possibly Task) to VERIFYING.
+    fn begin_step_verification(
+        &self,
+        _commit: BeginStepVerificationCommit,
+    ) -> Result<CommittedBeginStepVerification, StoreError> {
+        Err(unsupported())
+    }
+    /// Complete a VERIFYING Task whose mandatory criteria all passed.
+    fn complete_verifying_task(
+        &self,
+        _commit: CompleteVerifyingTaskCommit,
+    ) -> Result<CommittedCompleteVerifyingTask, StoreError> {
         Err(unsupported())
     }
 }
