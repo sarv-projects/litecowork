@@ -746,6 +746,7 @@ fn valid_target(value: &Value) -> bool {
                 && valid_resource_ref(value)
         }))
         || valid_file_replacement_target(value)
+        || valid_connector_write_target(value)
 }
 fn valid_file_replacement_target(value: &Value) -> bool {
     let Some(object) = value.as_object() else {
@@ -787,6 +788,42 @@ fn valid_file_replacement_target(value: &Value) -> bool {
             .is_some_and(|size| size <= 1_048_576)
         && object
             .get("plan_action_digest")
+            .and_then(Value::as_str)
+            .is_some_and(valid_digest)
+}
+fn valid_connector_write_target(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    const FIELDS: [&str; 6] = [
+        "kind",
+        "connection_id",
+        "repository_owner",
+        "repository_name",
+        "issue_number",
+        "body_digest",
+    ];
+    object.len() == FIELDS.len()
+        && object.keys().all(|key| FIELDS.contains(&key.as_str()))
+        && object.get("kind").and_then(Value::as_str) == Some("CONNECTOR_WRITE")
+        && object
+            .get("connection_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !invalid_bounded(id, 256))
+        && object
+            .get("repository_owner")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !invalid_bounded(id, 256))
+        && object
+            .get("repository_name")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !invalid_bounded(id, 256))
+        && object
+            .get("issue_number")
+            .and_then(Value::as_u64)
+            .is_some_and(|number| number > 0)
+        && object
+            .get("body_digest")
             .and_then(Value::as_str)
             .is_some_and(valid_digest)
 }

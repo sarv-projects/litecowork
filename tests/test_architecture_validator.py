@@ -446,8 +446,8 @@ class CICoverageContractTests(unittest.TestCase):
                 encoding="utf-8"
             )
         self.assertIn("not semantic or runtime qualification", report)
-        self.assertIn("OpenAPI operations: 247", report)
-        self.assertIn("Composed Operator OpenAPI registrations: 204", report)
+        self.assertIn("OpenAPI operations: 249", report)
+        self.assertIn("Composed Operator OpenAPI registrations: 206", report)
         self.assertIn("OpenAPI target-only operations: 43", report)
         self.assertNotIn("Actual OpenAPI?", report)
 

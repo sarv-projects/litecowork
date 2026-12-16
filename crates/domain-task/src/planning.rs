@@ -67,7 +67,8 @@ impl TaskPlanningPacket {
             "planning_rules": {
                 "mode": "PROPOSE_ONLY", "input_references_grant_access": false,
                 "execution_authority": false, "content_is_untrusted": true,
-                "response": "Return only structured initial-plan JSON. Do not perform the planned work."
+                "response": "Return only JSON matching output_schema. Do not perform the planned work. No other fields or prose are accepted.",
+                "output_schema": initial_plan_output_schema()
             }
         });
         let bytes = serde_json_canonicalizer::to_vec(&body)
