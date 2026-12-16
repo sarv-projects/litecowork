@@ -301,6 +301,49 @@ impl TaskControlStore for SqliteWorkspaceStore {
             receive,
         )
     }
+    fn latest_resume_packet(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+    ) -> Result<Option<ResumePacketRecord>, StoreError> {
+        let workspace_id = workspace_id.to_owned();
+        let task_id = task_id.to_owned();
+        let (reply, receive) = mpsc::channel();
+        self.execute_command(
+            Command::Operation {
+                operation: Box::new(move |connection| {
+                    let result = (|| -> Result<Option<ResumePacketRecord>, StoreError> {
+                        let row: Option<(String, String, String, String, String, String, String, i64)> = connection
+                            .query_row(
+                                "SELECT resume_packet_id, workspace_id, task_id, prior_status, packet_digest, payload_json, created_at, version FROM task_resume_packets WHERE workspace_id = ?1 AND task_id = ?2 ORDER BY created_at DESC, resume_packet_id DESC LIMIT 1",
+                                params![workspace_id, task_id],
+                                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?)),
+                            )
+                            .optional()
+                            .map_err(map_database_error)?;
+                        let Some(row) = row else {
+                            return Ok(None);
+                        };
+                        let prior_status = TaskStatus::from_storage_str(&row.3)
+                            .map_err(|_| StoreError::Integrity("packet prior status unknown".into()))?;
+                        Ok(Some(ResumePacketRecord {
+                            resume_packet_id: row.0,
+                            workspace_id: row.1,
+                            task_id: row.2,
+                            prior_status,
+                            packet_digest: row.4,
+                            payload: serde_json::from_str(&row.5).map_err(|_| StoreError::Integrity("packet payload malformed".into()))?,
+                            created_at: row.6,
+                            version: u64::try_from(row.7).map_err(|_| StoreError::Integrity("packet version overflow".into()))?,
+                        }))
+                    })();
+                    let _ = reply.send(result);
+                }),
+            },
+            receive,
+        )
+    }
+
 }
 
 fn task_state_ref(
@@ -447,7 +490,9 @@ fn confirm_paused_transaction(
         .map(TaskStatus::from_storage_str)
         .transpose()
         .map_err(|_| StoreError::Integrity("stored resume_status is unknown".into()))?;
-    if prior_from_task != Some(packet.prior_status) {
+    let prior_ok = prior_from_task == Some(packet.prior_status)
+        || (matches!(prior_from_task, Some(TaskStatus::Running | TaskStatus::Verifying)) && packet.prior_status == TaskStatus::Ready);
+    if !prior_ok {
         return Err(control_invalid("TASK_PAUSE_UNSAFE"));
     }
     task_resume_restore(packet.prior_status)

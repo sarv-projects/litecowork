@@ -168,6 +168,8 @@ mod skill_operator;
 mod suggestions_operator;
 #[path = "task_attempt_operator.rs"]
 mod task_attempt_operator;
+#[path = "task_control_operator.rs"]
+mod task_control_operator;
 #[path = "task_lead_handoff_operator.rs"]
 mod task_lead_handoff_operator;
 #[path = "trust_operator.rs"]
@@ -1738,6 +1740,7 @@ fn build_operator_router(state: ApiState) -> Router {
         .merge(notification_operator::routes())
         .merge(task_attempt_operator::routes())
         .merge(task_lead_handoff_operator::routes())
+        .merge(task_control_operator::routes())
         .merge(suggestions_operator::routes())
         .merge(presentation_operator::routes())
         .merge(routine_operator::routes())
