@@ -183,6 +183,126 @@ pub struct CommittedConversationDeletion {
     pub target_count: u64,
 }
 
+
+/// Purge target kinds sealed in a conversation purge plan (014-T06, B-38 item 3).
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PurgeTargetKind {
+    Message,
+    Turn,
+    UserRequest,
+    RichPresentation,
+    DedupReceipt,
+    ChannelThreadMapping,
+    SnapshotBlob,
+}
+
+impl PurgeTargetKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Message => "MESSAGE",
+            Self::Turn => "TURN",
+            Self::UserRequest => "USER_REQUEST",
+            Self::RichPresentation => "RICH_PRESENTATION",
+            Self::DedupReceipt => "DEDUP_RECEIPT",
+            Self::ChannelThreadMapping => "CHANNEL_THREAD_MAPPING",
+            Self::SnapshotBlob => "SNAPSHOT_BLOB",
+        }
+    }
+
+    pub fn from_storage_str(value: &str) -> Option<Self> {
+        match value {
+            "MESSAGE" => Some(Self::Message),
+            "TURN" => Some(Self::Turn),
+            "USER_REQUEST" => Some(Self::UserRequest),
+            "RICH_PRESENTATION" => Some(Self::RichPresentation),
+            "DEDUP_RECEIPT" => Some(Self::DedupReceipt),
+            "CHANNEL_THREAD_MAPPING" => Some(Self::ChannelThreadMapping),
+            "SNAPSHOT_BLOB" => Some(Self::SnapshotBlob),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationPurgePlanRecord {
+    pub plan_id: String,
+    pub workspace_id: String,
+    pub conversation_id: String,
+    pub sealed_at: String,
+    pub target_count: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationPurgeReceiptRecord {
+    pub plan_id: String,
+    pub workspace_id: String,
+    pub kind: PurgeTargetKind,
+    pub target_id: String,
+    pub target_ref: Option<String>,
+    pub acknowledged: bool,
+    pub acknowledged_at: Option<String>,
+}
+
+/// One DELETION_PENDING Conversation awaiting purge reconciliation (014-T06).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingConversationPurge {
+    pub conversation_id: String,
+    pub workspace_id: String,
+    pub conversation_version: u64,
+    pub plan_id: String,
+    pub sealed: bool,
+}
+
+pub trait ConversationPurgeStore: Send + Sync {
+    /// Seal the purge manifest for a tombstoned Conversation (idempotent:
+    /// re-sealing returns the existing plan unchanged).
+    fn seal_conversation_purge_plan(
+        &self,
+        conversation_id: &str,
+        sealed_at: &str,
+    ) -> Result<ConversationPurgePlanRecord, StoreError>;
+
+    fn list_pending_conversation_purges(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<PendingConversationPurge>, StoreError>;
+
+    fn list_pending_purge_receipts(
+        &self,
+        plan_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ConversationPurgeReceiptRecord>, StoreError>;
+
+    /// Physically remove one sealed target. Does not acknowledge the receipt:
+    /// the caller acknowledges only after this returns Ok.
+    fn execute_conversation_purge_target(
+        &self,
+        plan_id: &str,
+        kind: PurgeTargetKind,
+        target_id: &str,
+    ) -> Result<(), StoreError>;
+
+    fn acknowledge_conversation_purge_target(
+        &self,
+        plan_id: &str,
+        kind: PurgeTargetKind,
+        target_id: &str,
+        acknowledged_at: &str,
+    ) -> Result<(), StoreError>;
+
+    /// Commit DELETED when every receipt is acknowledged. Ok(None) while
+    /// receipts remain pending or the deletion already completed.
+    fn complete_conversation_deletion(
+        &self,
+        plan_id: &str,
+        event: EventDraft,
+    ) -> Result<Option<CommittedConversation>, StoreError>;
+}
+
 pub trait ConversationHistoryStore: Send + Sync {
     fn rename_conversation(
         &self,

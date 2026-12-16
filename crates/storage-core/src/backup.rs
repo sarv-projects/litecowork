@@ -410,6 +410,14 @@ pub const BACKUP_WORKSPACE_SCOPED_TABLES: &[BackupWorkspaceTable] = &[
         filter: BackupWorkspaceFilter::Column("workspace_id"),
     },
     BackupWorkspaceTable {
+        table: "conversation_purge_plans",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "conversation_purge_receipts",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
         table: "task_resume_packets",
         filter: BackupWorkspaceFilter::Column("workspace_id"),
     },

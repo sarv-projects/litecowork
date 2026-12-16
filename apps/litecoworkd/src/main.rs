@@ -16,6 +16,7 @@ mod capability_broker;
 mod task_file_proposal;
 #[allow(dead_code)]
 mod task_attempt_service;
+mod conversation_purge_worker;
 mod task_control_service;
 mod task_effect_reconciler;
 // Browser input control and profile/consent policy. Compiled but not wired: no

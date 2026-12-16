@@ -254,7 +254,8 @@ const SQLITE_V40_DDL: &str = include_str!("../../../docs/schemas/sqlite-v40.sql"
 const SQLITE_V41_DDL: &str = include_str!("../../../docs/schemas/sqlite-v41.sql");
 const SQLITE_V42_DDL: &str = include_str!("../../../docs/schemas/sqlite-v42.sql");
 const SQLITE_V43_DDL: &str = include_str!("../../../docs/schemas/sqlite-v43.sql");
-const SCHEMA_VERSION: i64 = 43;
+const SQLITE_V44_DDL: &str = include_str!("../../../docs/schemas/sqlite-v44.sql");
+const SCHEMA_VERSION: i64 = 44;
 const V3_SCHEMA_VERSION: i64 = 3;
 const V4_SCHEMA_VERSION: i64 = 4;
 const V5_SCHEMA_VERSION: i64 = 5;
@@ -296,6 +297,7 @@ const V40_SCHEMA_VERSION: i64 = 40;
 const V41_SCHEMA_VERSION: i64 = 41;
 const V42_SCHEMA_VERSION: i64 = 42;
 const V43_SCHEMA_VERSION: i64 = 43;
+const V44_SCHEMA_VERSION: i64 = 44;
 
 /// Fail closed unless Runtime passed a structural IsolationAttestation proof that
 /// matches the planning session identity and reports all four dimensions ENFORCED
@@ -373,6 +375,7 @@ const V40_MIGRATION_NAME: &str = "artifact_conversation_origin_export_receipts_v
 const V41_MIGRATION_NAME: &str = "pending_plan_proposals_v41";
 const V42_MIGRATION_NAME: &str = "verifier_evidence_admission_v42";
 const V43_MIGRATION_NAME: &str = "task_control_storage_v43";
+const V44_MIGRATION_NAME: &str = "conversation_purge_storage_v44";
 #[cfg(test)]
 const MIGRATION_NAME: &str = V1_MIGRATION_NAME; // version-one compatibility for schema baseline assertions
 const STATE_MEDIA_TYPE: &str = "application/vnd.litecowork.aggregate-state+json";
@@ -23183,7 +23186,8 @@ fn migrate_with_failpoint(
         verify_migration_record(connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, false)?;
         verify_migration_record(connection, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL, false)?;
         verify_migration_record(connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, false)?;
-        verify_migration_record(connection, 43, V43_MIGRATION_NAME, SQLITE_V43_DDL, true)?;
+        verify_migration_record(connection, 43, V43_MIGRATION_NAME, SQLITE_V43_DDL, false)?;
+        verify_migration_record(connection, 44, V44_MIGRATION_NAME, SQLITE_V44_DDL, true)?;
         return Ok(());
     }
 
@@ -24124,6 +24128,16 @@ fn migrate_with_failpoint(
             "migration stopped at unexpected schema version {current_version}"
         )));
     }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V43_SCHEMA_VERSION {
+        migrate_conversation_purge_storage(connection, failpoint)?;
+    } else if current_version != V44_SCHEMA_VERSION {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
     Ok(())
 }
 
@@ -24142,6 +24156,27 @@ fn migrate_task_control_storage(
     record_migration(&transaction, 43, V43_MIGRATION_NAME, SQLITE_V43_DDL)?;
     transaction
         .pragma_update(None, "user_version", V43_SCHEMA_VERSION)
+        .map_err(map_database_error)?;
+    validate_schema(&transaction)?;
+    transaction.commit().map_err(map_database_error)?;
+    validate_schema(connection)
+}
+
+/// Version forty-four adds Feature 014 conversation purge storage (014-T06).
+fn migrate_conversation_purge_storage(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    transaction
+        .execute_batch(SQLITE_V44_DDL)
+        .map_err(map_database_error)?;
+    fail_if(failpoint, Failpoint::DuringV44Migration)?;
+    record_migration(&transaction, 44, V44_MIGRATION_NAME, SQLITE_V44_DDL)?;
+    transaction
+        .pragma_update(None, "user_version", V44_SCHEMA_VERSION)
         .map_err(map_database_error)?;
     validate_schema(&transaction)?;
     transaction.commit().map_err(map_database_error)?;
@@ -25739,6 +25774,7 @@ enum Failpoint {
     DuringV41Migration,
     DuringV42Migration,
     DuringV43Migration,
+    DuringV44Migration,
     AfterAggregate,
     AfterSequence,
     AfterEvent,

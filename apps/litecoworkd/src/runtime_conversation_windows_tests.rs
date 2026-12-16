@@ -2688,6 +2688,29 @@ fn spawned_runtime_task_control_journey_headless() {
     }
     eprintln!("[task-control] conversation tombstoned (DB DELETION_PENDING, read 410)");
 
+    // The startup purge worker (014-T06) reconciles the tombstone to DELETED.
+    let purge_deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let conn = open_db(dir);
+        let status: String = conn.query_row(
+            "SELECT status FROM conversation_history_state WHERE conversation_id = ?1",
+            [&conversation_id],
+            |row| row.get(0),
+        ).expect("purge status row");
+        if status == "DELETED" {
+            let messages: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = ?1",
+                [&conversation_id],
+                |row| row.get(0),
+            ).expect("message count after purge");
+            assert_eq!(messages, 0);
+            break;
+        }
+        assert!(Instant::now() < purge_deadline, "purge worker never completed: status={status}");
+        thread::sleep(Duration::from_millis(250));
+    }
+    eprintln!("[task-control] conversation purged (DB DELETED)");
+
     let (status, lifecycle_body) = get_json(dir, "tc-lifecycle-final", "/v1/runtime-lifecycle", None);
     assert_eq!(status, 200, "lifecycle: {lifecycle_body}");
     let final_version = lifecycle_body["incarnation"]["version"].as_u64().expect("incarnation version");

@@ -442,6 +442,12 @@ fn run_with_identity_providers(
         blockers,
     )?;
 
+    let _conversation_purge_worker =
+        crate::conversation_purge_worker::spawn_conversation_purge_worker(
+            storage.store.clone(),
+            state.runtime_id.clone(),
+        );
+
     // Local Workspace reads use an OS-peer-authenticated IPC endpoint. Start
     // accepting commands only after the bounded startup recovery pass settles.
     let operator = OperatorServer::start(

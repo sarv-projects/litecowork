@@ -74,7 +74,7 @@ Gaps to V1: every goal in SPEC section 2, plus qualification on both rows.
 
 ## 014-T04 - Storage: search index, in-transaction maintenance and resumable backfill
 
-- **Status:** NOT STARTED (unblocked by B-38 per owner instruction 2026-11-10; not reached in this slice; formerly BLOCKED on owner acceptance, T01). PARTIAL precedent: `resource_index.rs` tokenizer and HMAC term tokens.
+- **Status:** LANDED core slice 2026-12-16: v44 purge plans/receipts, per-target removal+ack, DELETED completion with checkpoint+VACUUM, startup worker thread; worker tests incl. canary file scan and restart resume pass. Search-index targets await T04. PARTIAL precedent: `resource_index.rs` tokenizer and HMAC term tokens.
 - **Depends on:** T01, T02, T03
 - **Cross-package prerequisites:** Feature 001 owners review the index hook added to `create_conversation_turn` and `commit_conversation_agent_response` (same file, 001 T02/T11 edit it).
 - **Owner:** Storage.

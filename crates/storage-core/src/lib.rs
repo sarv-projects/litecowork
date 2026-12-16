@@ -144,7 +144,7 @@ pub use conversation::{
     ConversationMessageRecord, ConversationPage, ConversationRecord, ConversationStatus,
     ConversationStore, ConversationTurnReceipt, ConversationTurnStore, CreateConversationCommit,
     CreateConversationTurnCommit, CreateConversationWithFirstTurnCommit, OwnerControlEventInsert,
-    CommittedConversationDeletion, DeleteConversation, OwnerSideNoteRecord, RenameConversation, ResolvedConversationHost, SetConversationAgentBinding,
+    CommittedConversationDeletion, ConversationPurgePlanRecord, ConversationPurgeReceiptRecord, ConversationPurgeStore, DeleteConversation, PendingConversationPurge, PurgeTargetKind, OwnerSideNoteRecord, RenameConversation, ResolvedConversationHost, SetConversationAgentBinding,
     SetConversationArchived,
 };
 
