@@ -2,16 +2,19 @@
 //!
 //! This is the observable half of the stop contract only. It reads durable owner records
 //! (admitted Conversation turns, non-terminal Attempts, unresolved Effects, execution and
-//! environment control leases, pending cleanup) and reports a verdict. It does not begin a
-//! drain, fence admission or stop anything: `requestLocalRuntimeStop` stays unmounted until
-//! every owner settlement hook exists.
+//! environment control leases, pending cleanup) and reports a verdict.
+//! `requestLocalRuntimeStop` (POST /v1/runtime-lifecycle/stop) is mounted: it
+//! refuses while durable work is BLOCKED, refuses UNKNOWN verdicts for
+//! CANCEL/HANDOFF_ELIGIBLE, and for STOP_ANYWAY it records the UNKNOWN blocker
+//! in the receipt and signals the existing bounded drain path (admission fence
+//! -> DRAINING -> STOPPING -> STOPPED).
 //!
 //! `QUIESCENT` is reachable only when every durable list is empty AND a live-work observer
 //! (agent sessions, child processes, terminal and browser sessions) has positively reported
 //! that nothing is running. No such observer exists yet, so production passes
 //! `LiveWorkObservation::Unobserved` and the verdict is never `QUIESCENT` today.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use storage_core::RuntimeStopObservation;
 
 /// Categories are cut at this many identifiers; the verdict is BLOCKED either way.
@@ -34,7 +37,7 @@ pub(crate) enum StopVerdict {
     Unknown,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) struct StopBlockerView {
     blocker_id: String,
     code: &'static str,
@@ -55,13 +58,13 @@ pub(crate) struct RuntimeStopPreviewView {
     environment_control_lease_ids: Vec<String>,
     provider_reference_ids: Vec<String>,
     pending_cleanup_ids: Vec<String>,
-    verdict: StopVerdict,
-    dependent_task_ids: Vec<String>,
-    dependent_automation_ids: Vec<String>,
+    pub(crate) verdict: StopVerdict,
+    pub(crate) dependent_task_ids: Vec<String>,
+    pub(crate) dependent_automation_ids: Vec<String>,
     workspace_root_ids: Vec<String>,
     shared_service_refs: Vec<String>,
     eligible_handoff_task_ids: Vec<String>,
-    blockers: Vec<StopBlockerView>,
+    pub(crate) blockers: Vec<StopBlockerView>,
 }
 
 #[cfg(test)]
@@ -174,6 +177,85 @@ pub(crate) fn build_stop_preview(
     }
 }
 
+/// POST /v1/runtime-lifecycle/stop body (`StopRuntimeRequest` in the Operator schema).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StopRuntimeRequest {
+    pub drain_choice: String,
+    pub expected_incarnation_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DrainChoice {
+    Cancel,
+    HandoffEligible,
+    StopAnyway,
+}
+
+impl DrainChoice {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "CANCEL" => Some(Self::Cancel),
+            "HANDOFF_ELIGIBLE" => Some(Self::HandoffEligible),
+            "STOP_ANYWAY" => Some(Self::StopAnyway),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Cancel => "CANCEL",
+            Self::HandoffEligible => "HANDOFF_ELIGIBLE",
+            Self::StopAnyway => "STOP_ANYWAY",
+        }
+    }
+}
+
+/// 202 receipt (`RuntimeDrainReceipt` in the Operator schema).
+#[derive(Clone, Debug, Serialize)]
+pub(crate) struct RuntimeDrainReceiptView {
+    pub runtime_id: String,
+    pub runtime_incarnation_id: String,
+    pub accepted: bool,
+    pub affected_task_ids: Vec<String>,
+    pub affected_automation_ids: Vec<String>,
+    pub blockers: Vec<StopBlockerView>,
+}
+
+/// Idempotency record for one stop request key, kept for the process lifetime.
+#[derive(Clone, Debug)]
+pub(crate) struct StoredStopReceipt {
+    pub fingerprint: String,
+    pub receipt: RuntimeDrainReceiptView,
+}
+
+/// Outcome of the stop gate for one preview + drain choice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum StopDecision {
+    /// Do not signal shutdown; return the receipt with the preview blockers.
+    Refuse,
+    /// Signal the bounded drain path; the receipt records the preview blockers
+    /// (empty only for a proven-quiescent preview).
+    Signal,
+}
+
+/// Gate a stop request on the preview verdict. Durable BLOCKED work refuses
+/// for every choice. UNKNOWN (no durable work, live work unobserved) refuses
+/// except for an explicit owner STOP_ANYWAY override, whose receipt still
+/// carries the `RUNTIME_QUIESCENCE_UNKNOWN` blocker.
+pub(crate) fn decide_stop(preview: &RuntimeStopPreviewView, choice: DrainChoice) -> StopDecision {
+    match preview.verdict {
+        StopVerdict::Blocked => StopDecision::Refuse,
+        StopVerdict::Unknown => {
+            if choice == DrainChoice::StopAnyway {
+                StopDecision::Signal
+            } else {
+                StopDecision::Refuse
+            }
+        }
+        StopVerdict::Quiescent => StopDecision::Signal,
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +363,56 @@ mod tests {
             codes,
             ["RUNTIME_STOP_BLOCKED", "RUNTIME_QUIESCENCE_UNKNOWN"]
         );
+    }
+
+#[test]
+    fn decide_stop_refuses_blocked_for_every_choice() {
+        let view = preview(
+            RuntimeStopObservation {
+                admitted_attempt_ids: ids("a"),
+                ..Default::default()
+            },
+            LiveWorkObservation::NoneRunning,
+        );
+        for choice in [
+            DrainChoice::Cancel,
+            DrainChoice::HandoffEligible,
+            DrainChoice::StopAnyway,
+        ] {
+            assert_eq!(decide_stop(&view, choice), StopDecision::Refuse);
+        }
+    }
+
+    #[test]
+    fn decide_stop_unknown_requires_explicit_stop_anyway() {
+        let view = preview(
+            RuntimeStopObservation::default(),
+            LiveWorkObservation::Unobserved,
+        );
+        assert_eq!(decide_stop(&view, DrainChoice::Cancel), StopDecision::Refuse);
+        assert_eq!(
+            decide_stop(&view, DrainChoice::HandoffEligible),
+            StopDecision::Refuse
+        );
+        assert_eq!(
+            decide_stop(&view, DrainChoice::StopAnyway),
+            StopDecision::Signal
+        );
+    }
+
+    #[test]
+    fn decide_stop_quiescent_signals_for_every_choice() {
+        let view = preview(
+            RuntimeStopObservation::default(),
+            LiveWorkObservation::NoneRunning,
+        );
+        for choice in [
+            DrainChoice::Cancel,
+            DrainChoice::HandoffEligible,
+            DrainChoice::StopAnyway,
+        ] {
+            assert_eq!(decide_stop(&view, choice), StopDecision::Signal);
+        }
     }
 
     #[test]

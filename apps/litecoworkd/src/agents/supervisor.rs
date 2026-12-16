@@ -26,9 +26,11 @@ use storage_core::conversation::{
     SettleConversationTurn, TurnCommand, UsageAttributionSource,
 };
 use storage_core::{
-    ActivateConversationAgentSession, AgentCatalogStore, AgentHostInstanceRecord, AgentHostStore,
-    AgentSessionRecord, AgentSessionStore, ConversationAgentSessionStart, EventDraft,
-    MarkStartingConversationAgentSessionLost, StoreError, WorkspaceCreateRequest,
+    ActivateConversationAgentSession, ActivateTaskPlanningSession, AgentCatalogStore,
+    AgentHostInstanceRecord, AgentHostStore, AgentSessionRecord, AgentSessionStore,
+    ConversationAgentSessionStart, EventDraft, MarkStartingAgentSessionLost,
+    MarkStartingConversationAgentSessionLost, SettleTaskPlanningSession, StoreError,
+    TaskPlanningSessionStart, TaskStore, WorkspaceCreateRequest,
 };
 use storage_sqlite::{SqliteConversationStore, SqliteWorkspaceStore};
 
@@ -301,6 +303,74 @@ impl NativePermissionRegistry {
         )
     }
 
+
+    /// Register one polled OpenCode v2 `Permission.Request` item. The v2
+    /// server does not emit a `permission.asked` SSE envelope, so the drive
+    /// loop polls the pending list and registers new native requests here.
+    /// Re-polling an already-registered request returns its existing view.
+    fn register_polled(
+        &self,
+        scope: &NativePermissionScope,
+        workspace_root: Option<&Path>,
+        item: &serde_json::Value,
+    ) -> Result<NativePermissionPromptView, NativePermissionRegistryError> {
+        let session_id = item
+            .get("sessionID")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(NativePermissionRegistryError::InvalidPrompt)?;
+        let request_id = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(NativePermissionRegistryError::InvalidPrompt)?;
+        let action = item
+            .get("action")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("permission");
+        let explanation = item.get("message").and_then(serde_json::Value::as_str);
+        let mut resources = Vec::new();
+        if let Some(values) = item.get("resources").and_then(serde_json::Value::as_array) {
+            for value in values {
+                let resource = value
+                    .as_str()
+                    .ok_or(NativePermissionRegistryError::InvalidPrompt)?;
+                resources.push(resource.to_owned());
+            }
+        }
+        for _ in 0..3 {
+            let mut token_bytes = [0_u8; 32];
+            getrandom::fill(&mut token_bytes)
+                .map_err(|_| NativePermissionRegistryError::InvalidPrompt)?;
+            let token = hex::encode(token_bytes);
+            match self.register_with_token_and_display(
+                scope,
+                session_id,
+                token,
+                request_id.to_owned(),
+                action.to_owned(),
+                explanation.map(str::to_owned),
+                resources.clone(),
+                permission_resource_labels(workspace_root, &resources),
+            ) {
+                Err(NativePermissionRegistryError::TokenCollision) => continue,
+                result => return result,
+            }
+        }
+        Err(NativePermissionRegistryError::TokenCollision)
+    }
+
+    /// Native request ids already registered for one scope (poll dedupe).
+    fn registered_native_ids(&self, scope: &NativePermissionScope) -> HashSet<String> {
+        self.prompts
+            .lock()
+            .map(|prompts| {
+                prompts
+                    .values()
+                    .filter(|prompt| prompt.scope == *scope)
+                    .map(|prompt| prompt.native_request_id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
     #[allow(clippy::too_many_arguments)]
     fn register_with_token_and_display(
         &self,
@@ -1152,7 +1222,7 @@ fn settle_unavailable_host_attempt(
 /// Host-normalized final-response identity. A native session handle must never
 /// enter the durable commit key or its request payload. The existing internal
 /// turn/retry scope disambiguates provider message identifiers across sessions.
-fn provider_response_commit_identity(
+pub(crate) fn provider_response_commit_identity(
     turn_id: &str,
     retry_ordinal: u32,
     message_id: &str,
@@ -1807,17 +1877,22 @@ impl AgentSessionSupervisor {
                 );
                 // Transient presentation control frame: a committed message supersedes the
                 // transient text; any other end leaves it marked incomplete in the UI.
+                // An unconfirmed Stop carries the typed STOP_UNCONFIRMED recovery state
+                // (001-T07): the durable turn stays CANCEL_REQUESTED, never CANCELLED.
                 {
                     let committed = matches!(run_res, Ok(TurnOutcome::Committed))
                         .then(|| format!("msg-agent-{turn_id}-{}", turn.retry_ordinal));
+                    let recovery = matches!(run_res, Ok(TurnOutcome::StopUnconfirmed))
+                        .then_some(crate::transient_frames::STOP_UNCONFIRMED_RECOVERY_STATE);
                     crate::transient_frames::TurnFramePublisher::new(
                         crate::transient_frames::transient_bus().clone(),
                         &workspace,
                         &conversation,
                         &turn_id,
+                        &session_id,
                         turn.retry_ordinal,
                     )
-                    .settle(committed.as_deref());
+                    .settle(committed.as_deref(), recovery);
                 }
                 match run_res {
                     Ok(_outcome) => {}
@@ -1904,6 +1979,159 @@ impl AgentSessionSupervisor {
         })
         .await
     }
+    /// Dispatches one native Task-planning turn and stages its proposal (005-T05/T10).
+    ///
+    /// Order is fail-closed at every step: isolation proof → planning preflight
+    /// (`require_dispatch`, which includes the Windows B-35 blocker) → exact
+    /// module/descriptor selection + production-dispatchable gate (before any
+    /// STARTING row) → STARTING reservation → OpenCode host spawn → activation
+    /// (READY Task → RUNNING) → bounded planning prompt via the OpenCode adapter
+    /// → stage into the SQLite v41 proposal store → settle the planning session
+    /// (CLOSED on success, LOST on failure; host binding released in the settle
+    /// transaction). Any failure after STARTING settles best-effort and returns
+    /// the typed reason; a refused preflight/selection writes no session row.
+    ///
+    /// The ACP executor (`execute_acp_planning_turn`) remains the completion path
+    /// for future qualified ACP rows; OpenCode is the only production-dispatchable
+    /// planning row today (002-T20 conformance matrix).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch_task_planning_turn(
+        &self,
+        local_incarnation_id: &str,
+        principal_id: &str,
+        workspace_id: &str,
+        task_id: &str,
+        expected_task_version: u64,
+        request_id: &str,
+        attestation: Option<crate::environment_isolation::IsolationAttestation>,
+    ) -> Result<storage_core::PendingPlanProposalRecord, String> {
+        let store = self.store.clone();
+        let runtime_id = self.runtime_id.clone();
+        let local_incarnation_id = local_incarnation_id.to_owned();
+        let principal_id = principal_id.to_owned();
+        let workspace_id = workspace_id.to_owned();
+        let task_id = task_id.to_owned();
+        let request_id = request_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            execute_task_planning_turn(
+                &store,
+                &runtime_id,
+                &local_incarnation_id,
+                &principal_id,
+                &workspace_id,
+                &task_id,
+                expected_task_version,
+                &request_id,
+                attestation.as_ref(),
+            )
+        })
+        .await
+        .map_err(|_| "planning dispatch worker failed".to_owned())?
+    }
+
+    /// Dispatch one admitted Attempt step: spawn the harness for the
+    /// admit-reserved ATTEMPT_EXECUTION session, drive one turn, capture the
+    /// answer as a mediated file-write candidate, then run the Trust
+    /// producer (activate → invocation → Approval request → park/poll).
+    /// The session stays ACTIVE and the Attempt RUNNING while the write
+    /// awaits owner approval; the resume tick executes it after approval.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch_attempt_execution_turn(
+        &self,
+        local_incarnation_id: &str,
+        principal_id: &str,
+        workspace_id: &str,
+        task_id: &str,
+        attempt_id: &str,
+        session_id: &str,
+        expected_attempt_version: u64,
+        workspace_root_id: &str,
+        target_relative_path: &str,
+        request_id: &str,
+        attestation: Option<crate::environment_isolation::IsolationAttestation>,
+        park: Option<std::sync::Arc<crate::task_attempt_service::RuntimeLocalFileWriteHandoffPark>>,
+    ) -> Result<AttemptExecutionOutcome, String> {
+        let store = self.store.clone();
+        let runtime_id = self.runtime_id.clone();
+        let local_incarnation_id = local_incarnation_id.to_owned();
+        let principal_id = principal_id.to_owned();
+        let workspace_id = workspace_id.to_owned();
+        let task_id = task_id.to_owned();
+        let attempt_id = attempt_id.to_owned();
+        let session_id = session_id.to_owned();
+        let workspace_root_id = workspace_root_id.to_owned();
+        let target_relative_path = target_relative_path.to_owned();
+        let request_id = request_id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            execute_attempt_execution_turn(
+                &store,
+                &runtime_id,
+                &local_incarnation_id,
+                &principal_id,
+                &workspace_id,
+                &task_id,
+                &attempt_id,
+                &session_id,
+                expected_attempt_version,
+                &workspace_root_id,
+                &target_relative_path,
+                &request_id,
+                attestation.as_ref(),
+                park.as_ref(),
+            )
+        })
+        .await
+        .map_err(|_| "attempt execution dispatch worker failed".to_owned())?
+    }
+
+    /// Dispatch one planning turn over a contained ACP subprocess (B-35).
+    ///
+    /// Gate order is fail-closed and cheap-first: isolation proof, then exact
+    /// module/descriptor selection plus the production-dispatchable gate
+    /// (ACP rows refuse here today with a typed reason and no profile,
+    /// session, or process is created), then planning preflight, session
+    /// reserve/activate, contained spawn, executor prompt+stage, settle.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn dispatch_contained_acp_planning_turn(
+        &self,
+        local_incarnation_id: &str,
+        principal_id: &str,
+        workspace_id: &str,
+        task_id: &str,
+        expected_task_version: u64,
+        request_id: &str,
+        provider_key: &str,
+        acp_executable: std::path::PathBuf,
+        acp_args: Vec<String>,
+        attestation: Option<crate::environment_isolation::IsolationAttestation>,
+    ) -> Result<storage_core::PendingPlanProposalRecord, String> {
+        let store = self.store.clone();
+        let runtime_id = self.runtime_id.clone();
+        let local_incarnation_id = local_incarnation_id.to_owned();
+        let principal_id = principal_id.to_owned();
+        let workspace_id = workspace_id.to_owned();
+        let task_id = task_id.to_owned();
+        let request_id = request_id.to_owned();
+        let provider_key = provider_key.to_owned();
+        tokio::task::spawn_blocking(move || {
+            execute_contained_acp_planning_turn(
+                &store,
+                &runtime_id,
+                &local_incarnation_id,
+                &principal_id,
+                &workspace_id,
+                &task_id,
+                expected_task_version,
+                &request_id,
+                &provider_key,
+                acp_executable,
+                acp_args,
+                attestation.as_ref(),
+            )
+        })
+        .await
+        .map_err(|_| "contained planning dispatch worker failed".to_owned())?
+    }
 }
 
 /// A failed blocking task has ended, so its exact admitted turn can be settled without
@@ -1935,6 +2163,1539 @@ pub(crate) fn recover_blocking_dispatch_failure(
             None,
         )
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_contained_acp_planning_turn(
+    store: &SqliteWorkspaceStore,
+    runtime_id: &str,
+    local_incarnation_id: &str,
+    principal_id: &str,
+    workspace_id: &str,
+    task_id: &str,
+    expected_task_version: u64,
+    request_id: &str,
+    provider_key: &str,
+    acp_executable: std::path::PathBuf,
+    acp_args: Vec<String>,
+    attestation: Option<&crate::environment_isolation::IsolationAttestation>,
+) -> Result<storage_core::PendingPlanProposalRecord, String> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let proof = attestation
+        .and_then(|row| super::planning::planning_isolation_admission_proof(row, now_ms))
+        .ok_or_else(|| {
+            "TASK_PLANNING_ISOLATION_UNAVAILABLE: no current ENFORCED IsolationAttestation for planning".to_owned()
+        })?;
+    let now = canonical_now();
+    // Conformance gate FIRST (cheap, typed): ACP rows refuse here today
+    // before any profile, session, or process exists (002-T20).
+    let descriptor_service = crate::agents::descriptor_service::AgentDescriptorService::shared();
+    let loaded_descriptor = descriptor_service
+        .module_for_provider(provider_key)
+        .and_then(|manifest| {
+            descriptor_service
+                .current(store, manifest, runtime_id, local_incarnation_id, &now)
+                .ok()
+                .flatten()
+        });
+    let selection = crate::agents::turn_dispatch::resolve_production_turn_dispatch(
+        provider_key,
+        loaded_descriptor.as_ref(),
+        std::time::SystemTime::now(),
+    )
+    .map_err(|refuse| {
+        format!(
+            "contained planning dispatch refused before session reservation: {}",
+            refuse.reason_code()
+        )
+    })?;
+    crate::agents::adapter_factory::require_production_dispatchable(&selection).map_err(
+        |refuse| {
+            format!(
+                "contained planning dispatch refused before session reservation: {}",
+                refuse.reason_code()
+            )
+        },
+    )?;
+    let harness_descriptor_digest =
+        crate::agents::turn_dispatch::starting_session_harness_digest(&selection)
+            .ok_or_else(|| "planning module selection is missing its descriptor pin".to_owned())?;
+
+    let preflight = super::planning::prepare_local_task_planning(
+        store.clone(),
+        domain_task::PreparePlanningAssignment {
+            owner_principal_id: principal_id.to_owned(),
+            workspace_id: workspace_id.to_owned(),
+            task_id: task_id.to_owned(),
+            expected_task_version,
+            runtime_id: runtime_id.to_owned(),
+            runtime_incarnation_id: local_incarnation_id.to_owned(),
+            now: now.clone(),
+        },
+        attestation,
+        now_ms,
+    )
+    .map_err(|error| format!("planning preflight failed: {error:?}"))?;
+    preflight.require_dispatch().map_err(|error| error.to_string())?;
+    let packet = preflight.packet().clone();
+    let view = preflight.view().clone();
+    let binding_id = view.lead_agent_binding_id.clone();
+    let endpoint_id = view.endpoint_id.clone();
+    let task_spec_revision = packet.task_spec_revision();
+    let binding = store
+        .get_agent_binding(principal_id, workspace_id, &binding_id)
+        .map_err(|error| format!("planning binding lookup failed: {error:?}"))?
+        .ok_or_else(|| "planning lead binding not found".to_owned())?;
+
+    // The v33 session-environment guard requires a durable READY TASK_SHARED
+    // Environment row for the attested environment before STARTING admission.
+    // Held-scope prepare persists only the journal intent + attestation, so
+    // materialize the row here (idempotent exact replay returns READY).
+    crate::task_attempt_service::ensure_task_shared_environment_ready(
+        store,
+        crate::environment_task_prep::TaskEnvironmentPrepRequest {
+            workspace_id: workspace_id.to_owned(),
+            task_id: task_id.to_owned(),
+            runtime_id: runtime_id.to_owned(),
+            runtime_incarnation_id: local_incarnation_id.to_owned(),
+            principal_id: principal_id.to_owned(),
+            environment_id: proof.environment_id.clone(),
+            request_id: format!("{request_id}:planning-environment"),
+            recorded_at: now.clone(),
+            provider_observed_at: now.clone(),
+            provider_locator_ref: proof.environment_id.clone(),
+        },
+    )
+    .map_err(|error| format!("planning environment prep failed: {error:?}"))?;
+
+    let session_id = generate_id("ses");
+    let host_instance_id = format!("host-{session_id}");
+    let correlation_id = format!("planning-{session_id}");
+    store
+        .start_task_planning_session(TaskPlanningSessionStart {
+            principal_id: principal_id.to_owned(),
+            request_id: request_id.to_owned(),
+            request_payload: json!({ "agent_session_id": session_id, "task_id": task_id }),
+            expected_task_version,
+            session: AgentSessionRecord {
+                agent_session_id: session_id.clone(),
+                workspace_id: workspace_id.to_owned(),
+                scope_kind: "TASK_PLANNING".to_owned(),
+                conversation_id: None,
+                conversation_turn_id: None,
+                task_id: Some(task_id.to_owned()),
+                task_spec_revision: Some(task_spec_revision),
+                attempt_id: None,
+                agent_binding_id: binding_id.clone(),
+                endpoint_id: endpoint_id.clone(),
+                runtime_id: runtime_id.to_owned(),
+                runtime_incarnation_id: local_incarnation_id.to_owned(),
+                configuration_digest: None,
+                harness_descriptor_digest: Some(harness_descriptor_digest),
+                status: "STARTING".to_owned(),
+                started_at: now.clone(),
+                last_event_at: None,
+                closed_at: None,
+                version: 1,
+            },
+            event: EventDraft {
+                event_id: generate_id("ev"),
+                workspace_id: workspace_id.to_owned(),
+                entity_type: "AgentSession".to_owned(),
+                entity_id: session_id.clone(),
+                origin_runtime_id: runtime_id.to_owned(),
+                entity_revision: 1,
+                hlc_timestamp: now.clone(),
+                correlation_id: correlation_id.clone(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "agent.session.starting.v1".to_owned(),
+                payload: json!({
+                    "agent_session_id": session_id,
+                    "scope": {"kind":"TASK_PLANNING", "task_id":task_id},
+                    "agent_binding_id": binding_id,
+                    "endpoint_id": endpoint_id,
+                    "runtime_id": runtime_id,
+                    "runtime_incarnation_id": local_incarnation_id,
+                    "task_spec_revision": task_spec_revision,
+                    "session_state": "STARTING",
+                    "reported_at": now,
+                }),
+                recorded_at: now.clone(),
+            },
+            isolation_admission: Some(proof.clone()),
+        })
+        .map_err(|error| format!("contained planning session start failed: {error:?}"))?;
+
+    let mut activated = false;
+    let drive_result = contained_acp_drive(
+        store,
+        runtime_id,
+        local_incarnation_id,
+        principal_id,
+        workspace_id,
+        task_id,
+        session_id.clone(),
+        host_instance_id.clone(),
+        binding_id.clone(),
+        endpoint_id.clone(),
+        binding.clone(),
+        packet.text().to_owned(),
+        proof.clone(),
+        expected_task_version,
+        acp_executable.clone(),
+        acp_args.clone(),
+        correlation_id.clone(),
+        task_spec_revision,
+        now_ms,
+        now.clone(),
+    );
+    let result = match drive_result {
+        Ok((record, was_activated)) => {
+            activated = was_activated;
+            Ok(record)
+        }
+        Err(error) => Err(error),
+    };
+    match result {
+        Ok(record) => {
+            settle_planning_session(
+                store,
+                workspace_id,
+                &session_id,
+                2,
+                "CLOSED",
+                runtime_id,
+                local_incarnation_id,
+                &correlation_id,
+                &binding_id,
+                &endpoint_id,
+                task_id,
+                task_spec_revision,
+            )?;
+            Ok(record)
+        }
+        Err(error) => {
+            if activated {
+                let _ = settle_planning_session(
+                    store,
+                    workspace_id,
+                    &session_id,
+                    2,
+                    "LOST",
+                    runtime_id,
+                    local_incarnation_id,
+                    &correlation_id,
+                    &binding_id,
+                    &endpoint_id,
+                    task_id,
+                    task_spec_revision,
+                );
+            } else {
+                let occurred = canonical_now();
+                let _ = store.mark_starting_task_planning_session_lost(
+                    MarkStartingAgentSessionLost {
+                        workspace_id: workspace_id.to_owned(),
+                        agent_session_id: session_id.clone(),
+                        expected_version: 1,
+                        occurred_at: occurred.clone(),
+                        event: EventDraft {
+                            event_id: generate_id("ev"),
+                            workspace_id: workspace_id.to_owned(),
+                            entity_type: "AgentSession".to_owned(),
+                            entity_id: session_id.clone(),
+                            origin_runtime_id: runtime_id.to_owned(),
+                            entity_revision: 2,
+                            hlc_timestamp: occurred.clone(),
+                            correlation_id: correlation_id.clone(),
+                            causation_id: None,
+                            schema_version: 1,
+                            event_type: "agent.session.lost.v1".to_owned(),
+                            payload: json!({
+                                "agent_session_id": session_id,
+                                "scope": {"kind":"TASK_PLANNING", "task_id":task_id},
+                                "agent_binding_id": binding_id,
+                                "endpoint_id": endpoint_id,
+                                "runtime_id": runtime_id,
+                                "runtime_incarnation_id": local_incarnation_id,
+                                "task_spec_revision": task_spec_revision,
+                                "session_state": "LOST",
+                                "reported_at": occurred,
+                            }),
+                            recorded_at: occurred.clone(),
+                        },
+                    },
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+#[cfg(windows)]
+#[allow(clippy::too_many_arguments)]
+fn contained_acp_drive(
+    store: &SqliteWorkspaceStore,
+    runtime_id: &str,
+    local_incarnation_id: &str,
+    principal_id: &str,
+    workspace_id: &str,
+    task_id: &str,
+    session_id: String,
+    host_instance_id: String,
+    binding_id: String,
+    endpoint_id: String,
+    binding: storage_core::AgentBindingRecord,
+    packet_text: String,
+    proof: storage_core::PlanningIsolationAdmissionProof,
+    expected_task_version: u64,
+    acp_executable: std::path::PathBuf,
+    acp_args: Vec<String>,
+    correlation_id: String,
+    task_spec_revision: u64,
+    now_ms: i64,
+    now: String,
+) -> Result<(storage_core::PendingPlanProposalRecord, bool), String> {
+    let mut activated = false;
+    let working_dir = resolve_workspace_working_dir(
+        store,
+        principal_id,
+        workspace_id,
+        runtime_id,
+        local_incarnation_id,
+    )
+    .ok_or_else(|| "no active Workspace root resolves to an existing directory".to_owned())?;
+    store
+        .create_agent_host_instance(AgentHostInstanceRecord {
+            host_instance_id: host_instance_id.clone(),
+            runtime_id: runtime_id.to_owned(),
+            runtime_incarnation_id: local_incarnation_id.to_owned(),
+            agent_profile_id: binding.agent_profile_id.clone(),
+            endpoint_id: endpoint_id.clone(),
+            hosting_mode: "LOCAL_PER_SESSION".to_owned(),
+            state: "READY".to_owned(),
+            process_identity_ref: None,
+            ownership: "LITECOWORK".to_owned(),
+            started_at: now.clone(),
+            last_used_at: now.clone(),
+            idle_since: None,
+        })
+        .map_err(|error| format!("contained planning host record failed: {error:?}"))?;
+
+    let profile_token = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(session_id.as_bytes()))[..16].to_owned()
+    };
+    let profile = windows_local_security::AppContainerProfile::create_or_open(
+        &format!("LiteCowork.Plan.{profile_token}"),
+        "LiteCowork Contained Planner",
+        "Zero-capability AppContainer for one planning turn",
+    )
+    .map_err(|error| format!("contained planner profile failed: {error:?}"))?;
+    let task_view = store
+        .get_task(workspace_id, task_id)
+        .map_err(|error| format!("planning Task lookup failed: {error:?}"))?
+        .ok_or_else(|| "planning Task not found".to_owned())?;
+    let occurrence = canonical_now();
+    let task_status_event = if task_view.task.status == "READY" {
+        let next_version = task_view.task.version.saturating_add(1);
+        Some(EventDraft {
+            event_id: generate_id("ev"),
+            workspace_id: workspace_id.to_owned(),
+            entity_type: "Task".to_owned(),
+            entity_id: task_id.to_owned(),
+            origin_runtime_id: runtime_id.to_owned(),
+            entity_revision: next_version,
+            hlc_timestamp: occurrence.clone(),
+            correlation_id: correlation_id.clone(),
+            causation_id: None,
+            schema_version: 1,
+            event_type: "task.status.changed.v1".to_owned(),
+            payload: json!({
+                "task_id": task_id,
+                "from": "READY",
+                "to": "RUNNING",
+                "reason_code": "LEAD_PLANNING_SESSION_READY",
+                "actor": {"service_id":"PlanningCoordinator"},
+                "aggregate_version": next_version,
+                "blocking_conditions": task_view.task.blocking_conditions,
+            }),
+            recorded_at: occurrence.clone(),
+        })
+    } else {
+        None
+    };
+    store
+        .activate_task_planning_session(ActivateTaskPlanningSession {
+            workspace_id: workspace_id.to_owned(),
+            agent_session_id: session_id.clone(),
+            expected_session_version: 1,
+            expected_task_version,
+            occurred_at: occurrence.clone(),
+            host_instance_id: host_instance_id.clone(),
+            native_session_ref: None,
+            session_event: EventDraft {
+                event_id: generate_id("ev"),
+                workspace_id: workspace_id.to_owned(),
+                entity_type: "AgentSession".to_owned(),
+                entity_id: session_id.clone(),
+                origin_runtime_id: runtime_id.to_owned(),
+                entity_revision: 2,
+                hlc_timestamp: occurrence.clone(),
+                correlation_id: correlation_id.clone(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "agent.session.started.v1".to_owned(),
+                payload: json!({
+                    "agent_session_id": session_id,
+                    "scope": {"kind":"TASK_PLANNING", "task_id":task_id},
+                    "agent_binding_id": binding_id,
+                    "endpoint_id": endpoint_id,
+                    "runtime_id": runtime_id,
+                    "runtime_incarnation_id": local_incarnation_id,
+                    "task_spec_revision": task_spec_revision,
+                    "session_state": "ACTIVE",
+                    "reported_at": occurrence,
+                }),
+                recorded_at: occurrence.clone(),
+            },
+            task_status_event,
+            isolation_admission: Some(proof.clone()),
+        })
+        .map_err(|error| format!("contained planning activation failed: {error:?}"))?;
+    activated = true;
+
+    let config = super::acp_subprocess::AcpSubprocessConfig::bounded(
+        acp_executable.clone(),
+        working_dir.clone(),
+    )
+    .with_args(acp_args.clone());
+    let mut host = super::acp_subprocess::AcpSubprocessHost::spawn_contained(
+        config,
+        &profile,
+        &[working_dir.clone()],
+    )
+    .map_err(|error| format!("contained planner spawn failed: {error:?}"))?;
+    let proposal_store =
+        storage_sqlite::SqlitePendingPlanProposalStore::new(store.clone());
+    let prompt_text = format!(
+        "{}",
+        packet_text
+    );
+    let record = super::planning::execute_acp_planning_turn(
+        &mut host,
+        &proposal_store,
+        working_dir.clone(),
+        workspace_id,
+        task_id,
+        runtime_id,
+        local_incarnation_id,
+        &session_id,
+        task_spec_revision,
+        now_ms,
+        &prompt_text,
+    )
+    .map_err(|error| format!("contained planning turn failed: {error}"))?;
+    let stopped = host.stop();
+    let _ = profile.delete();
+    if !stopped {
+        return Err("contained planning host did not stop cleanly".to_owned());
+    }
+    Ok((record, activated))
+}
+#[cfg(not(windows))]
+#[allow(clippy::too_many_arguments)]
+fn contained_acp_drive(
+    store: &SqliteWorkspaceStore,
+    runtime_id: &str,
+    local_incarnation_id: &str,
+    principal_id: &str,
+    workspace_id: &str,
+    task_id: &str,
+    session_id: String,
+    host_instance_id: String,
+    binding_id: String,
+    endpoint_id: String,
+    binding: storage_core::AgentBindingRecord,
+    packet_text: String,
+    proof: storage_core::PlanningIsolationAdmissionProof,
+    expected_task_version: u64,
+    acp_executable: std::path::PathBuf,
+    acp_args: Vec<String>,
+    correlation_id: String,
+    task_spec_revision: u64,
+    now_ms: i64,
+    now: String,
+) -> Result<(storage_core::PendingPlanProposalRecord, bool), String> {
+    let _ = (store, runtime_id, local_incarnation_id, principal_id, workspace_id, task_id, session_id, host_instance_id, binding_id, endpoint_id, binding, packet_text, proof, expected_task_version, acp_executable, acp_args, correlation_id, task_spec_revision, now_ms, now);
+    Err("contained ACP planning spawn is available only on the Windows B-35 row".to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_task_planning_turn(
+    store: &SqliteWorkspaceStore,
+    runtime_id: &str,
+    local_incarnation_id: &str,
+    principal_id: &str,
+    workspace_id: &str,
+    task_id: &str,
+    expected_task_version: u64,
+    request_id: &str,
+    attestation: Option<&crate::environment_isolation::IsolationAttestation>,
+) -> Result<storage_core::PendingPlanProposalRecord, String> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let proof = attestation
+        .and_then(|row| {
+            super::planning::planning_isolation_admission_proof(row, now_ms)
+        })
+        .ok_or_else(|| {
+            "TASK_PLANNING_ISOLATION_UNAVAILABLE: no current ENFORCED IsolationAttestation for planning".to_owned()
+        })?;
+    let now = canonical_now();
+    let preflight = super::planning::prepare_local_task_planning(
+        store.clone(),
+        domain_task::PreparePlanningAssignment {
+            owner_principal_id: principal_id.to_owned(),
+            workspace_id: workspace_id.to_owned(),
+            task_id: task_id.to_owned(),
+            expected_task_version,
+            runtime_id: runtime_id.to_owned(),
+            runtime_incarnation_id: local_incarnation_id.to_owned(),
+            now: now.clone(),
+        },
+        attestation,
+        now_ms,
+    )
+    .map_err(|error| format!("planning preflight failed: {error:?}"))?;
+    preflight
+        .require_dispatch()
+        .map_err(|error| error.to_string())?;
+    let packet = preflight.packet().clone();
+    let view = preflight.view().clone();
+    let binding_id = view.lead_agent_binding_id.clone();
+    let endpoint_id = view.endpoint_id.clone();
+    let task_spec_revision = packet.task_spec_revision();
+
+    let binding = store
+        .get_agent_binding(principal_id, workspace_id, &binding_id)
+        .map_err(|error| format!("planning binding lookup failed: {error:?}"))?
+        .ok_or_else(|| "planning lead binding not found".to_owned())?;
+    let profiles = store
+        .list_agent_profiles(principal_id, workspace_id, &now)
+        .map_err(|error| format!("planning profile lookup failed: {error:?}"))?;
+    let provider_key = profiles
+        .iter()
+        .find(|entry| entry.profile.agent_profile_id == binding.agent_profile_id)
+        .map(|entry| entry.profile.provider_key.clone())
+        .ok_or_else(|| "planning lead profile not found".to_owned())?;
+
+    // Selection before STARTING (001-T33 pattern): exact module + fresh sealed
+    // descriptor + production-dispatchable factory gate.
+    let descriptor_service = crate::agents::descriptor_service::AgentDescriptorService::shared();
+    let loaded_descriptor = descriptor_service
+        .module_for_provider(&provider_key)
+        .and_then(|manifest| {
+            descriptor_service
+                .current(store, manifest, runtime_id, local_incarnation_id, &now)
+                .ok()
+                .flatten()
+        });
+    let selection = crate::agents::turn_dispatch::resolve_production_turn_dispatch(
+        &provider_key,
+        loaded_descriptor.as_ref(),
+        std::time::SystemTime::now(),
+    )
+    .map_err(|refuse| {
+        format!(
+            "planning dispatch refused before session reservation: {}",
+            refuse.reason_code()
+        )
+    })?;
+    crate::agents::adapter_factory::require_production_dispatchable(&selection).map_err(
+        |refuse| {
+            format!(
+                "planning dispatch refused before session reservation: {}",
+                refuse.reason_code()
+            )
+        },
+    )?;
+    let harness_descriptor_digest =
+        crate::agents::turn_dispatch::starting_session_harness_digest(&selection)
+            .ok_or_else(|| "planning module selection is missing its descriptor pin".to_owned())?;
+
+    // The v33 session-environment guard requires a durable READY TASK_SHARED
+    // Environment row for the attested environment before STARTING admission.
+    // Held-scope prepare persists only the journal intent + attestation, so
+    // materialize the row here (idempotent exact replay returns READY).
+    crate::task_attempt_service::ensure_task_shared_environment_ready(
+        store,
+        crate::environment_task_prep::TaskEnvironmentPrepRequest {
+            workspace_id: workspace_id.to_owned(),
+            task_id: task_id.to_owned(),
+            runtime_id: runtime_id.to_owned(),
+            runtime_incarnation_id: local_incarnation_id.to_owned(),
+            principal_id: principal_id.to_owned(),
+            environment_id: proof.environment_id.clone(),
+            request_id: format!("{request_id}:planning-environment"),
+            recorded_at: now.clone(),
+            provider_observed_at: now.clone(),
+            provider_locator_ref: proof.environment_id.clone(),
+        },
+    )
+    .map_err(|error| format!("planning environment prep failed: {error:?}"))?;
+
+    let session_id = generate_id("ses");
+    let host_instance_id = format!("host-{session_id}");
+    let correlation_id = format!("planning-{session_id}");
+    let started = store
+        .start_task_planning_session(TaskPlanningSessionStart {
+            principal_id: principal_id.to_owned(),
+            request_id: request_id.to_owned(),
+            request_payload: json!({ "agent_session_id": session_id, "task_id": task_id }),
+            expected_task_version,
+            session: AgentSessionRecord {
+                agent_session_id: session_id.clone(),
+                workspace_id: workspace_id.to_owned(),
+                scope_kind: "TASK_PLANNING".to_owned(),
+                conversation_id: None,
+                conversation_turn_id: None,
+                task_id: Some(task_id.to_owned()),
+                task_spec_revision: Some(task_spec_revision),
+                attempt_id: None,
+                agent_binding_id: binding_id.clone(),
+                endpoint_id: endpoint_id.clone(),
+                runtime_id: runtime_id.to_owned(),
+                runtime_incarnation_id: local_incarnation_id.to_owned(),
+                configuration_digest: None,
+                harness_descriptor_digest: Some(harness_descriptor_digest),
+                status: "STARTING".to_owned(),
+                started_at: now.clone(),
+                last_event_at: None,
+                closed_at: None,
+                version: 1,
+            },
+            event: EventDraft {
+                event_id: generate_id("ev"),
+                workspace_id: workspace_id.to_owned(),
+                entity_type: "AgentSession".to_owned(),
+                entity_id: session_id.clone(),
+                origin_runtime_id: runtime_id.to_owned(),
+                entity_revision: 1,
+                hlc_timestamp: now.clone(),
+                correlation_id: correlation_id.clone(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "agent.session.starting.v1".to_owned(),
+                payload: json!({
+                    "agent_session_id": session_id,
+                    "scope": {"kind":"TASK_PLANNING", "task_id":task_id},
+                    "agent_binding_id": binding_id,
+                    "endpoint_id": endpoint_id,
+                    "runtime_id": runtime_id,
+                    "runtime_incarnation_id": local_incarnation_id,
+                    "task_spec_revision": task_spec_revision,
+                    "session_state": "STARTING",
+                    "reported_at": now,
+                }),
+                recorded_at: now.clone(),
+            },
+            isolation_admission: Some(proof.clone()),
+        })
+        .map_err(|error| format!("planning session start failed: {error:?}"))?;
+    let _ = started;
+    let mut activated = false;
+    let mut host_guard: Option<ReadyHostStateGuard> = None;
+    let result = (|| -> Result<storage_core::PendingPlanProposalRecord, String> {
+        // Endpoint executable drift check (same fence as conversation dispatch).
+        let endpoint_binding = store
+            .get_local_endpoint_binding(runtime_id, local_incarnation_id, &endpoint_id, &now)
+            .map_err(|error| format!("planning endpoint binding lookup failed: {error:?}"))?
+            .ok_or_else(|| "no fresh Runtime-local endpoint binding for planning".to_owned())?;
+        let registered = PathBuf::from(&endpoint_binding.endpoint_ref);
+        let canonical_registered = std::fs::canonicalize(&registered)
+            .map_err(|_| "registered planning endpoint executable no longer resolves".to_owned())?;
+        if !canonical_registered.is_file() {
+            return Err("registered planning endpoint executable is not a file".to_owned());
+        }
+        let canonical_registered =
+            crate::agents::strip_windows_extended_path_prefix(canonical_registered);
+        let resolved = crate::agents::resolve_opencode_executable()
+            .ok_or_else(|| "opencode executable not found".to_owned())?;
+        if resolved != canonical_registered {
+            return Err(
+                "OpenCode executable drifted from the registered endpoint reference".to_owned(),
+            );
+        }
+        let working_dir = resolve_workspace_working_dir(
+            store,
+            principal_id,
+            workspace_id,
+            runtime_id,
+            local_incarnation_id,
+        )
+        .ok_or_else(|| "no active Workspace root resolves to an existing directory".to_owned())?;
+        let mut config = OpenCodeServerConfig::bounded(canonical_registered, working_dir.clone())
+            .with_protocol(OpenCodeServerProtocol::V2_0_32)
+            .with_environment(OpenCodeEnvironment::from_current_process());
+        // Planning never attaches the LiteCowork gateway bridge: the planner
+        // holds PROPOSE_ONLY authority and native write tools stay unmediated
+        // by design of the closed planning allowlist (A-89).
+        if let Ok(model) = std::env::var("LITECOWORK_OPENCODE_MODEL") {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() {
+                config = config.with_mcp_bridge_config_json(
+                    serde_json::json!({ "model": trimmed }).to_string(),
+                );
+            }
+        }
+        let host_started_at = canonical_now();
+        let mut native_start_error = None;
+        let server = start_host_process(
+            store,
+            AgentHostInstanceRecord {
+                host_instance_id: host_instance_id.clone(),
+                runtime_id: runtime_id.to_owned(),
+                runtime_incarnation_id: local_incarnation_id.to_owned(),
+                agent_profile_id: binding.agent_profile_id.clone(),
+                endpoint_id: endpoint_id.clone(),
+                hosting_mode: "LOCAL_PER_SESSION".to_owned(),
+                state: "STARTING".to_owned(),
+                process_identity_ref: None,
+                ownership: "LITECOWORK".to_owned(),
+                started_at: host_started_at.clone(),
+                last_used_at: host_started_at.clone(),
+                idle_since: None,
+            },
+            || canonical_now(),
+            || {
+                OpenCodeServer::spawn(config).map_err(|error| {
+                    native_start_error = Some(error);
+                })
+            },
+            OpenCodeServer::process_identity_ref,
+            |mut process| match process.stop() {
+                super::opencode_server::OpenCodeProcessState::Exited => Ok(()),
+                super::opencode_server::OpenCodeProcessState::Running
+                | super::opencode_server::OpenCodeProcessState::ObservationFailed => Err(process),
+            },
+        )
+        .map_err(|error| match error {
+            HostStartError::InvalidStartingRecord => {
+                "planning host lifecycle rejected its STARTING record".to_owned()
+            }
+            HostStartError::StoreUnavailable => {
+                "planning host lifecycle state could not be committed".to_owned()
+            }
+            HostStartError::ProcessStartFailed => format!(
+                "planning host process failed readiness: {:?}",
+                native_start_error.unwrap_or(OpenCodeError::SpawnFailed)
+            ),
+            HostStartError::StateUnconfirmed => {
+                "planning host readiness state is unconfirmed".to_owned()
+            }
+            HostStartError::CleanupPending(mut process) => {
+                let _ = process.stop();
+                "planning host cleanup remains unconfirmed".to_owned()
+            }
+        })?;
+        host_guard = Some(ReadyHostStateGuard::new(
+            store.clone(),
+            runtime_id,
+            local_incarnation_id,
+            &host_instance_id,
+        ));
+        let mut adapter = OpenCodeAdapter::new(server);
+        adapter.probe_version().map_err(|failure| {
+            format!(
+                "planning OpenCode version probe failed: {}",
+                failure.reason_code()
+            )
+        })?;
+        let native_session = adapter.create_session(&working_dir).map_err(|failure| {
+            format!(
+                "planning OpenCode create_session failed: {}",
+                failure.reason_code()
+            )
+        })?;
+
+        // Activation: READY Task → RUNNING in the same transaction when first.
+        let task_view = store
+            .get_task(workspace_id, task_id)
+            .map_err(|error| format!("planning Task lookup failed: {error:?}"))?
+            .ok_or_else(|| "planning Task not found".to_owned())?;
+        let occurrence = canonical_now();
+        let (task_status_event, _expected) = if task_view.task.status == "READY" {
+            let next_version = task_view.task.version.saturating_add(1);
+            (
+                Some(EventDraft {
+                    event_id: generate_id("ev"),
+                    workspace_id: workspace_id.to_owned(),
+                    entity_type: "Task".to_owned(),
+                    entity_id: task_id.to_owned(),
+                    origin_runtime_id: runtime_id.to_owned(),
+                    entity_revision: next_version,
+                    hlc_timestamp: occurrence.clone(),
+                    correlation_id: correlation_id.clone(),
+                    causation_id: None,
+                    schema_version: 1,
+                    event_type: "task.status.changed.v1".to_owned(),
+                    payload: json!({
+                        "task_id": task_id,
+                        "from": "READY",
+                        "to": "RUNNING",
+                        "reason_code": "LEAD_PLANNING_SESSION_READY",
+                        "actor": {"service_id":"PlanningCoordinator"},
+                        "aggregate_version": next_version,
+                        "blocking_conditions": task_view.task.blocking_conditions,
+                    }),
+                    recorded_at: occurrence.clone(),
+                }),
+                next_version,
+            )
+        } else {
+            (None, task_view.task.version)
+        };
+        store
+            .activate_task_planning_session(ActivateTaskPlanningSession {
+                workspace_id: workspace_id.to_owned(),
+                agent_session_id: session_id.clone(),
+                expected_session_version: 1,
+                expected_task_version,
+                occurred_at: occurrence.clone(),
+                host_instance_id: host_instance_id.clone(),
+                native_session_ref: Some(native_session.clone()),
+                session_event: EventDraft {
+                    event_id: generate_id("ev"),
+                    workspace_id: workspace_id.to_owned(),
+                    entity_type: "AgentSession".to_owned(),
+                    entity_id: session_id.clone(),
+                    origin_runtime_id: runtime_id.to_owned(),
+                    entity_revision: 2,
+                    hlc_timestamp: occurrence.clone(),
+                    correlation_id: correlation_id.clone(),
+                    causation_id: None,
+                    schema_version: 1,
+                    event_type: "agent.session.started.v1".to_owned(),
+                    payload: json!({
+                        "agent_session_id": session_id,
+                        "scope": {"kind":"TASK_PLANNING", "task_id":task_id},
+                        "agent_binding_id": binding_id,
+                        "endpoint_id": endpoint_id,
+                        "runtime_id": runtime_id,
+                        "runtime_incarnation_id": local_incarnation_id,
+                        "task_spec_revision": task_spec_revision,
+                        "session_state": "ACTIVE",
+                        "reported_at": occurrence,
+                    }),
+                    recorded_at: occurrence.clone(),
+                },
+                task_status_event,
+                isolation_admission: Some(proof.clone()),
+            })
+            .map_err(|error| format!("planning session activation failed: {error:?}"))?;
+        activated = true;
+        if let Some(guard) = host_guard.as_mut() {
+            guard.mark_busy();
+        }
+
+        let package = storage_core::conversation::ConversationContextPackage {
+            conversation_id: task_id.to_owned(),
+            target_agent_binding_id: binding_id.clone(),
+            through_message_id: "planning-packet".to_owned(),
+            messages: vec![storage_core::conversation::ConversationContextMessage {
+                message_id: "planning-packet".to_owned(),
+                role: "USER".to_owned(),
+                turn_id: None,
+                source_agent_binding_id: None,
+                content: json!([{ "kind": "TEXT", "text": packet.text() }]),
+                resource_refs: json!([]),
+                created_at: canonical_now(),
+            }],
+            omitted_message_count: 0,
+        };
+        let native_message_id = format!("msg_plan_{session_id}");
+        adapter
+            .send_context(&native_session, &native_message_id, &package)
+            .map_err(|failure| format!("planning send failed: {}", failure.reason_code()))?;
+        let answer_text = match adapter.drive_turn(&native_session, StreamBudget::default()) {
+            Ok(TurnObservation::Completed { answer_text }) => answer_text,
+            Ok(other) => {
+                return Err(format!("planning turn did not complete: {other:?}"));
+            }
+            Err(failure) => {
+                return Err(format!(
+                    "planning turn failed closed: {}",
+                    failure.reason_code()
+                ));
+            }
+        };
+        let observed_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0);
+        let proposal_store = storage_sqlite::SqlitePendingPlanProposalStore::new(store.clone());
+        let record = super::planning::stage_plan_proposal_from_native_output_sqlite(
+            &proposal_store,
+            workspace_id,
+            task_id,
+            runtime_id,
+            local_incarnation_id,
+            &session_id,
+            task_spec_revision,
+            observed_ms,
+            answer_text.as_bytes(),
+        )
+        .map_err(|error| format!("planning proposal staging failed: {error:?}"))?;
+
+        // The producer session stays ACTIVE until owner Accept consumes the
+        // staged proposal (acceptance requires an ACTIVE producer with its
+        // host binding); the accept handler settles it CLOSED afterward.
+        // The per-session process stops when the adapter drops at scope end.
+        activated = false;
+        if let Some(guard) = host_guard.as_mut() {
+            guard.transition("READY")?;
+            guard.retain_live_session_reference();
+        }
+        Ok(record)
+    })();
+    if let Err(error) = &result {
+        // Best-effort session settlement; the original error stays authoritative.
+        if activated {
+            let _ = settle_planning_session(
+                store,
+                workspace_id,
+                &session_id,
+                2,
+                "LOST",
+                runtime_id,
+                local_incarnation_id,
+                &correlation_id,
+                &binding_id,
+                &endpoint_id,
+                task_id,
+                task_spec_revision,
+            );
+        } else {
+            let occurred = canonical_now();
+            let _ = store.mark_starting_task_planning_session_lost(MarkStartingAgentSessionLost {
+                workspace_id: workspace_id.to_owned(),
+                agent_session_id: session_id.clone(),
+                expected_version: 1,
+                occurred_at: occurred.clone(),
+                event: EventDraft {
+                    event_id: generate_id("ev"),
+                    workspace_id: workspace_id.to_owned(),
+                    entity_type: "AgentSession".to_owned(),
+                    entity_id: session_id.clone(),
+                    origin_runtime_id: runtime_id.to_owned(),
+                    entity_revision: 2,
+                    hlc_timestamp: occurred.clone(),
+                    correlation_id: correlation_id.clone(),
+                    causation_id: None,
+                    schema_version: 1,
+                    event_type: "agent.session.lost.v1".to_owned(),
+                    payload: json!({
+                        "agent_session_id": session_id,
+                        "scope": {"kind":"TASK_PLANNING", "task_id":task_id},
+                        "agent_binding_id": binding_id,
+                        "endpoint_id": endpoint_id,
+                        "runtime_id": runtime_id,
+                        "runtime_incarnation_id": local_incarnation_id,
+                        "task_spec_revision": task_spec_revision,
+                        "session_state": "LOST",
+                        "reported_at": occurred,
+                    }),
+                    recorded_at: occurred.clone(),
+                },
+            });
+        }
+        let _ = error;
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Outcome of one mediated attempt-execution dispatch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AttemptExecutionOutcome {
+    pub attempt_id: String,
+    pub approval_id: String,
+    pub effect_id: String,
+    /// True when approval already existed and the write executed inline.
+    pub executed_now: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
+fn execute_attempt_execution_turn(
+    store: &SqliteWorkspaceStore,
+    runtime_id: &str,
+    local_incarnation_id: &str,
+    principal_id: &str,
+    workspace_id: &str,
+    task_id: &str,
+    attempt_id: &str,
+    session_id: &str,
+    expected_attempt_version: u64,
+    workspace_root_id: &str,
+    target_relative_path: &str,
+    request_id: &str,
+    attestation: Option<&crate::environment_isolation::IsolationAttestation>,
+    park: Option<&std::sync::Arc<crate::task_attempt_service::RuntimeLocalFileWriteHandoffPark>>,
+) -> Result<AttemptExecutionOutcome, String> {
+    use sha2::{Digest, Sha256};
+    use storage_core::{
+        AgentSessionStore as _, CapabilityGrantStore as _, StepAttemptStore as _,
+        TaskStore as _,
+    };
+    use storage_sqlite::{
+        SqliteApprovalStore, SqliteCapabilityDispatchStore, SqliteEffectEvidenceStore,
+        SqliteStepAttemptStore,
+    };
+
+    let park = park.ok_or_else(|| {
+        "attempt execution requires the Runtime-local file-write handoff park".to_owned()
+    })?;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0);
+    let proof = attestation
+        .and_then(|row| super::planning::planning_isolation_admission_proof(row, now_ms))
+        .ok_or_else(|| {
+            "TASK_PLANNING_ISOLATION_UNAVAILABLE: no current ENFORCED IsolationAttestation for attempt execution".to_owned()
+        })?;
+    let now = canonical_now();
+    let correlation_id = format!("attempt-exec-{session_id}");
+
+    // Admit already reserved and activated the session (post-admit activation):
+    // the executor drives the ACTIVE session and never re-activates it.
+    let session = store
+        .get_agent_session(workspace_id, session_id)
+        .map_err(|error| format!("attempt session lookup failed: {error:?}"))?
+        .ok_or_else(|| "attempt execution session not found".to_owned())?;
+    if session.scope_kind != "ATTEMPT_EXECUTION"
+        || session.status != "ACTIVE"
+        || session.task_id.as_deref() != Some(task_id)
+        || session.attempt_id.as_deref() != Some(attempt_id)
+        || session.runtime_id != runtime_id
+        || session.runtime_incarnation_id != local_incarnation_id
+    {
+        return Err("attempt execution session is not the admitted ACTIVE session".to_owned());
+    }
+    let binding_id = session.agent_binding_id.clone();
+    let endpoint_id = session.endpoint_id.clone();
+    let task_spec_revision = session
+        .task_spec_revision
+        .ok_or_else(|| "attempt session task_spec_revision is missing".to_owned())?;
+
+    let attempts = SqliteStepAttemptStore::new(store.clone());
+    let attempt = attempts
+        .get_step_attempt(workspace_id, task_id, attempt_id)
+        .map_err(|error| format!("attempt lookup failed: {error:?}"))?
+        .ok_or_else(|| "attempt not found".to_owned())?;
+    if attempt.status != storage_core::AttemptState::Running
+        || attempt.version != expected_attempt_version
+        || attempt.agent_session_id.as_deref() != Some(session_id)
+        || attempt.agent_binding_id != binding_id
+        || attempt.environment_id != proof.environment_id
+    {
+        return Err("attempt is not RUNNING for its admitted ACTIVE session".to_owned());
+    }
+    let lease_id = attempt
+        .execution_lease_id
+        .clone()
+        .ok_or_else(|| "attempt has no execution lease".to_owned())?;
+    let lease = attempts
+        .get_execution_lease(workspace_id, task_id, &lease_id)
+        .map_err(|error| format!("attempt lease lookup failed: {error:?}"))?
+        .ok_or_else(|| "attempt execution lease not found".to_owned())?;
+
+    let task_view = store
+        .get_task(workspace_id, task_id)
+        .map_err(|error| format!("attempt Task lookup failed: {error:?}"))?
+        .ok_or_else(|| "attempt Task not found".to_owned())?;
+    let plan_revision = task_view
+        .task
+        .current_plan_revision
+        .ok_or_else(|| "attempt Task has no accepted plan revision".to_owned())?;
+    let steps = store
+        .list_steps(workspace_id, task_id, Some(plan_revision))
+        .map_err(|error| format!("attempt step lookup failed: {error:?}"))?;
+    let step = steps
+        .iter()
+        .find(|candidate| candidate.step_id == attempt.step_id)
+        .ok_or_else(|| "attempt Step not found in accepted plan".to_owned())?;
+    let step_objective = step.objective.clone();
+    let step_id = step.step_id.clone();
+
+    let binding = store
+        .get_agent_binding(principal_id, workspace_id, &binding_id)
+        .map_err(|error| format!("attempt binding lookup failed: {error:?}"))?
+        .ok_or_else(|| "attempt lead binding not found".to_owned())?;
+
+    let working_dir = resolve_workspace_working_dir(
+        store,
+        principal_id,
+        workspace_id,
+        runtime_id,
+        local_incarnation_id,
+    )
+    .ok_or_else(|| "no active Workspace root resolves to an existing directory".to_owned())?;
+
+    let endpoint_binding = store
+        .get_local_endpoint_binding(runtime_id, local_incarnation_id, &endpoint_id, &now)
+        .map_err(|error| format!("attempt endpoint binding lookup failed: {error:?}"))?
+        .ok_or_else(|| "no fresh Runtime-local endpoint binding for attempt execution".to_owned())?;
+    let registered = PathBuf::from(&endpoint_binding.endpoint_ref);
+    let canonical_registered = std::fs::canonicalize(&registered)
+        .map_err(|_| "registered attempt endpoint executable no longer resolves".to_owned())?;
+    if !canonical_registered.is_file() {
+        return Err("registered attempt endpoint executable is not a file".to_owned());
+    }
+    let canonical_registered =
+        crate::agents::strip_windows_extended_path_prefix(canonical_registered);
+    let resolved = crate::agents::resolve_opencode_executable()
+        .ok_or_else(|| "opencode executable not found".to_owned())?;
+    if resolved != canonical_registered {
+        return Err("OpenCode executable drifted from the registered endpoint reference".to_owned());
+    }
+
+    let mut config = OpenCodeServerConfig::bounded(canonical_registered, working_dir.clone())
+        .with_protocol(OpenCodeServerProtocol::V2_0_32)
+        .with_environment(OpenCodeEnvironment::from_current_process());
+    if let Ok(model) = std::env::var("LITECOWORK_OPENCODE_MODEL") {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() {
+            config =
+                config.with_mcp_bridge_config_json(serde_json::json!({ "model": trimmed }).to_string());
+        }
+    }
+    // Admit post-activation already created the READY host row for this
+    // session (`host-{session}`); reuse its identity instead of reserving a
+    // second lifecycle row. The guard stops it when the drive ends.
+    let host_instance_id = format!("host-{session_id}");
+    let server = OpenCodeServer::spawn(config)
+        .map_err(|error| format!("attempt host process failed readiness: {error:?}"))?;
+    let mut host_guard = ReadyHostStateGuard::new(
+        store.clone(),
+        runtime_id,
+        local_incarnation_id,
+        &host_instance_id,
+    );
+    let mut adapter = OpenCodeAdapter::new(server);
+    adapter.probe_version().map_err(|failure| {
+        format!("attempt OpenCode version probe failed: {}", failure.reason_code())
+    })?;
+    let native_session = adapter.create_session(&working_dir).map_err(|failure| {
+        format!("attempt OpenCode create_session failed: {}", failure.reason_code())
+    })?;
+    // Admit post-activation set the DB host row BUSY; mirror it in the guard.
+    host_guard.mark_busy();
+
+    let prompt_text = format!(
+        "Execute this admitted step now. Do not use any tools or the filesystem; the Runtime captures your reply text as the candidate. Objective: {step_objective}\nReturn only the complete new content for the workspace file `{target_relative_path}`. No explanations and no code fences."
+    );
+    let package = storage_core::conversation::ConversationContextPackage {
+        conversation_id: task_id.to_owned(),
+        target_agent_binding_id: binding_id.clone(),
+        through_message_id: "attempt-step".to_owned(),
+        messages: vec![storage_core::conversation::ConversationContextMessage {
+            message_id: "attempt-step".to_owned(),
+            role: "USER".to_owned(),
+            turn_id: None,
+            source_agent_binding_id: None,
+            content: json!([{ "kind": "TEXT", "text": prompt_text }]),
+            resource_refs: json!([]),
+            created_at: now.clone(),
+        }],
+        omitted_message_count: 0,
+    };
+    let native_message_id = format!("msg_attempt_{}", generate_id("turn"));
+    adapter
+        .send_context(&native_session, &native_message_id, &package)
+        .map_err(|failure| format!("attempt send failed: {}", failure.reason_code()))?;
+    let answer_text = match adapter.drive_turn(&native_session, StreamBudget::default()) {
+        Ok(TurnObservation::Completed { answer_text }) => answer_text,
+        Ok(other) => return Err(format!("attempt turn did not complete: {other:?}")),
+        Err(failure) => {
+            return Err(format!(
+                "attempt turn failed closed: {}",
+                failure.reason_code()
+            ));
+        }
+    };
+    let candidate_text = strip_code_fence(answer_text.trim());
+    if candidate_text.trim().is_empty() {
+        return Err("attempt turn produced an empty candidate".to_owned());
+    }
+    let candidate_bytes = candidate_text.as_bytes().to_vec();
+
+    let base_bytes = std::fs::read(working_dir.join(target_relative_path)).unwrap_or_default();
+    let digest_hex = |bytes: &[u8]| format!("sha256:{}", hex::encode(Sha256::digest(bytes)));
+    let base_revision_digest = digest_hex(&base_bytes);
+    let plan_action_digest = {
+        let canonical = serde_json_canonicalizer::to_vec(&json!({
+            "workspace_id": workspace_id,
+            "task_id": task_id,
+            "plan_revision": plan_revision,
+            "step_id": step_id,
+            "operation": "workspace.file.replace",
+            "workspace_root_id": workspace_root_id,
+            "target_relative_path": target_relative_path,
+            "base_revision_digest": base_revision_digest,
+            "max_bytes": candidate_bytes.len() as u64,
+        }))
+        .map_err(|_| "attempt plan action canonicalization failed".to_owned())?;
+        digest_hex(&canonical)
+    };
+
+    let capture = crate::task_file_proposal::CandidateCapture {
+        attempt_id: attempt_id.to_owned(),
+        bytes: candidate_bytes.clone(),
+    };
+    let resource_id = generate_id("res");
+    let revision_id = generate_id("rev");
+    let committed_resource = crate::task_file_proposal::commit_attempt_candidate_resource(
+        store,
+        workspace_id,
+        principal_id,
+        runtime_id,
+        attempt_id,
+        &resource_id,
+        &revision_id,
+        &format!("{request_id}-candidate"),
+        target_relative_path,
+        &capture,
+        &now,
+    )
+    .map_err(|error| format!("attempt candidate resource commit failed: {error}"))?;
+
+    let request = crate::task_file_proposal::FileProposalRequest {
+        admitted_attempt_id: attempt_id.to_owned(),
+        workspace_id: workspace_id.to_owned(),
+        workspace_root_id: workspace_root_id.to_owned(),
+        target_relative_path: target_relative_path.to_owned(),
+        base_revision_digest: base_revision_digest.clone(),
+        plan_action_digest: plan_action_digest.clone(),
+        content_resource_id: committed_resource.resource_id.clone(),
+        content_revision_id: committed_resource.revision_id.clone(),
+        capture: capture.clone(),
+    };
+
+    let grants = SqliteApprovalStore::new(store.clone());
+    let grant_ids = crate::task_attempt_service::FileWriteGrantIssueIds {
+        request_id: format!("{request_id}-grant"),
+        capability_grant_id: generate_id("grant"),
+        event_id: generate_id("ev"),
+        runtime_id: runtime_id.to_owned(),
+        expires_at: lease.expires_at.clone(),
+        recorded_at: now.clone(),
+    };
+    let grant = crate::task_attempt_service::issue_file_write_grant(
+        &grants,
+        &request,
+        &step_id,
+        &grant_ids,
+    )
+    .map_err(|error| format!("attempt file-write grant issue failed: {error:?}"))?;
+    let capability_grant_id = grant.grant.capability_grant_id.clone();
+
+    let invocation_id = generate_id("inv");
+    let activation_id = generate_id("act");
+    let effect_id = generate_id("eff");
+    let approval_id = generate_id("app");
+    let approval_use_id = generate_id("use");
+    let request_digest = digest_hex(
+        serde_json_canonicalizer::to_vec(&json!({
+            "operation": "workspace.file.replace",
+            "invocation_id": invocation_id,
+            "activation_id": activation_id,
+            "attempt_id": attempt_id,
+            "task_id": task_id,
+        }))
+        .map_err(|_| "attempt request digest canonicalization failed".to_owned())?
+        .as_slice(),
+    );
+
+    let dispatch_store = SqliteCapabilityDispatchStore::new(store.clone());
+    let ensure = storage_core::EnsureCoreBuiltinAttemptActivationCommit {
+        workspace_id: workspace_id.to_owned(),
+        runtime_id: runtime_id.to_owned(),
+        runtime_incarnation_id: local_incarnation_id.to_owned(),
+        request_id: format!("{request_id}-ensure"),
+        activation_id: activation_id.clone(),
+        task_id: task_id.to_owned(),
+        attempt_id: attempt_id.to_owned(),
+        capability_ref: crate::task_attempt_service::core_file_replace_capability_ref(),
+        recorded_at: now.clone(),
+    };
+    let cap_activation =
+        crate::task_attempt_service::ensure_core_file_replace_activation(&dispatch_store, ensure)
+            .map_err(|error| format!("attempt capability activation failed: {error:?}"))?;
+    let create = storage_core::CreateAttemptCapabilityInvocationCommit {
+        workspace_id: workspace_id.to_owned(),
+        runtime_id: runtime_id.to_owned(),
+        runtime_incarnation_id: local_incarnation_id.to_owned(),
+        request_id: format!("{request_id}-create"),
+        invocation_id: invocation_id.clone(),
+        capability_grant_id: capability_grant_id.clone(),
+        task_id: task_id.to_owned(),
+        attempt_id: attempt_id.to_owned(),
+        capability_ref: crate::task_attempt_service::core_file_replace_capability_ref(),
+        operation: storage_core::CORE_FILE_REPLACE_CAPABILITY_ID.to_owned(),
+        request_digest: request_digest.clone(),
+        execution_method: "DETERMINISTIC_LOCAL".to_owned(),
+        event: storage_core::CapabilityInvocationEventContext {
+            event_id: generate_id("ev"),
+            origin_runtime_id: runtime_id.to_owned(),
+            origin_runtime_incarnation_id: local_incarnation_id.to_owned(),
+            hlc_timestamp: now.clone(),
+            correlation_id: correlation_id.clone(),
+            causation_id: None,
+            recorded_at: now.clone(),
+        },
+    };
+    let invocation =
+        crate::task_attempt_service::create_attempt_file_write_invocation(&dispatch_store, create)
+            .map_err(|error| format!("attempt invocation create failed: {error:?}"))?;
+
+    let load_pre = crate::task_attempt_service::AttemptFileWriteLivePinLoad {
+        workspace_id: workspace_id.to_owned(),
+        task_id: task_id.to_owned(),
+        attempt_id: attempt_id.to_owned(),
+        agent_session_id: session_id.to_owned(),
+        capability_grant_id: capability_grant_id.clone(),
+        invocation_id: String::new(),
+        activation_id: String::new(),
+        workspace_owner_principal_id: principal_id.to_owned(),
+        agent_principal_id: format!("agent:{binding_id}"),
+        workspace_policy_digest: digest_hex(
+            format!("workspace-policy:{workspace_id}").as_bytes(),
+        ),
+        capability_manifest_digest: storage_core::CORE_FILE_REPLACE_CAPABILITY_DIGEST
+            .to_owned(),
+        activation_manifest_digest: digest_hex(
+            serde_json_canonicalizer::to_vec(
+                &crate::task_attempt_service::core_file_replace_capability_ref(),
+            )
+            .unwrap_or_default()
+            .as_slice(),
+        ),
+        input_digest: request_digest.clone(),
+        task_spec_revision_digest: digest_hex(
+            format!("task-spec:{task_id}:{task_spec_revision}").as_bytes(),
+        ),
+    };
+    let load = crate::task_attempt_service::attempt_file_write_live_pin_load_with_invocation(
+        load_pre,
+        &cap_activation,
+        &invocation,
+    )
+    .map_err(|error| format!("attempt pin load completion failed: {error:?}"))?;
+
+    let policy_version = crate::trust::PolicyEngine::core_v1()
+        .version()
+        .ok_or_else(|| "core Trust policy version is unavailable".to_owned())?;
+    let trust_policy = crate::task_attempt_service::FileWriteTrustPolicyBinding {
+        decision: "REQUIRE_APPROVAL".to_owned(),
+        reason_code: "APPROVAL_REQUIRED".to_owned(),
+        policy_id: policy_version.policy_id.clone(),
+        policy_revision: policy_version.revision,
+        policy_content_digest: policy_version.content_digest.clone(),
+        request_digest: request_digest.clone(),
+    };
+    let propose_ids = crate::task_attempt_service::FileWriteProposeEffectIds {
+        request_id: format!("{request_id}-propose"),
+        runtime_id: runtime_id.to_owned(),
+        runtime_incarnation_id: local_incarnation_id.to_owned(),
+        fence: storage_core::EffectFenceBinding {
+            lease_id: lease.lease_id.clone(),
+            epoch: lease.epoch,
+            fencing_token_digest: lease.fencing_token_digest.clone(),
+        },
+        event_id: generate_id("ev"),
+        correlation_id: correlation_id.clone(),
+        recorded_at: now.clone(),
+        hlc_timestamp: format!("{now}#0@{runtime_id}"),
+    };
+    let dispatch_ids = crate::task_attempt_service::FileWriteDispatchCommitIds {
+        request_id: format!("{request_id}-dispatch"),
+        runtime_id: runtime_id.to_owned(),
+        runtime_incarnation_id: local_incarnation_id.to_owned(),
+        invocation_id: invocation_id.clone(),
+        expected_invocation_version: 1,
+        effect_id: effect_id.clone(),
+        expected_effect_version: 1,
+        approval_id: approval_id.clone(),
+        approval_use_id: approval_use_id.clone(),
+        capability_grant_id: capability_grant_id.clone(),
+        activation_id: activation_id.clone(),
+        correlation_id: correlation_id.clone(),
+        recorded_at: now.clone(),
+        invocation_event_id: generate_id("ev"),
+        effect_event_id: generate_id("ev"),
+        approval_use_event_id: generate_id("ev"),
+    };
+    let digests = crate::task_attempt_service::build_mediated_file_write_candidate_digests(
+        &request,
+        task_id,
+        &trust_policy,
+        &propose_ids,
+        &dispatch_ids,
+    )
+    .map_err(|error| format!("attempt mediated digests failed: {error:?}"))?;
+    let envelope = crate::trust::ApprovalRequestEnvelope {
+        approval_id: approval_id.clone(),
+        request_id: format!("{request_id}-approval"),
+        event_id: generate_id("ev"),
+        hlc_timestamp: now.clone(),
+        correlation_id: correlation_id.clone(),
+        causation_id: None,
+        requested_at: now.clone(),
+    };
+
+    #[cfg(target_os = "linux")]
+    let confined = {
+        use rustix::fs::{Mode, OFlags, open};
+        let handle = open(
+            &working_dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map_err(|_| "attempt workspace root open failed".to_owned())?;
+        let root =
+            local_environment_staging::WorkspaceRootHandle::from_runtime_verified_linux_directory(
+                handle,
+            )
+            .map_err(|_| "attempt workspace root verification failed".to_owned())?;
+        local_environment_staging::WorkspaceConfinedPath::new(root, target_relative_path, &effect_id)
+            .map_err(|_| "attempt confined target construction failed".to_owned())?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let confined: local_environment_staging::WorkspaceConfinedPath = {
+        return Err(
+            "attempt execution confined file writes are available only on the Linux row"
+                .to_owned(),
+        );
+    };
+    let base = local_environment_staging::ContentDigest::from_sha256_bytes(
+        Sha256::digest(&base_bytes).into(),
+    );
+
+    let attempts_store = SqliteStepAttemptStore::new(store.clone());
+    let approval_store = SqliteApprovalStore::new(store.clone());
+    let effect_store = SqliteEffectEvidenceStore::new(store.clone());
+    let policy_engine = crate::trust::PolicyEngine::core_v1();
+    let (pending_approval, progress) =
+        crate::task_attempt_service::request_poll_and_park_approved_file_write_from_live_stores(
+            park.as_ref(),
+            store,
+            &attempts_store,
+            &grants,
+            &approval_store,
+            &effect_store,
+            &dispatch_store,
+            &policy_engine,
+            &load,
+            &digests.effect_target,
+            &digests.effect_id,
+            envelope,
+            principal_id,
+            &digests.scope_digest,
+            time::OffsetDateTime::now_utc(),
+            digests.propose,
+            digests.admit,
+            &confined,
+            &base,
+            &digests.content,
+        )
+        .map_err(|error| format!("attempt mediated file-write producer failed: {error:?}"))?;
+
+    // The harness process stops here; the session/attempt remain
+    // ACTIVE/RUNNING awaiting owner approval, and the resume tick
+    // executes the mediated replace after approval.
+    host_guard.transition("READY")?;
+    finish_per_session_host(&mut adapter, &mut host_guard)?;
+    Ok(AttemptExecutionOutcome {
+        attempt_id: attempt_id.to_owned(),
+        approval_id: pending_approval.approval_id.clone(),
+        effect_id,
+        executed_now: progress.is_some(),
+    })
+}
+fn strip_code_fence(text: &str) -> &str {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let rest = rest.strip_prefix(|c: char| c.is_alphabetic()).unwrap_or(rest);
+        let rest = rest.trim_start_matches(['\r', '\n']);
+        if let Some(end) = rest.rfind("```") {
+            return rest[..end].trim_end();
+        }
+    }
+    trimmed
+}
+fn settle_planning_session(
+    store: &SqliteWorkspaceStore,
+    workspace_id: &str,
+    session_id: &str,
+    expected_version: u64,
+    outcome: &str,
+    runtime_id: &str,
+    local_incarnation_id: &str,
+    correlation_id: &str,
+    binding_id: &str,
+    endpoint_id: &str,
+    task_id: &str,
+    task_spec_revision: u64,
+) -> Result<(), String> {
+    let occurred = canonical_now();
+    let event_type = if outcome == "CLOSED" {
+        "agent.session.closed.v1"
+    } else {
+        "agent.session.lost.v1"
+    };
+    store
+        .settle_task_planning_session(SettleTaskPlanningSession {
+            workspace_id: workspace_id.to_owned(),
+            agent_session_id: session_id.to_owned(),
+            expected_version,
+            occurred_at: occurred.clone(),
+            outcome: outcome.to_owned(),
+            event: EventDraft {
+                event_id: generate_id("ev"),
+                workspace_id: workspace_id.to_owned(),
+                entity_type: "AgentSession".to_owned(),
+                entity_id: session_id.to_owned(),
+                origin_runtime_id: runtime_id.to_owned(),
+                entity_revision: expected_version.saturating_add(1),
+                hlc_timestamp: occurred.clone(),
+                correlation_id: correlation_id.to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: event_type.to_owned(),
+                payload: json!({
+                    "agent_session_id": session_id,
+                    "scope": {"kind":"TASK_PLANNING", "task_id":task_id},
+                    "agent_binding_id": binding_id,
+                    "endpoint_id": endpoint_id,
+                    "runtime_id": runtime_id,
+                    "runtime_incarnation_id": local_incarnation_id,
+                    "task_spec_revision": task_spec_revision,
+                    "session_state": outcome,
+                    "reported_at": occurred,
+                }),
+                recorded_at: occurred.clone(),
+            },
+        })
+        .map_err(|error| format!("planning session settle failed: {error:?}"))?;
+    Ok(())
 }
 
 /// Converts a blocking-worker panic/cancellation into an exact-attempt reconciliation.
@@ -2765,8 +4526,72 @@ fn execute_agent_turn(
             let control_scope = permission_scope.clone();
             let control_cancel = cancel.clone();
             let control_bus = permission_bus.clone();
+            let control_root = std::fs::canonicalize(&working_dir).ok();
             adapter = adapter.with_control_service(Box::new(move |server| {
                 if !control_cancel.is_requested() {
+                    // OpenCode v2 delivers permission requests by polling, not
+                    // SSE: register any new pending native requests first.
+                    let pending_result =
+                        server.list_session_permissions(&control_scope.native_session_id);
+                    if std::env::var_os("LITECOWORK_PERM_POLL_DEBUG").is_some() {
+                        match &pending_result {
+                            Ok(value) => eprintln!(
+                                "[perm-poll] scope_turn={} pending={}",
+                                control_scope.turn_id,
+                                value.get("data").and_then(serde_json::Value::as_array).map(|items| items.len()).unwrap_or(usize::MAX)
+                            ),
+                            Err(error) => {
+                                eprintln!("[perm-poll] list failed: {error:?}")
+                            }
+                        }
+                    }
+                    if let Ok(pending) = pending_result {
+                        let known =
+                            permission_registry.registered_native_ids(&control_scope);
+                        if let Some(items) =
+                            pending.get("data").and_then(serde_json::Value::as_array)
+                        {
+                            for item in items {
+                                let request_id = item
+                                    .get("id")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or_default();
+                                if known.contains(request_id) {
+                                    continue;
+                                }
+                                match permission_registry.register_polled(
+                                    &control_scope,
+                                    control_root.as_deref(),
+                                    item,
+                                ) {
+                                    Ok(prompt) => {
+                                        if std::env::var_os("LITECOWORK_PERM_POLL_DEBUG")
+                                            .is_some()
+                                        {
+                                            eprintln!(
+                                                "[perm-poll] REGISTERED token={} item={}",
+                                                prompt.prompt_token, item
+                                            );
+                                        }
+                                        publish_native_permission_prompt(
+                                            &control_bus,
+                                            &control_scope,
+                                            &prompt,
+                                        );
+                                    }
+                                    Err(error) => {
+                                        if std::env::var_os("LITECOWORK_PERM_POLL_DEBUG")
+                                            .is_some()
+                                        {
+                                            eprintln!(
+                                                "[perm-poll] REGISTER_FAILED {error:?} item={item}"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     permission_registry.service_queued_commands(
                         server,
                         &control_scope,
@@ -2788,6 +4613,7 @@ fn execute_agent_turn(
                     workspace_id,
                     conversation_id,
                     turn_id,
+                    session_id,
                     retry_ordinal,
                 )),
                 Box::new(usage_collector.clone()),

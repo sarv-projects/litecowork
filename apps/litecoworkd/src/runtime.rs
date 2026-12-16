@@ -51,6 +51,12 @@ mod revalidation_tests;
 #[cfg(all(test, unix, debug_assertions))]
 #[path = "runtime_process_tests.rs"]
 mod runtime_process_tests;
+#[cfg(all(test, windows, debug_assertions))]
+#[path = "runtime_stop_windows_tests.rs"]
+mod runtime_stop_windows_tests;
+#[cfg(all(test, windows, debug_assertions))]
+#[path = "runtime_conversation_windows_tests.rs"]
+mod runtime_conversation_windows_tests;
 #[cfg(all(test, windows))]
 #[path = "runtime_windows_security_tests.rs"]
 mod runtime_windows_security_tests;
@@ -234,7 +240,7 @@ pub fn run(data_directory: &Path) -> Result<(), String> {
     )
 }
 
-#[cfg(all(test, unix, debug_assertions))]
+#[cfg(all(test, any(unix, windows), debug_assertions))]
 fn run_with_test_identity_providers(data_directory: &Path) -> Result<(), String> {
     use sha2::Digest;
 
@@ -253,7 +259,14 @@ fn run_with_test_identity_providers(data_directory: &Path) -> Result<(), String>
             })
         },
         |directory, config| {
-            runtime_workspace_replay_process_tests::open_test_storage(directory, config)
+            #[cfg(unix)]
+            {
+                runtime_workspace_replay_process_tests::open_test_storage(directory, config)
+            }
+            #[cfg(not(unix))]
+            {
+                LocalWorkspaceStorage::open(directory, config)
+            }
         },
     )
 }
@@ -273,7 +286,7 @@ fn run_with_identity_providers(
 ) -> Result<(), String> {
     ensure_private_state_directory(data_directory)?;
     let _instance_lock = InstanceLock::acquire(data_directory)?;
-    let shutdown_receiver = install_shutdown_handler()?;
+    let (shutdown_sender, shutdown_receiver) = install_shutdown_handler()?;
     let first_install = !data_directory.join("litecowork.sqlite3").exists();
     let mut state = RuntimeLocalState::begin(data_directory)?;
 
@@ -442,6 +455,7 @@ fn run_with_identity_providers(
         state.local_incarnation_id.clone(),
         blockers.clone(),
         os_principal,
+        Some(shutdown_sender),
     );
     let mut operator = match operator {
         Ok(server) => OperatorLifecycle::new(Some(server)),
@@ -493,9 +507,9 @@ fn run_with_identity_providers(
     persist_state(data_directory, &state)?;
     print_state(&state)?;
 
-    // This is currently reachable only from the process-supervisor signal handler.
-    // Do not wire an Operator route to this receiver until RuntimeLifecycleService
-    // can prove Task/Attempt, Effect, lease, and local service-reference settlement.
+    // Reachable from the process-supervisor signal handler and from the
+    // authenticated Operator stop route (POST /v1/runtime-lifecycle/stop),
+    // which signals this same receiver only after its preview gate passes.
     if let Err(error) = operator.wait_for_shutdown_signal_or_endpoint_failure(&shutdown_receiver) {
         // The Operator endpoint is gone while the Runtime still reports READY. Publish
         // DEGRADED to the durable catalog and the private status before exiting
@@ -552,16 +566,19 @@ fn run_with_identity_providers(
     print_state(&state)
 }
 
-fn install_shutdown_handler() -> Result<mpsc::Receiver<()>, String> {
-    // A one-slot channel coalesces repeated signals. Signal handlers only notify the
-    // lifecycle thread; all storage, endpoint, and shutdown work stays out of the
-    // signal callback.
+fn install_shutdown_handler() -> Result<(mpsc::SyncSender<()>, mpsc::Receiver<()>), String> {
+    // A one-slot channel coalesces repeated signals and authenticated Operator
+    // stop requests. Signal handlers only notify the lifecycle thread; all
+    // storage, endpoint, and shutdown work stays out of the signal callback.
+    // The returned sender clone is handed to the Operator so POST
+    // /v1/runtime-lifecycle/stop enters the same bounded drain path.
     let (sender, receiver) = mpsc::sync_channel(1);
+    let signal_sender = sender.clone();
     ctrlc::set_handler(move || {
-        let _ = sender.try_send(());
+        let _ = signal_sender.try_send(());
     })
     .map_err(|_| "could not register the daemon shutdown handler".to_owned())?;
-    Ok(receiver)
+    Ok((sender, receiver))
 }
 
 fn register_runtime_incarnation(

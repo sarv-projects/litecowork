@@ -767,7 +767,7 @@ impl OpenCodeServer {
         validate_session_id(session_id)?;
         let path = format!("/api/session/{session_id}/interrupt");
         let response = self.request("POST", &path, None, "application/json")?;
-        Ok(response.status == 204)
+        Ok((200..300).contains(&response.status))
     }
 
     /// Reads pending requests from the exact native session. The returned

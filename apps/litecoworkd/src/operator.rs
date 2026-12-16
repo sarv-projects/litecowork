@@ -207,13 +207,16 @@ struct ApiState {
     /// Opened at Operator start; tests may leave this `None` so admit stays fail-closed.
     isolation_store: Option<Arc<crate::environment_isolation::RuntimeLocalIsolationStore>>,
     /// Runtime-private preparation journal for held-scope → attestation before admit.
-    preparation_journal:
-        Option<Arc<crate::environment_isolation::RuntimeLocalPreparationJournal>>,
+    preparation_journal: Option<Arc<crate::environment_isolation::RuntimeLocalPreparationJournal>>,
     /// Runtime-local pending plan proposals staged for owner Accept (pre-PlanRevision).
     plan_proposal_store: Option<Arc<crate::plan_proposal_store::RuntimeLocalPlanProposalStore>>,
     /// In-process PENDING Core file-replace handoffs (same Runtime incarnation only).
     file_write_handoff_park:
         Option<Arc<crate::task_attempt_service::RuntimeLocalFileWriteHandoffPark>>,
+    /// One-slot shutdown signal shared with the lifecycle thread. `None` in
+    /// fixtures and other embeddings where no lifecycle thread waits on it;
+    /// the stop route then fails closed instead of reporting a stop.
+    runtime_stop_sender: Option<std::sync::mpsc::SyncSender<()>>,
 }
 
 pub(crate) fn connection_service_for_store(
@@ -255,6 +258,15 @@ struct RuntimeLifecycleApiState {
     runtime_id: String,
     local_incarnation_id: String,
     lifecycle_blockers: Vec<RuntimeLifecycleBlocker>,
+    stop_sender: Option<std::sync::mpsc::SyncSender<()>>,
+    stop_receipts: Arc<
+        std::sync::Mutex<
+            std::collections::HashMap<
+                String,
+                crate::runtime_stop_operator::StoredStopReceipt,
+            >,
+        >,
+    >,
 }
 
 #[derive(Clone)]
@@ -278,6 +290,26 @@ impl RuntimeLifecycleApiState {
             runtime_id,
             local_incarnation_id,
             lifecycle_blockers,
+            stop_sender: None,
+            stop_receipts: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    #[cfg(test)]
+    fn new_with_stop_sender(
+        store: SqliteWorkspaceStore,
+        runtime_id: String,
+        local_incarnation_id: String,
+        lifecycle_blockers: Vec<RuntimeLifecycleBlocker>,
+        stop_sender: std::sync::mpsc::SyncSender<()>,
+    ) -> Self {
+        Self {
+            store,
+            runtime_id,
+            local_incarnation_id,
+            lifecycle_blockers,
+            stop_sender: Some(stop_sender),
+            stop_receipts: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 }
@@ -289,6 +321,8 @@ impl axum::extract::FromRef<ApiState> for RuntimeLifecycleApiState {
             runtime_id: state.runtime_id.clone(),
             local_incarnation_id: state.local_incarnation_id.clone(),
             lifecycle_blockers: state.lifecycle_blockers.clone(),
+            stop_sender: state.runtime_stop_sender.clone(),
+            stop_receipts: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         }
     }
 }
@@ -1301,6 +1335,7 @@ impl OperatorServer {
         runtime_incarnation_id: String,
         lifecycle_blockers: Vec<RuntimeLifecycleBlocker>,
         runtime_identity: storage_sqlite::RuntimeOsPrincipalIdentity,
+        runtime_stop_sender: Option<std::sync::mpsc::SyncSender<()>>,
     ) -> Result<Self, String> {
         #[cfg(any(unix, windows))]
         {
@@ -1316,14 +1351,13 @@ impl OperatorServer {
                 runtime_id.clone(),
             ));
             let connection_service = connection_service_for_store(&store);
-            let isolation_store =
-                crate::environment_isolation::RuntimeLocalIsolationStore::open(
-                    data_directory,
-                    &runtime_id,
-                    &runtime_incarnation_id,
-                )
-                .ok()
-                .map(Arc::new);
+            let isolation_store = crate::environment_isolation::RuntimeLocalIsolationStore::open(
+                data_directory,
+                &runtime_id,
+                &runtime_incarnation_id,
+            )
+            .ok()
+            .map(Arc::new);
             let preparation_journal =
                 crate::environment_isolation::RuntimeLocalPreparationJournal::open(
                     data_directory,
@@ -1366,6 +1400,7 @@ impl OperatorServer {
                 preparation_journal,
                 plan_proposal_store,
                 file_write_handoff_park,
+                runtime_stop_sender,
             };
             let sweeper_state = state.clone();
             let trigger_host_context = automation_operator::trigger_host_context(&state);
@@ -1601,6 +1636,10 @@ fn runtime_lifecycle_routes() -> Router<RuntimeLifecycleApiState> {
             "/v1/runtime-lifecycle/stop-preview",
             get(preview_local_runtime_stop),
         )
+        .route(
+            "/v1/runtime-lifecycle/stop",
+            post(request_local_runtime_stop),
+        )
 }
 
 fn runtime_workspace_bindings_routes() -> Router<RuntimeWorkspaceBindingsApiState> {
@@ -1747,6 +1786,10 @@ fn build_operator_router(state: ApiState) -> Router {
         .route(
             "/v1/tasks/{task_id}/planning-readiness",
             get(get_task_planning_readiness),
+        )
+        .route(
+            "/v1/tasks/{task_id}/planning-sessions",
+            post(task_attempt_operator::start_task_planning),
         )
         .route(
             "/v1/tasks/{task_id}/spec-revisions",
@@ -2161,6 +2204,203 @@ async fn preview_local_runtime_stop(
     Ok(response)
 }
 
+/// Authenticated Runtime stop (`requestLocalRuntimeStop`). Fences nothing by
+/// itself: it gates on the durable stop preview, then signals the lifecycle
+/// thread, which fences admission before persisting DRAINING and reaches
+/// STOPPED only after admitted handlers settle within their bound. Durable
+/// BLOCKED work refuses for every drain choice; an UNKNOWN preview (no live-
+/// work observer yet) refuses unless the owner explicitly chose STOP_ANYWAY,
+/// whose receipt still records the UNKNOWN blocker.
+async fn request_local_runtime_stop(
+    State(state): State<RuntimeLifecycleApiState>,
+    headers: HeaderMap,
+    Json(request): Json<crate::runtime_stop_operator::StopRuntimeRequest>,
+) -> Result<Response, Response> {
+    use crate::runtime_stop_operator::{
+        DrainChoice, RuntimeDrainReceiptView, StopDecision, StoredStopReceipt,
+    };
+
+    let idempotency = idempotency_key(&headers)?;
+    let expected_version = parse_if_match(&headers)?;
+    let choice = DrainChoice::parse(&request.drain_choice).ok_or_else(|| {
+        operator_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "drain_choice must be CANCEL, HANDOFF_ELIGIBLE or STOP_ANYWAY",
+        )
+    })?;
+    let expected_incarnation_id = request.expected_incarnation_id.trim();
+    if expected_incarnation_id.is_empty()
+        || expected_incarnation_id.len() > 256
+        || expected_incarnation_id.chars().any(char::is_control)
+    {
+        return Err(operator_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "expected_incarnation_id is invalid",
+        ));
+    }
+    let fingerprint = format!(
+        "{}:{}:{}",
+        choice.as_str(),
+        expected_incarnation_id,
+        expected_version
+    );
+    {
+        let receipts = state.stop_receipts.lock().map_err(|_| {
+            operator_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Runtime stop is unavailable",
+            )
+        })?;
+        if let Some(stored) = receipts.get(&idempotency) {
+            if stored.fingerprint != fingerprint {
+                return Err(operator_error(
+                    StatusCode::CONFLICT,
+                    "CONFLICT",
+                    "Idempotency-Key was reused with a different Runtime stop request",
+                ));
+            }
+            let mut response = Json(stored.receipt.clone()).into_response();
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+            *response.status_mut() = StatusCode::ACCEPTED;
+            return Ok(response);
+        }
+    }
+
+    let snapshot = state
+        .store
+        .read_local_lifecycle_snapshot(&state.runtime_id, &state.local_incarnation_id)
+        .map_err(|_| {
+            operator_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Runtime lifecycle status is unavailable",
+            )
+        })?
+        .ok_or_else(|| {
+            operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "RUNTIME_UNAVAILABLE",
+                "Current Runtime incarnation could not be verified",
+            )
+        })?;
+    if expected_incarnation_id != state.local_incarnation_id {
+        return Err(operator_error(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "expected_incarnation_id does not match the current Runtime incarnation",
+        ));
+    }
+    if snapshot.incarnation.version != expected_version {
+        return Err(operator_error(
+            StatusCode::PRECONDITION_FAILED,
+            "STALE_VERSION",
+            "Runtime incarnation version does not match If-Match",
+        ));
+    }
+    if matches!(
+        snapshot.incarnation.recovery_state.as_str(),
+        "DRAINING" | "STOPPING" | "STOPPED"
+    ) {
+        return Err(operator_error(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "Runtime incarnation is already stopping",
+        ));
+    }
+
+    let observation = state
+        .store
+        .read_runtime_stop_observation(&state.runtime_id, &state.local_incarnation_id)
+        .map_err(|_| {
+            operator_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Runtime stop preview is unavailable",
+            )
+        })?
+        .ok_or_else(|| {
+            operator_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "RUNTIME_UNAVAILABLE",
+                "Current Runtime incarnation could not be verified",
+            )
+        })?;
+    let observed_at = time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .map_err(|_| {
+            operator_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Runtime stop preview is unavailable",
+            )
+        })?;
+    let preview = crate::runtime_stop_operator::build_stop_preview(
+        &state.runtime_id,
+        &state.local_incarnation_id,
+        &observed_at,
+        observation,
+        crate::runtime_stop_operator::LiveWorkObservation::Unobserved,
+    );
+    let accepted = match crate::runtime_stop_operator::decide_stop(&preview, choice) {
+        StopDecision::Refuse => false,
+        StopDecision::Signal => {
+            let sender = state.stop_sender.as_ref().ok_or_else(|| {
+                operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "Runtime stop signal is unavailable",
+                )
+            })?;
+            match sender.try_send(()) {
+                Ok(()) | Err(std::sync::mpsc::TrySendError::Full(_)) => true,
+                Err(std::sync::mpsc::TrySendError::Disconnected(_)) => {
+                    return Err(operator_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "DEPENDENCY_UNAVAILABLE",
+                        "Runtime stop signal is unavailable",
+                    ));
+                }
+            }
+        }
+    };
+    let receipt = RuntimeDrainReceiptView {
+        runtime_id: state.runtime_id.clone(),
+        runtime_incarnation_id: state.local_incarnation_id.clone(),
+        accepted,
+        affected_task_ids: preview.dependent_task_ids.clone(),
+        affected_automation_ids: preview.dependent_automation_ids.clone(),
+        blockers: preview.blockers.clone(),
+    };
+    {
+        let mut receipts = state.stop_receipts.lock().map_err(|_| {
+            operator_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL",
+                "Runtime stop is unavailable",
+            )
+        })?;
+        receipts.insert(
+            idempotency,
+            StoredStopReceipt {
+                fingerprint,
+                receipt: receipt.clone(),
+            },
+        );
+    }
+    let mut response = Json(receipt).into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store"),
+    );
+    *response.status_mut() = StatusCode::ACCEPTED;
+    Ok(response)
+}
 fn runtime_lifecycle_response(
     snapshot: storage_core::LocalRuntimeLifecycleSnapshot,
     expected_runtime_id: &str,
@@ -2271,6 +2511,314 @@ fn runtime_lifecycle_blocker_copy(code: &str) -> (&'static str, &'static str, &'
     }
 }
 
+#[cfg(test)]
+mod runtime_stop_route_tests {
+    use super::{
+        AuthenticatedLocalPeer, RuntimeLifecycleApiState, SqliteWorkspaceStore,
+        runtime_lifecycle_router,
+    };
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use serde_json::{Value, json};
+    use std::sync::mpsc;
+    use storage_core::{
+        BlobPurpose, RuntimeIncarnationRecord, RuntimeIncarnationStateUpdate,
+        RuntimeLifecycleStore, RuntimeRecord, StoreError,
+        
+    };
+    use storage_sqlite::{
+        FileBlobStore, SqliteConfig, WorkspaceBlobKey, WorkspaceBlobKeyProvider,
+    };
+    use sha2::Digest as _;
+    use tower::ServiceExt;
+    use zeroize::Zeroizing;
+
+    #[derive(Clone)]
+    struct StopTestKeys;
+
+    impl WorkspaceBlobKeyProvider for StopTestKeys {
+        fn current_key(
+            &self,
+            _workspace_id: &str,
+            _purpose: BlobPurpose,
+        ) -> Result<WorkspaceBlobKey, StoreError> {
+            Ok(WorkspaceBlobKey {
+                version: 1,
+                bytes: Zeroizing::new([37_u8; 32]),
+            })
+        }
+
+        fn key_by_version(
+            &self,
+            _workspace_id: &str,
+            _purpose: BlobPurpose,
+            version: u32,
+        ) -> Result<WorkspaceBlobKey, StoreError> {
+            if version != 1 {
+                return Err(StoreError::Blob("unknown test key version".to_owned()));
+            }
+            Ok(WorkspaceBlobKey {
+                version: 1,
+                bytes: Zeroizing::new([37_u8; 32]),
+            })
+        }
+    }
+
+    const RUNTIME_ID: &str = "runtime-stop-route";
+    const INCARNATION_ID: &str = "incarnation-stop-route";
+    const NOW: &str = "2026-12-15T10:00:00Z";
+
+    fn stop_router() -> (
+        axum::Router,
+        tempfile::TempDir,
+        mpsc::Receiver<()>,
+        u64,
+    ) {
+        let directory = tempfile::tempdir().expect("temporary Runtime data directory");
+        let store = SqliteWorkspaceStore::open(
+            directory.path().join("state.sqlite3"),
+            std::sync::Arc::new(FileBlobStore::new(
+                directory.path().join("blobs"),
+                StopTestKeys,
+            )),
+            SqliteConfig {
+                writer_queue_capacity: 4,
+                busy_timeout: std::time::Duration::from_secs(2),
+            },
+        )
+        .expect("real SQLite store opens");
+        let public_key = [7_u8; 32];
+        let device_id = format!(
+            "ed25519-sha256:{}",
+            hex::encode(sha2::Sha256::digest(public_key))
+        );
+        store
+            .register_local_incarnation(
+                RuntimeRecord {
+                    runtime_id: RUNTIME_ID.to_owned(),
+                    device_identity: storage_core::DeviceIdentityRecord {
+                        device_id,
+                        public_key: format!("ed25519:{}", hex::encode(public_key)),
+                        key_version: 1,
+                        issued_at: NOW.to_owned(),
+                        display_name: None,
+                    },
+                    runtime_version: "0.1.0-test".to_owned(),
+                    platform: "windows".to_owned(),
+                    architecture: "x86_64".to_owned(),
+                    roles: vec!["OPERATOR_ENDPOINT".to_owned()],
+                    trust_zone: "PERSONAL_DEVICE".to_owned(),
+                    availability: "RECOVERING".to_owned(),
+                    startup_policy: "MANUAL".to_owned(),
+                    current_incarnation_id: INCARNATION_ID.to_owned(),
+                    resource_capacity: json!({"sampled_at": NOW}),
+                    last_seen: NOW.to_owned(),
+                },
+                RuntimeIncarnationRecord {
+                    runtime_incarnation_id: INCARNATION_ID.to_owned(),
+                    runtime_id: RUNTIME_ID.to_owned(),
+                    process_started_at: NOW.to_owned(),
+                    litecowork_version: "0.1.0-test".to_owned(),
+                    recovered_from_unclean_shutdown: false,
+                    recovery_state: "RECOVERING".to_owned(),
+                    ready_at: None,
+                    stopped_at: None,
+                    version: 1,
+                },
+                storage_core::RuntimeIncarnationLocalObservationRecord {
+                    runtime_incarnation_id: INCARNATION_ID.to_owned(),
+                    os_boot_id: Some("test-boot-id".to_owned()),
+                    observed_at: NOW.to_owned(),
+                },
+            )
+            .expect("Runtime and incarnation register atomically");
+        store
+            .transition_local_incarnation(RuntimeIncarnationStateUpdate {
+                runtime_id: RUNTIME_ID.to_owned(),
+                runtime_incarnation_id: INCARNATION_ID.to_owned(),
+                expected_version: 1,
+                recovery_state: "READY".to_owned(),
+                availability: "ONLINE".to_owned(),
+                observed_at: NOW.to_owned(),
+                stopped_at: None,
+            })
+            .expect("current incarnation becomes ready");
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let router = runtime_lifecycle_router(RuntimeLifecycleApiState::new_with_stop_sender(
+            store,
+            RUNTIME_ID.to_owned(),
+            INCARNATION_ID.to_owned(),
+            Vec::new(),
+            sender,
+        ));
+        (router, directory, receiver, 2)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn post_stop(
+        router: &axum::Router,
+        authenticated: bool,
+        idempotency_key: Option<&str>,
+        if_match: Option<&str>,
+        drain_choice: &str,
+        incarnation_id: &str,
+    ) -> (StatusCode, Value) {
+        let body = json!({
+            "drain_choice": drain_choice,
+            "expected_incarnation_id": incarnation_id,
+        })
+        .to_string();
+        let mut builder = Request::builder()
+            .method("POST")
+            .uri("/v1/runtime-lifecycle/stop")
+            .header("content-type", "application/json");
+        if let Some(key) = idempotency_key {
+            builder = builder.header("idempotency-key", key);
+        }
+        if let Some(version) = if_match {
+            builder = builder.header("if-match", version);
+        }
+        let mut request = builder.body(Body::from(body)).expect("request");
+        if authenticated {
+            request.extensions_mut().insert(AuthenticatedLocalPeer);
+        }
+        let response = router
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("stop response");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("response body");
+        let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn runtime_stop_route_gates_replays_and_signals() {
+        let (router, _directory, receiver, version) = stop_router();
+        let version = version.to_string();
+
+        // Unauthenticated peer is refused by the Operator middleware.
+        let (status, _) = post_stop(
+            &router,
+            false,
+            Some("stop-key-1"),
+            Some(&version),
+            "STOP_ANYWAY",
+            INCARNATION_ID,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+        // Missing If-Match and missing Idempotency-Key are invalid arguments.
+        let (status, _) = post_stop(
+            &router,
+            true,
+            Some("stop-key-1"),
+            None,
+            "STOP_ANYWAY",
+            INCARNATION_ID,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = post_stop(
+            &router,
+            true,
+            None,
+            Some(&version),
+            "STOP_ANYWAY",
+            INCARNATION_ID,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Stale If-Match and wrong incarnation are refused before any signal.
+        let (status, body) = post_stop(
+            &router,
+            true,
+            Some("stop-key-stale"),
+            Some("99"),
+            "STOP_ANYWAY",
+            INCARNATION_ID,
+        )
+        .await;
+        assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+        assert_eq!(body["code"], "STALE_VERSION");
+        let (status, _) = post_stop(
+            &router,
+            true,
+            Some("stop-key-wrong-inc"),
+            Some(&version),
+            "STOP_ANYWAY",
+            "incarnation-other",
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Idle but UNKNOWN preview: CANCEL refuses without signalling.
+        let (status, body) = post_stop(
+            &router,
+            true,
+            Some("stop-key-cancel"),
+            Some(&version),
+            "CANCEL",
+            INCARNATION_ID,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(body["accepted"], false);
+        assert_eq!(body["runtime_id"], RUNTIME_ID);
+        assert_eq!(body["runtime_incarnation_id"], INCARNATION_ID);
+        assert_eq!(body["blockers"][0]["code"], "RUNTIME_QUIESCENCE_UNKNOWN");
+        assert!(receiver.try_recv().is_err(), "refused stop must not signal");
+
+        // Idempotent replay returns the same receipt; key reuse with a
+        // different payload conflicts.
+        let (status, replay) = post_stop(
+            &router,
+            true,
+            Some("stop-key-cancel"),
+            Some(&version),
+            "CANCEL",
+            INCARNATION_ID,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(replay, body);
+        let (status, _) = post_stop(
+            &router,
+            true,
+            Some("stop-key-cancel"),
+            Some(&version),
+            "STOP_ANYWAY",
+            INCARNATION_ID,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(receiver.try_recv().is_err());
+
+        // STOP_ANYWAY on the UNKNOWN preview signals the bounded drain path
+        // and records the UNKNOWN blocker in the accepted receipt.
+        let (status, body) = post_stop(
+            &router,
+            true,
+            Some("stop-key-anyway"),
+            Some(&version),
+            "STOP_ANYWAY",
+            INCARNATION_ID,
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(body["accepted"], true);
+        assert_eq!(body["blockers"][0]["code"], "RUNTIME_QUIESCENCE_UNKNOWN");
+        assert_eq!(body["affected_task_ids"], json!([]));
+        receiver
+            .try_recv()
+            .expect("accepted STOP_ANYWAY must signal shutdown exactly once");
+    }
+}
 #[cfg(test)]
 mod runtime_lifecycle_view_tests {
     use super::{
@@ -4924,12 +5472,7 @@ fn task_planning_readiness_projection(
             runtime_incarnation_id,
             now: observed_at.clone(),
         };
-        match prepare_local_task_planning(
-            store,
-            request,
-            isolation_attestation.as_ref(),
-            now_ms,
-        ) {
+        match prepare_local_task_planning(store, request, isolation_attestation.as_ref(), now_ms) {
             Ok(preflight) => blockers.extend(preflight.view().dispatch_blockers.iter().copied()),
             Err(StoreError::Conflict { .. }) => {
                 return Err(operator_error(
@@ -5139,6 +5682,8 @@ struct ProposedPlanStepView {
     #[serde(skip_serializing_if = "Option::is_none")]
     logical_key: Option<String>,
     dependencies: Vec<String>,
+    required_capabilities: Vec<serde_json::Value>,
+    acceptance_criteria: Vec<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -5146,6 +5691,7 @@ struct ProposedPlanResponse {
     items: Vec<ProposedPlanStepView>,
     task_spec_revision: Option<u64>,
     agent_session_id: Option<String>,
+    proposal_digest: Option<String>,
 }
 
 /// Owner-facing projection of a Runtime-local pending plan proposal.
@@ -5168,12 +5714,27 @@ async fn get_task_proposed_plan(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0);
-    let proposal = state.plan_proposal_store.as_ref().and_then(|store| {
-        store
-            .load_current(&workspace_id, &task_id, now_ms)
-            .ok()
-            .flatten()
-    });
+    let unavailable = || {
+        operator_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "DEPENDENCY_UNAVAILABLE",
+            "Proposed plan storage is unavailable",
+        )
+    };
+    // P0-06: read the authoritative SQLite v41 staged proposal (the former
+    // Runtime-local JSON store is no longer read on this route).
+    let proposal_store = storage_sqlite::SqlitePendingPlanProposalStore::new(state.store.clone());
+    let proposal = tokio::task::spawn_blocking({
+        let workspace_id = workspace_id.clone();
+        let task_id = task_id.clone();
+        move || {
+            use storage_core::PendingPlanProposalStore;
+            proposal_store.get_pending_plan_proposal(&workspace_id, &task_id, now_ms)
+        }
+    })
+    .await
+    .map_err(|_| unavailable())?
+    .map_err(|_| unavailable())?;
     let response = match proposal {
         Some(proposal) => ProposedPlanResponse {
             items: proposal
@@ -5182,17 +5743,21 @@ async fn get_task_proposed_plan(
                 .map(|step| ProposedPlanStepView {
                     title: step.title,
                     objective: step.objective,
-                    logical_key: step.logical_key,
-                    dependencies: step.dependencies,
+                    logical_key: Some(step.logical_key),
+                    dependencies: step.depends_on_logical_keys,
+                    required_capabilities: step.required_capabilities,
+                    acceptance_criteria: step.acceptance_criteria,
                 })
                 .collect(),
             task_spec_revision: Some(proposal.task_spec_revision),
             agent_session_id: Some(proposal.agent_session_id),
+            proposal_digest: Some(proposal.proposal_digest),
         },
         None => ProposedPlanResponse {
             items: Vec::new(),
             task_spec_revision: None,
             agent_session_id: None,
+            proposal_digest: None,
         },
     };
     let mut http = (StatusCode::OK, Json(response)).into_response();
@@ -7920,10 +8485,8 @@ async fn probe_local_opencode_profile(
     // `target/release` (WMI CurrentDirectory) races `/api/model` with a huge
     // tree walk and returns 503 plugin-activation failures. Use a throwaway
     // empty directory owned by this probe instead.
-    let cwd = std::env::temp_dir().join(format!(
-        "litecowork-opencode-probe-{}",
-        std::process::id()
-    ));
+    let cwd =
+        std::env::temp_dir().join(format!("litecowork-opencode-probe-{}", std::process::id()));
     std::fs::create_dir_all(&cwd).map_err(|_| {
         operator_error(
             StatusCode::SERVICE_UNAVAILABLE,
