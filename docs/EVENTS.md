@@ -410,6 +410,9 @@ must not be copied into domain events, ordinary logs, or aggregate snapshots.
 | `task.status.changed` | `task_id`, `from`, `to`, `reason_code`, `actor`, `blocking_conditions[]`, `aggregate_version` |
 | `task.pause.requested` | `task_id`, `resume_status`, `request_id`, `requested_by`, `aggregate_version` |
 | `task.paused` | `task_id`, `resume_packet_ref`, `resume_packet_digest`, `settled_attempt_ids[]`, `released_lease_ids[]`, `aggregate_version` |
+| `task.steering.recorded` | `task_id`, `classification`, `request_id`, `task_spec_revision?`, `aggregate_version` |
+| `task.child_attempt.admitted` | `task_id`, `child_attempt_id`, `parent_attempt_id`, `step_id`, `aggregate_version` |
+| `task.child_result.fenced` | `task_id`, `child_attempt_id`, `reason_code`, `aggregate_version` |
 | `task.resumed` | `task_id`, `from`, `to`, `resumed_by`, `aggregate_version` |
 | `step.created` | `step_id`, `task_id`, `plan_revision`, `logical_key?`, `dependencies[]` |
 | `step.status.changed` | `step_id`, `task_id`, `from`, `to`, `reason_code`, `aggregate_version` |
@@ -519,7 +522,7 @@ must not be copied into domain events, ordinary logs, or aggregate snapshots.
 and its prior revision in the same transaction that advances the Workspace settings head,
 Workspace aggregate version, and idempotency receipt. Workspace creation seeds revision 1
 with `NATIVE_DEFAULT`, an empty worker ceiling, and `AGENT_DEFAULT`; migration v28 (wired,
-`SCHEMA_VERSION` is 35; register A-40) seeds
+`SCHEMA_VERSION` is 41; register A-40) seeds
 existing Workspaces deterministically and does not fabricate user-authored setting events.
 The v1 settings event contains no credentials, model-provider secrets, native session data,
 or capability grant. The settings event changes future Task admission policy only.

@@ -4,6 +4,8 @@ mod conversation_coedit_tests;
 mod conversation_history_tests;
 #[path = "conversation_turn_tests.rs"]
 mod conversation_turn_tests;
+#[path = "context_attachment_tests.rs"]
+mod context_attachment_tests;
 #[path = "invocation_tests.rs"]
 mod invocation_tests;
 #[path = "needs_you_tests.rs"]
@@ -1111,6 +1113,18 @@ pub(crate) fn downgrade_v33_to_v32_for_test(connection: &Connection) {
             .expect("temporarily remove views while reverting historical schema versions");
     }
 
+    if current_version >= 41 {
+        connection
+            .execute_batch(
+                "DROP TRIGGER IF EXISTS pending_plan_proposals_no_delete;
+                 DROP TRIGGER IF EXISTS pending_plan_proposals_consume_only;
+                 DROP TRIGGER IF EXISTS pending_plan_proposals_workspace_match;
+                 DROP INDEX IF EXISTS idx_pending_plan_proposals_expiry;
+                 DROP TABLE IF EXISTS pending_plan_proposals;",
+            )
+            .expect("drop v41 pending_plan_proposals objects");
+    }
+
     if current_version >= 40 {
         connection
             .execute_batch(
@@ -1415,6 +1429,28 @@ pub(crate) fn downgrade_v33_to_v32_for_test(connection: &Connection) {
             "\nEND;",
         ))
         .expect("restore the immutable identity trigger from the v32 schema");
+    // v42 replaced the v9 blanket evidence-admission trigger; restore the
+    // exact v32 trigger set for the fingerprint check.
+    connection
+        .execute_batch("DROP TRIGGER IF EXISTS evidence_assurance_admission_guard;")
+        .expect("remove v42 evidence admission trigger");
+    connection
+        .execute_batch(schema_definition(
+            SQLITE_V9_DDL,
+            "CREATE TRIGGER evidence_assurance_admission_unavailable",
+            "\nEND;",
+        ))
+        .expect("restore v9 evidence admission trigger");
+    connection
+        .execute_batch("DROP TRIGGER IF EXISTS verification_run_transition_guard;")
+        .expect("remove v42 verification transition guard");
+    connection
+        .execute_batch(schema_definition(
+            SQLITE_V20_DDL,
+            "CREATE TRIGGER verification_run_transition_guard",
+            "\nEND;",
+        ))
+        .expect("restore v20 verification transition guard");
     connection
         .execute_batch("DELETE FROM schema_migrations WHERE version >= 33;")
         .expect("remove the v33+ test-fixture migration receipts");
@@ -3266,7 +3302,7 @@ fn upgrades_schema_v13_through_resource_index_registry_v19() {
         applied,
         [
             14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,
-            36, 37, 38, 39, 40
+            36, 37, 38, 39, 40, 41, 42, 43
         ]
     );
 }
@@ -3562,8 +3598,12 @@ fn v21_workspace_root_observation_migration_rolls_back_atomically_and_replays() 
         .expect("verify historical v38 receipt");
     verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
         .expect("verify historical v39 receipt");
-    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
-        .expect("verify latest v40 receipt");
+    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, false)
+        .expect("verify historical v40 receipt");
+verify_migration_record(&connection, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL, false)
+.expect("verify historical v41 receipt");
+verify_migration_record(&connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, true)
+.expect("verify latest v42 receipt");
 }
 
 #[test]
@@ -3852,8 +3892,12 @@ fn v19_resource_index_migration_rolls_back_atomically_and_replays() {
         .expect("verify historical v38 receipt");
     verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
         .expect("verify historical v39 receipt");
-    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
-        .expect("verify latest v40 receipt");
+    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, false)
+        .expect("verify historical v40 receipt");
+verify_migration_record(&connection, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL, false)
+.expect("verify historical v41 receipt");
+verify_migration_record(&connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, true)
+.expect("verify latest v42 receipt");
 
     let (registry_count, size_bytes, state, reference_count): (i64, i64, String, i64) = connection
         .query_row(
@@ -4723,8 +4767,12 @@ fn v27_test_run_migration_rolls_back_and_replays() {
         .expect("verify historical v38 receipt");
     verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
         .expect("verify historical v39 receipt");
-    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
-        .expect("verify latest v40 receipt");
+    verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, false)
+        .expect("verify historical v40 receipt");
+verify_migration_record(&connection, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL, false)
+.expect("verify historical v41 receipt");
+verify_migration_record(&connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, true)
+.expect("verify latest v42 receipt");
 }
 
 #[test]
@@ -4792,8 +4840,12 @@ fn v28_to_v37_migrations_roll_back_and_replay() {
             .expect("verify historical v38 receipt");
         verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
             .expect("verify historical v39 receipt");
-        verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
-            .expect("verify latest v40 receipt");
+        verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, false)
+            .expect("verify historical v40 receipt");
+        verify_migration_record(&connection, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL, false)
+            .expect("verify historical v41 receipt");
+        verify_migration_record(&connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, true)
+            .expect("verify latest v42 receipt");
     }
 }
 
@@ -5749,8 +5801,12 @@ fn v39_and_v40_migrations_apply_enforce_invariants_and_replay_cleanly() {
             .expect("verify historical v38 receipt");
         verify_migration_record(&connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)
             .expect("verify historical v39 receipt");
-        verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, true)
-            .expect("verify latest v40 receipt");
+        verify_migration_record(&connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, false)
+            .expect("verify historical v40 receipt");
+        verify_migration_record(&connection, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL, false)
+            .expect("verify historical v41 receipt");
+        verify_migration_record(&connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, true)
+            .expect("verify latest v42 receipt");
     }
 
     let mut connection = Connection::open_in_memory().expect("open in-memory database");

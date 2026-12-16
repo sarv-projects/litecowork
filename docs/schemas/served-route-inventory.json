@@ -242,6 +242,13 @@
     },
     {
       "method": "GET",
+      "path": "/v1/conversations/{conversation_id}/turns/{turn_id}/context-used",
+      "openapi_path": "/conversations/{conversationId}/turns/{turnId}/context-used",
+      "operation_id": "getConversationTurnContextUsed",
+      "source": "apps/litecoworkd/src/conversation_operator.rs"
+    },
+    {
+      "method": "GET",
       "path": "/v1/conversations/{conversation_id}/turns/{turn_id}/permissions",
       "openapi_path": "/conversations/{conversationId}/turns/{turnId}/permissions",
       "operation_id": "listLiveConversationTurnPermissions",
@@ -1215,6 +1222,13 @@
     },
     {
       "method": "POST",
+      "path": "/v1/runtime-lifecycle/stop",
+      "openapi_path": "/runtime-lifecycle/stop",
+      "operation_id": "requestLocalRuntimeStop",
+      "source": "apps/litecoworkd/src/operator.rs"
+    },
+    {
+      "method": "POST",
       "path": "/v1/skill-proposals",
       "openapi_path": "/skill-proposals",
       "operation_id": "createSkillProposal",
@@ -1302,6 +1316,13 @@
       "path": "/v1/tasks/{task_id}/plan-revisions",
       "openapi_path": "/tasks/{taskId}/plan-revisions",
       "operation_id": "submitTaskPlan",
+      "source": "apps/litecoworkd/src/operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/planning-sessions",
+      "openapi_path": "/tasks/{taskId}/planning-sessions",
+      "operation_id": "startTaskPlanning",
       "source": "apps/litecoworkd/src/operator.rs"
     },
     {
@@ -1433,6 +1454,11 @@
   ],
   "served_outside_openapi": [
     {
+      "method": "GET",
+      "path": "/v1/discover/agents/onboarding",
+      "source": "apps/litecoworkd/src/discover_operator.rs"
+    },
+    {
       "method": "PATCH",
       "path": "/v1/conversations/{conversation_id}",
       "source": "apps/litecoworkd/src/conversation_operator.rs"
@@ -1486,6 +1512,11 @@
     },
     {
       "method": "GET",
+      "path": "/tasks/{taskId}/activity",
+      "operation_id": "listTaskActivity"
+    },
+    {
+      "method": "GET",
       "path": "/tasks/{taskId}/steps/{stepId}/execution-dependencies",
       "operation_id": "getStepExecutionDependencies"
     },
@@ -1498,6 +1529,11 @@
       "method": "GET",
       "path": "/tasks/{taskId}/usage",
       "operation_id": "listTaskUsage"
+    },
+    {
+      "method": "GET",
+      "path": "/tasks/{taskId}/workers",
+      "operation_id": "listTaskWorkers"
     },
     {
       "method": "GET",
@@ -1571,11 +1607,6 @@
     },
     {
       "method": "POST",
-      "path": "/runtime-lifecycle/stop",
-      "operation_id": "requestLocalRuntimeStop"
-    },
-    {
-      "method": "POST",
       "path": "/runtimes/pair-token",
       "operation_id": "createRuntimePairToken"
     },
@@ -1607,6 +1638,11 @@
     {
       "method": "POST",
       "path": "/tasks/{taskId}/steer",
+      "operation_id": "steerTask"
+    },
+    {
+      "method": "POST",
+      "path": "/tasks/{taskId}/steering",
       "operation_id": "steerTask"
     },
     {

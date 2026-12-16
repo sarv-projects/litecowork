@@ -1263,12 +1263,23 @@ Artifact reference becomes visible. Expired temporary chunks are garbage-collect
   `artifact_export_receipts` (immutable export receipts for `LOCAL_OWNER_SELECTED_FILE`)
   and nullable `Artifact` source Conversation columns (`source_conversation_id`,
   `source_message_id`) with origin-pair guard triggers.
+- migration 41 (`schemas/sqlite-v41.sql`, Feature 005 P0-06; wired 2026-12-13) - adds
+  `pending_plan_proposals` (staged plan proposals consumed exactly once by initial-plan
+  acceptance, incarnation-bound, backup-excluded).
+- migration 42 (`schemas/sqlite-v42.sql`, Feature 005; wired 2026-12-15) -
+  replaces the v9 blanket Verified-Evidence admission block: VERIFIED Evidence
+  is admitted only when bound to a RUNNING VerificationRun on the same Task
+  whose verifier_kind matches the Evidence producer, and legalizes
+  RUNNING → PASSED in the verification-run transition guard. OBSERVED remains blocked.
+- migration 43 (`schemas/sqlite-v43.sql`, Feature 015 T02; wired 2026-12-16) -
+  adds `task_control_requests` and `task_resume_packets` for pause/resume/
+  steering coordination records (routes/services land in later 015 tasks).
 - each applied migration records a SHA-256 checksum of its exact embedded SQL bytes and
   the schema-object fingerprint at that migration boundary. Reopening verifies every
   recorded migration name/source checksum and compares the active schema version's
   fingerprint with the current non-internal `sqlite_master` objects; historical
   fingerprints are retained because later migrations intentionally add schema objects.
-  The current wired schema version is 40, so the v40 fingerprint is checked against the full
+  The current wired schema version is 43, so the v43 fingerprint is checked against the full
   current schema. Missing migration records, changed
   source checksums, or changed current schema fail closed.
 - a clean install applies migration 1, writes its migration row, and advances

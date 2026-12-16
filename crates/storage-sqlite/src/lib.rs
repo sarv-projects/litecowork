@@ -252,7 +252,8 @@ const SQLITE_V39_DDL: &str = include_str!("../../../docs/schemas/sqlite-v39.sql"
 const SQLITE_V40_DDL: &str = include_str!("../../../docs/schemas/sqlite-v40.sql");
 const SQLITE_V41_DDL: &str = include_str!("../../../docs/schemas/sqlite-v41.sql");
 const SQLITE_V42_DDL: &str = include_str!("../../../docs/schemas/sqlite-v42.sql");
-const SCHEMA_VERSION: i64 = 42;
+const SQLITE_V43_DDL: &str = include_str!("../../../docs/schemas/sqlite-v43.sql");
+const SCHEMA_VERSION: i64 = 43;
 const V3_SCHEMA_VERSION: i64 = 3;
 const V4_SCHEMA_VERSION: i64 = 4;
 const V5_SCHEMA_VERSION: i64 = 5;
@@ -293,6 +294,7 @@ const V39_SCHEMA_VERSION: i64 = 39;
 const V40_SCHEMA_VERSION: i64 = 40;
 const V41_SCHEMA_VERSION: i64 = 41;
 const V42_SCHEMA_VERSION: i64 = 42;
+const V43_SCHEMA_VERSION: i64 = 43;
 
 /// Fail closed unless Runtime passed a structural IsolationAttestation proof that
 /// matches the planning session identity and reports all four dimensions ENFORCED
@@ -369,6 +371,7 @@ const V39_MIGRATION_NAME: &str = "context_attachments_retrieval_receipts_v39";
 const V40_MIGRATION_NAME: &str = "artifact_conversation_origin_export_receipts_v40";
 const V41_MIGRATION_NAME: &str = "pending_plan_proposals_v41";
 const V42_MIGRATION_NAME: &str = "verifier_evidence_admission_v42";
+const V43_MIGRATION_NAME: &str = "task_control_storage_v43";
 #[cfg(test)]
 const MIGRATION_NAME: &str = V1_MIGRATION_NAME; // version-one compatibility for schema baseline assertions
 const STATE_MEDIA_TYPE: &str = "application/vnd.litecowork.aggregate-state+json";
@@ -23178,7 +23181,8 @@ fn migrate_with_failpoint(
         verify_migration_record(connection, 39, V39_MIGRATION_NAME, SQLITE_V39_DDL, false)?;
         verify_migration_record(connection, 40, V40_MIGRATION_NAME, SQLITE_V40_DDL, false)?;
         verify_migration_record(connection, 41, V41_MIGRATION_NAME, SQLITE_V41_DDL, false)?;
-        verify_migration_record(connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, true)?;
+        verify_migration_record(connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, false)?;
+        verify_migration_record(connection, 43, V43_MIGRATION_NAME, SQLITE_V43_DDL, true)?;
         return Ok(());
     }
 
@@ -24109,7 +24113,38 @@ fn migrate_with_failpoint(
             "migration stopped at unexpected schema version {current_version}"
         )));
     }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V42_SCHEMA_VERSION {
+        migrate_task_control_storage(connection, failpoint)?;
+    } else if current_version != V43_SCHEMA_VERSION {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
     Ok(())
+}
+
+/// Version forty-three adds Feature 015 task-control storage (015-T02).
+fn migrate_task_control_storage(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    transaction
+        .execute_batch(SQLITE_V43_DDL)
+        .map_err(map_database_error)?;
+    fail_if(failpoint, Failpoint::DuringV43Migration)?;
+    record_migration(&transaction, 43, V43_MIGRATION_NAME, SQLITE_V43_DDL)?;
+    transaction
+        .pragma_update(None, "user_version", V43_SCHEMA_VERSION)
+        .map_err(map_database_error)?;
+    validate_schema(&transaction)?;
+    transaction.commit().map_err(map_database_error)?;
+    validate_schema(connection)
 }
 
 /// Version thirty-eight allows connector READ Invocations to DISPATCH without Effect.
@@ -25702,6 +25737,7 @@ enum Failpoint {
     DuringV40Migration,
     DuringV41Migration,
     DuringV42Migration,
+    DuringV43Migration,
     AfterAggregate,
     AfterSequence,
     AfterEvent,

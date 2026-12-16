@@ -598,6 +598,29 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ConversationTurnActivityPage'}
         default: {$ref: '#/components/responses/Error'}
+  /conversations/{conversationId}/turns/{turnId}/context-used:
+    get:
+      tags: [conversations]
+      operationId: getConversationTurnContextUsed
+      description: >-
+        Served (read-only, Feature 003 T12). Returns the Context Used projection
+        for one turn from committed ContextAttachments and the retrieval
+        receipt only — never bare search snippets. Receipt is null when no
+        grounded retrieval was admitted for the turn; attachments are the
+        exact pinned revisions admitted with the turn.
+      parameters:
+      - {$ref: '#/components/parameters/ConversationId'}
+      - name: turnId
+        in: path
+        required: true
+        schema: {type: string}
+      responses:
+        '200':
+          description: Committed context for the turn
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ContextUsedView'}
+        default: {$ref: '#/components/responses/Error'}
   /conversations/{conversationId}/turns/{turnId}/permissions:
     get:
       tags: [conversations]
@@ -912,6 +935,60 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/CommandReceipt'}
         default: {$ref: '#/components/responses/Error'}
+  /tasks/{taskId}/steering:
+    post:
+      tags: [tasks]
+      operationId: steerTask
+      description: >-
+        Accepted target interface (not yet in source; Feature 015 T05).
+        Typed steering only; CHAT_ONLY records a note for the lead and cannot
+        approve, mutate the TaskSpec, write Effects, or settle host state.
+        TASK_SPEC_CHANGE creates an immutable sibling TaskSpecRevision and
+        never mutates a running Attempt's pinned revision.
+      parameters: [{$ref: '#/components/parameters/TaskId'}, {$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/IfMatch'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SteerTaskRequest'}
+      responses:
+        '202':
+          description: Steering recorded; any spec change is a new immutable revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CommandReceipt'}
+        default: {$ref: '#/components/responses/Error'}
+  /tasks/{taskId}/activity:
+    get:
+      tags: [tasks]
+      operationId: listTaskActivity
+      description: >-
+        Accepted target interface (not yet in source; Feature 015 T13).
+        Owner-recorded Task activity timeline page; no inferred progress,
+        percentages, or presence.
+      parameters: [{$ref: '#/components/parameters/TaskId'}, {$ref: '#/components/parameters/Cursor'}, {$ref: '#/components/parameters/Limit'}]
+      responses:
+        '200':
+          description: Task activity page
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskActivityPage'}
+        default: {$ref: '#/components/responses/Error'}
+  /tasks/{taskId}/workers:
+    get:
+      tags: [tasks]
+      operationId: listTaskWorkers
+      description: >-
+        Accepted target interface (not yet in source; Feature 015 T08/T13).
+        Lead, child, and verifier workers projected from owner records only.
+      parameters: [{$ref: '#/components/parameters/TaskId'}, {$ref: '#/components/parameters/Cursor'}, {$ref: '#/components/parameters/Limit'}]
+      responses:
+        '200':
+          description: Task workers page
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TaskWorkersPage'}
+        default: {$ref: '#/components/responses/Error'}
   /tasks/{taskId}/steps/{stepId}/recover:
     post:
       tags: [tasks]
@@ -995,6 +1072,35 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ProposedPlanResponse'}
+        '503': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /tasks/{taskId}/planning-sessions:
+    post:
+      tags: [tasks]
+      operationId: startTaskPlanning
+      description: >-
+        Served (Feature 005 T05/T10). Starts one qualified native planning turn
+        for the exact Task version pinned by If-Match: isolation proof and
+        planning preflight blockers refuse before any session row exists;
+        on success the completed native output is staged as the pending
+        proposal and returned in the ProposedPlanResponse shape (201).
+        Owner Accept remains the separate submitTaskPlan operation.
+      parameters:
+      - {$ref: '#/components/parameters/TaskId'}
+      - {$ref: '#/components/parameters/IdempotencyKey'}
+      - {$ref: '#/components/parameters/IfMatch'}
+      responses:
+        '201':
+          description: Planning turn completed and proposal staged
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: [no-store]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ProposedPlanResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /tasks/{taskId}/plan-revisions:
     get:
@@ -1320,7 +1426,6 @@ paths:
         Markdown is canonicalized by the pinned B-21 adapter before staging.
         Other create sources and ConversationOrigin remain refuse-closed.
       parameters:
-      - {$ref: '#/components/parameters/WorkspaceId'}
       - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
@@ -1999,7 +2104,13 @@ paths:
     post:
       tags: [runtime-lifecycle]
       operationId: requestLocalRuntimeStop
-      description: Target-only until Task/Attempt, Effect, lease and local service-reference settlement is proven. Authenticated, idempotent, If-Match on the current incarnation version. Admission is fenced before DRAINING; STOPPED is never reported while any settlement item is unsettled or UNKNOWN.
+      description: >-
+        Served. Authenticated, idempotent, If-Match on the current incarnation version. Gates on the durable
+        stop preview: durable BLOCKED work refuses for every drain_choice (202 accepted=false); an
+        UNKNOWN preview (no live-work observer yet) refuses except STOP_ANYWAY, whose 202 receipt
+        records the RUNTIME_QUIESCENCE_UNKNOWN blocker. Accepted stops signal the lifecycle drain,
+        which fences admission before persisting DRAINING; STOPPED is reached only after admitted
+        handlers settle within their bound.
       security: [{operatorAuth: []}]
       parameters: [{$ref: '#/components/parameters/IdempotencyKey'}, {$ref: '#/components/parameters/IfMatch'}]
       requestBody:
@@ -6580,8 +6691,16 @@ components:
     ProposedPlanStep:
       type: object
       additionalProperties: false
-      required: [title, objective, dependencies]
+      required: [title, objective, dependencies, required_capabilities, acceptance_criteria]
       properties:
+        required_capabilities:
+          type: array
+          maxItems: 32
+          items: {$ref: '#/components/schemas/CapabilityRequirement'}
+        acceptance_criteria:
+          type: array
+          maxItems: 32
+          items: {$ref: '#/components/schemas/AcceptanceCriterion'}
         title: {type: string, minLength: 1, maxLength: 512}
         objective: {type: string, minLength: 1, maxLength: 16384}
         logical_key: {type: [string, 'null'], maxLength: 128}
@@ -6591,13 +6710,28 @@ components:
     ProposedPlanResponse:
       type: object
       additionalProperties: false
-      required: [items]
+      required: [items, task_spec_revision, agent_session_id, proposal_digest]
+      allOf:
+      - if:
+          properties: {items: {maxItems: 0}}
+        then:
+          properties:
+            task_spec_revision: {type: 'null'}
+            agent_session_id: {type: 'null'}
+            proposal_digest: {type: 'null'}
+        else:
+          properties:
+            task_spec_revision: {type: integer}
+            agent_session_id: {type: string, minLength: 1, pattern: '\S'}
+            proposal_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$'}
       properties:
         items:
           type: array
+          maxItems: 100
           items: {$ref: '#/components/schemas/ProposedPlanStep'}
         task_spec_revision: {type: [integer, 'null'], minimum: 1}
         agent_session_id: {type: [string, 'null']}
+        proposal_digest: {type: [string, 'null'], pattern: '^sha256:[a-f0-9]{64}$'}
     PlanRevision:
       type: object
       required: [task_id, revision, task_spec_revision, produced_by_agent_session_id, steps, created_at]
@@ -6615,9 +6749,10 @@ components:
     SubmitPlanRequest:
       type: object
       additionalProperties: false
-      required: [task_spec_revision, steps]
+      required: [task_spec_revision, proposal_digest, steps]
       properties:
         task_spec_revision: {type: integer, minimum: 1, description: Must equal the current TaskSpec revision and the producer's authorized planning scope.}
+        proposal_digest: {type: string, pattern: '^sha256:[a-f0-9]{64}$', description: Digest returned by getTaskProposedPlan; binds acceptance to the exact proposal reviewed by the owner.}
         steps:
           type: array
           minItems: 1
@@ -6814,6 +6949,44 @@ components:
         entity_ref: {type: string}
         accepted_at: {type: string, format: date-time}
         correlation_id: {type: string}
+    TaskActivityPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/TaskActivityItem'}
+        next_cursor: {type: ['string', 'null']}
+    TaskActivityItem:
+      type: object
+      additionalProperties: false
+      required: [activity_id, task_id, kind, status, created_at]
+      properties:
+        activity_id: {type: string, minLength: 1}
+        task_id: {type: string, minLength: 1}
+        kind: {type: string, minLength: 1}
+        status: {type: string, minLength: 1}
+        created_at: {type: string, format: date-time}
+    TaskWorkersPage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/TaskWorkerItem'}
+        next_cursor: {type: ['string', 'null']}
+    TaskWorkerItem:
+      type: object
+      additionalProperties: false
+      required: [worker_id, kind, status]
+      properties:
+        worker_id: {type: string, minLength: 1}
+        kind: {type: string, enum: [LEAD, CHILD, VERIFIER]}
+        attempt_id: {type: ['string', 'null']}
+        agent_binding_id: {type: ['string', 'null']}
+        status: {type: string, minLength: 1}
     AdmitTaskAttemptRequest:
       type: object
       additionalProperties: false
@@ -8249,6 +8422,58 @@ components:
           type: array
           maxItems: 200
           items: {$ref: '#/components/schemas/ConversationTurnActivityRecord'}
+    ContextUsedView:
+      type: object
+      additionalProperties: false
+      required: [receipt, attachments]
+      properties:
+        receipt:
+          anyOf:
+          - {$ref: '#/components/schemas/RetrievalReceiptRecord'}
+          - {type: 'null'}
+        attachments:
+          type: array
+          items: {$ref: '#/components/schemas/ContextAttachmentRecord'}
+    RetrievalReceiptRecord:
+      type: object
+      additionalProperties: false
+      required: [retrieval_receipt_id, workspace_id, conversation_id, turn_id, query_digest, provider_id, cited_revisions, outcome, created_at, idempotency_key]
+      properties:
+        retrieval_receipt_id: {type: string}
+        workspace_id: {type: string}
+        conversation_id: {type: string}
+        turn_id: {type: string}
+        query_digest: {type: string}
+        provider_id: {type: string}
+        cited_revisions:
+          type: array
+          items: {$ref: '#/components/schemas/CitedRevision'}
+        outcome: {type: string, enum: [GROUNDED, INSUFFICIENT_EVIDENCE, PROVIDER_UNAVAILABLE]}
+        created_at: {type: string}
+        idempotency_key: {type: string}
+    CitedRevision:
+      type: object
+      additionalProperties: false
+      required: [resource_id, resource_revision_id]
+      properties:
+        resource_id: {type: string}
+        resource_revision_id: {type: string}
+    ContextAttachmentRecord:
+      type: object
+      additionalProperties: false
+      required: [context_attachment_id, workspace_id, conversation_id, turn_id, resource_id, resource_revision_id, content_digest, root_id, retrieval_receipt_id, created_at, idempotency_key]
+      properties:
+        context_attachment_id: {type: string}
+        workspace_id: {type: string}
+        conversation_id: {type: string}
+        turn_id: {type: string}
+        resource_id: {type: string}
+        resource_revision_id: {type: string}
+        content_digest: {type: string}
+        root_id: {type: ['string', 'null']}
+        retrieval_receipt_id: {type: ['string', 'null']}
+        created_at: {type: string}
+        idempotency_key: {type: string}
     ConversationTurnActivityRecord:
       type: object
       required: [turn_id, retry_ordinal, conversation_id, sequence, kind, status, call_ref, label, created_at]
@@ -9511,6 +9736,7 @@ components:
         query: {type: string, minLength: 1, maxLength: 2048}
         scope:
           type: array
+          minItems: 1
           maxItems: 200
           items: {$ref: '#/components/schemas/AuthorizedResourceRef'}
         maxResults: {type: integer, minimum: 1, maximum: 20}
@@ -9525,6 +9751,20 @@ components:
         contentDigest: {type: string, pattern: '^sha256:[0-9a-f]{64}$'}
     GroundedRetrievalResponse:
       type: object
+      allOf:
+      - if:
+          properties: {status: {const: GROUNDED}}
+        then:
+          properties: {citations: {minItems: 1}}
+        else:
+          properties: {citations: {maxItems: 0}}
+      - if:
+          properties: {status: {const: INSUFFICIENT_EVIDENCE}}
+        then:
+          required: [insufficientReason]
+          properties: {insufficientReason: {type: string}}
+        else:
+          properties: {insufficientReason: {type: 'null'}}
       additionalProperties: false
       required: [requestId, workspaceId, status, provider, citations, scannedCandidates, truncated]
       properties:

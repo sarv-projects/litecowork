@@ -93,6 +93,9 @@ pub const BACKUP_EXCLUDED_TABLES: &[&str] = &[
     "agent_credential_submission_receipts",
     // Runtime-local device-auth staging (opaque SecretRef IDs only; never Workspace truth).
     "auth_attempts",
+    // Incarnation-bound staged plan proposals (pre-Accept only; consumed rows
+    // are local acceptance evidence, never portable Workspace truth).
+    "pending_plan_proposals",
     "agent_installation_observations",
     "agent_lifecycle_operations",
     "agent_registry_cache",
@@ -400,6 +403,14 @@ pub const BACKUP_WORKSPACE_SCOPED_TABLES: &[BackupWorkspaceTable] = &[
     },
     BackupWorkspaceTable {
         table: "task_spec_revisions",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "task_control_requests",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "task_resume_packets",
         filter: BackupWorkspaceFilter::Column("workspace_id"),
     },
     BackupWorkspaceTable {

@@ -1,5 +1,7 @@
 # Operator API
 
+See the [local implementation queue](IMPLEMENTATION-QUEUE.md) and [delivery checks](DELIVERY-CONTRACT.md) for outstanding work and separate holds.
+
 This is a logical API contract. Transport binding may be local IPC for desktop and HTTP/WebSocket remotely.
 
 The remote HTTP command representation is described by
@@ -7,6 +9,27 @@ The remote HTTP command representation is described by
 Local IPC maps to the same commands and schemas; it is not allowed to call storage or
 domain internals directly. Mesh, Agent, LiteSPM, and Environment-provider methods are not
 Operator API methods.
+
+## Task plan proposal review and submission
+
+`GET /v1/tasks/{task_id}/proposed-plan` is an owner-scoped, read-only projection. A live
+proposal includes its ordered Steps, TaskSpec revision, producer session ID, and
+`proposal_digest` (`sha256:` followed by 64 lowercase hexadecimal characters). The
+digest covers the complete staged Runtime-local record, including the Workspace/Task,
+Runtime incarnation, producer session, TaskSpec revision, validity window and all Step
+content. An absent or expired proposal returns empty items with null metadata. The UI
+treats the digest as an opaque review token; it grants no producer or execution authority.
+
+`POST /v1/tasks/{task_id}/plan-revisions` requires that digest in
+`SubmitPlanRequest`. The daemon verifies the digest against the current unexpired
+proposal and compares every submitted Step field in order, including logical keys,
+dependencies, capability requirements and acceptance criteria. Missing/expired or
+replaced content conflicts; malformed digest or body is rejected. This is only a
+preflight guard: a valid request still returns 503 until a trusted TASK_PLANNING producer
+and qualified isolation admission are available. When enabled, the digest/current-record
+check must be repeated inside the same SQLite transaction that commits the PlanRevision,
+Steps, events, receipt and proposal consumption, alongside current Task version/spec and
+producer-session/lease checks. Never enable UI Accept solely because a proposal was read.
 
 ## Conventions
 
@@ -305,6 +328,8 @@ POST /v1/conversations/{id}/turns
 POST /v1/conversations/{id}/turns/{turn_id}/retry
 POST /v1/conversations/{id}/turns/{turn_id}/cancel
 GET  /v1/conversations/{id}/turns/{turn_id}/activity?retry_ordinal=
+GET  /v1/conversations/{id}/turns/{turn_id}/context-used
+POST /v1/tasks/{id}/planning-sessions
 GET  /v1/conversations/{id}/messages?cursor=
 GET  /v1/conversations/{id}/presentation?cursor=&limit=
 GET  /v1/rich-presentations/{presentation_id}
@@ -319,6 +344,9 @@ Turn submit reauthorizes `resource_refs` and `RESOURCE` blocks: only same-Worksp
 `GET .../turns/{turn_id}/activity` is SERVED (read-only): bounded, ordered REPORTED activity
 observations (tool, file, permission, todo, step) the native agent said it performed, so the UI can
 rebuild activity cards after restart. They are never Effects, receipts or grants (001-T25, AC-029).
+`GET .../turns/{turn_id}/context-used` is SERVED (read-only, 003-T12): the Context Used projection
+for one turn from committed ContextAttachments and the retrieval receipt only (`ContextUsedView`);
+`receipt` is null when no grounded retrieval was admitted. Cross-Workspace reads hide existence (404).
 
 The context package builder, SQLite turn-prefix reader, STARTING reservation,
 `activate_conversation_agent_session`, atomic final-response writer, durable dispatch
@@ -474,6 +502,9 @@ POST /v1/tasks/{id}/steer
 POST /v1/tasks/{id}/lead-agent
 POST /v1/tasks/{id}/pause
 POST /v1/tasks/{id}/resume
+POST /v1/tasks/{id}/steering
+GET  /v1/tasks/{id}/activity
+GET  /v1/tasks/{id}/workers
 POST /v1/tasks/{id}/cancel
 POST /v1/tasks/{id}/steps/{step_id}/recover
 GET  /v1/tasks/{id}/steps/{step_id}/execution-dependencies
@@ -482,6 +513,7 @@ POST /v1/tasks/{id}/attempts/{attempt_id}/return-control
 POST /v1/tasks/{id}/spec-revisions
 GET  /v1/tasks/{id}/spec-revisions
 POST /v1/tasks/{id}/plan-revisions
+GET  /v1/tasks/{id}/proposed-plan
 GET  /v1/tasks/{id}/plan-revisions
 GET  /v1/tasks/{id}/steps
 GET  /v1/tasks/{id}/attempts
@@ -544,7 +576,19 @@ history in revision order.
 
 `POST /v1/tasks/{id}/lead-agent` requires the selected Workspace, authenticated owner, `Idempotency-Key`, and `If-Match` with the expected Task version. Its body is `{ expected_task_spec_revision, target_agent_binding_id }`. The route atomically changes the Task's assigned lead, increments its aggregate version, appends `task.lead_agent.changed.v1`, and commits an exact replay receipt; it does not rewrite the immutable TaskSpec preference. The current local implementation accepts handoff only while the Task is `READY`, before a Plan or live planning session, and after Attempts and Effects settle. The selected binding must be enabled and lead-eligible in the same Workspace. The response reports the committed from/to bindings, pinned spec revision, aggregate version, and whether the response was replayed. A stale Task or changed-payload key returns `409`; an unsafe boundary or ineligible target fails closed. Policy failover handoff and active execution drain remain unavailable until their durable observations and recovery path are integrated.
 
-`POST /v1/tasks/{id}/plan-revisions` accepts a `SubmitPlanRequest` and returns a
+The owner reads `GET /v1/tasks/{id}/proposed-plan` through the desktop
+`get_task_proposed_plan` bridge. HTTP 200 carries either the full proposal
+(ordered steps, positive Task spec revision, producing AgentSession and `proposal_digest`) or empty
+`items` and null metadata for an absent or expired proposal. HTTP 503
+`DEPENDENCY_UNAVAILABLE` indicates an unavailable store or failed read.
+Discard malformed projections as a unit. Keep attempt history visible on
+lookup failure and offer retry. Never substitute previously displayed steps.
+
+The POST endpoint is mounted and performs digest and exact-Step preflight, but is intentionally fail-closed: a matching owner-reviewed proposal still receives 503 until a trusted producer, SQLite-backed proposal persistence/atomic consumption and planning-isolation admission are qualified. The desktop Accept control stays disabled. The digest check is only a Runtime-file preflight and does not serialize against concurrent replacement inside SQLite; it must not be treated as acceptance. No submission is accepted
+until planning isolation admission is available. Desktop Accept
+stays disabled even when a current proposal exists.
+
+`POST /v1/tasks/{id}/plan-revisions` is intended to accept a `SubmitPlanRequest` and return a
 `PlanAcceptance` with HTTP `201`. It requires the authenticated Workspace context,
 `Idempotency-Key`, and `If-Match` containing the expected Task aggregate version. The
 body's `task_spec_revision` must equal the current TaskSpec head. The authenticated
@@ -553,7 +597,7 @@ to a current lead execution Attempt's active AgentSession and valid lease. Produ
 are derived from that trusted context and are not accepted as caller-supplied authority;
 an owner credential cannot impersonate a planner by naming its AgentSession or Attempt.
 
-The request includes `task_spec_revision`, a non-empty `steps` array of `PlannedStep`
+The request includes `task_spec_revision`, required `proposal_digest` (the opaque SHA-256 token returned by the proposed-plan read), a non-empty `steps` array of `PlannedStep`
 values, and optional `reason_for_revision`. Each proposed step has a unique `logical_key`;
 TaskService allocates durable Step IDs and maps dependencies from logical keys in the
 same transaction. Stale Task versions return HTTP `409` with typed `STALE_TASK_VERSION`; a stale
@@ -572,11 +616,11 @@ pass current preconditions and producer revalidation. Successful acceptance atom
 `step.created.v1` per materialized Step, and applicable Step status-change events for
 superseded/cancellation-requested Steps.
 
-Implementation status: the POST contract is specified but the current Operator router
-does not expose it yet. `operatorAuth` currently authenticates the Workspace owner but
+Implementation status (2026-12-13): the POST contract is mounted. The handler validates the digest and exact current Runtime-local proposal before it fails closed. The mounted Operator route
+does not yet establish a producer-scoped AgentSession/Attempt assertion. `operatorAuth` currently authenticates the Workspace owner but
 does not establish a producer-scoped AgentSession/Attempt assertion. Until the trusted
 agent-session gateway supplies that context, the route must not be wired to accept a
-body-supplied producer ID. The current Rust work is an internal initial-plan
+body-supplied producer ID. The existing SQLite TaskStore acceptance primitive is not yet called by the mounted Operator route; it is an internal initial-plan
 TaskService/SQLite seam only.
 
 TaskSpec creation accepts an optional non-null `lead_failover_policy`; omission resolves
@@ -1628,18 +1672,20 @@ GET  /v1/capabilities/local-models
 
 `POST /v1/resources/retrieval` requires the selected Workspace header and the
 authenticated Workspace owner. The body is closed and carries `query`, an optional
-`scope` of authorized Resource references, an optional `max_results`, and an optional
-`request_id`. An absent `scope` means every `ACTIVE` Resource of the selected Workspace;
+`scope` of authorized Resource references, an optional `maxResults`, and an optional
+`requestId`. An absent `scope` means every `ACTIVE` Resource of the selected Workspace;
 an explicitly empty scope is refused, so an empty list can never widen the request.
 The response is one of three truthful states. `GROUNDED` carries citations, and every
-citation names the exact `resource_id`, `resource_revision_id`, and `content_digest` of
+citation names the exact `resourceId`, `resourceRevisionId`, and `contentDigest` of
 the immutable revision the segment was read from, plus an exact UTF-8 byte locator.
 `INSUFFICIENT_EVIDENCE` carries no citation and a typed reason
-(`NO_AUTHORIZED_MATCH` or `PINNED_REVISION_NOT_INDEXED`); no response shape reports a
+(`NO_AUTHORIZED_MATCH`, `PINNED_REVISION_NOT_INDEXED`, `EMPTY_SCOPE` or `ALL_CANDIDATES_REVOKED`); no response shape reports a
 claim without a source reference. `PROVIDER_UNAVAILABLE` reports that no qualified
 provider could serve the request, with a reason code, and never falls back to a cloud
 provider. The route is `no-store`, appends no event, receipt, Invocation, Effect, or
 Artifact, and changes no Resource history.
+
+Only INSUFFICIENT_EVIDENCE may carry a non-null insufficientReason. Only GROUNDED may contain citations and it requires at least one. A supplied scope contains 1 to 200 entries. See `scripts/test_grounding_response.py`.
 
 Core owns Resource scope, revision, provenance, authorization, and deletion. The
 served provider is the deterministic local lexical index over the Core-owned encrypted
@@ -2407,19 +2453,22 @@ oldest frames and sees a sequence gap); `rich.draft` is not emitted yet. This im
 above.
 
 While a Conversation turn is active, the stream may also deliver bounded transient
-`turn.delta` frames containing `conversation_id`, `turn_id`, `retry_ordinal`, a monotonic
-`sequence` within that retry, and coalesced text delta. The server advertises/enforces a
+`turn.delta` frames containing `conversation_id`, `turn_id`, `retry_ordinal`, the
+LiteCowork `agent_session_id` of the attempt, a monotonic `sequence` within that retry,
+and coalesced text delta. The server advertises/enforces a
 finite maximum frame size and applies backpressure; it does not emit one frame per model
 token. These frames are not domain events, durable messages, or replicated content. A committed
 `ConversationMessage` supersedes them. Failed turns do not promote partial deltas to a saved
-answer; reconnect obtains the current projection and ignores duplicate, stale-sequence, or
-already-settled turn frames. They never contain hidden reasoning, SecretStore bytes,
+answer; reconnect obtains the current projection and ignores duplicate, stale-sequence,
+foreign-session, or already-settled turn frames. They never contain hidden reasoning, SecretStore bytes,
 authorization material, or arbitrary executable UI payloads; standard output safety and
 redaction policy still applies.
 If the adapter cannot replay a sequence gap, the Operator discards the partial text and
 waits for the committed message rather than concatenating across missing content.
 `turn.settled` may clear a transient turn only when it identifies the selected Workspace,
-Conversation, turn, and retry ordinal; a committed message ID means the durable message is
+Conversation, turn, retry ordinal, and `agent_session_id`; an optional closed
+`recovery_state: "STOP_UNCONFIRMED"` marks a Stop whose provider quiescence was never
+observed (the durable turn remains `CANCEL_REQUESTED`, never fabricated `CANCELLED`); a committed message ID means the durable message is
 available in the committed Conversation projection. It is a presentation control frame,
 not a DomainEvent.
 Optional `rich.draft` frames use a separate bounded ephemeral frame schema and bind the
@@ -2539,3 +2588,12 @@ remain the truthful shipped logical API subset.
 ## V1 detailed design integration — 2026-10-12
 
 The V1 design describes candidate functions and event families in V1-FUNCTION-FILE-CATALOG.md, NATIVE-COMPOSER-LLD.md, CHROME-BROWSER-LLD.md and V1-WORKFLOW-EVENT-LLD.md. They are NOT automatically Operator routes. Promotion requires exact OpenAPI schema, auth/Workspace scope, expected version, requestId, error taxonomy, real handler, durable outbox/receipt and compatibility fixtures. In particular, a browser Take control click cannot assume a served browser-control endpoint until implemented.
+
+
+## December 12 review — proposed checks
+
+The local authenticated Discover projection at `GET /v1/discover/agents/onboarding` is mounted outside OpenAPI in `apps/litecoworkd/src/discover_operator.rs`. Track promotion under 002 after response, error, auth and compatibility review. Catalog visibility confers no install or dispatch rights.
+
+## Q02 review metadata
+
+Staging and owner lookup preserve required_capabilities and acceptance_criteria per step, including resource scope and evidence requirements. Each array is required even when empty and bounded to 32 entries. Older incomplete local records require a fresh proposal. The desktop displays requirement summaries, operation IDs and mandatory or optional criteria, and retains nested values through request conversion. It does not grant these capabilities. The server must compare authoritative scope and fresh producer proof before enabling acceptance. Full scoped approval and planning isolation remain open.

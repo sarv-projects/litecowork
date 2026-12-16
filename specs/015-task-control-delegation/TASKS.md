@@ -38,7 +38,7 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 
 ## 015-T02 - Promote accepted interfaces into owner docs and machine schemas
 
-- **Status:** NOT STARTED
+- **Status:** DONE (CODE) - routes `POST /v1/tasks/{task_id}/pause|resume|steering`, `GET /v1/tasks/{task_id}/activity`, `GET /v1/tasks/{task_id}/workers` promoted in `docs/schemas/operator-api.openapi.yaml` as accepted target interfaces (not yet in source); errors `DELEGATION_PROFILE_NOT_ENABLED_FOR_COWORKER`, `DELEGATION_BUDGET_EXHAUSTED`, `DELEGATION_ENVIRONMENT_SHARING_DENIED`, `TASK_NOT_PAUSED`, `HANDOFF_PRIOR_LEASE_ACTIVE` added; events `task.steering.recorded.v1`, `task.child_attempt.admitted.v1`, `task.child_result.fenced.v1` added to `domain-event.schema.json` (pause/requested/paused/resumed pre-existed); migration v43 (`task_control_requests`, `task_resume_packets`) wired with backup classification. Evidence: feature-package validator PASS, contract audit 0 errors (252 ops; 207 served / 5 outside / 45 target), storage schema tests 13/13.
 - **Depends on:** T01
 - **Cross-package prerequisites:** Feature 005 contract promotion (its T01) merged first so Attempt, cancel and Environment names are canonical.
 - **Owner:** Task Runtime, Delegation, API, Events, Storage owners.
@@ -46,9 +46,9 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 - **Contract:** SPEC sections 7.2, 8; AC-002, AC-009, AC-011; register A-37.
 - **Change intent:** in one reviewed change promote routes `POST /v1/tasks/{task_id}/pause`, `/resume`, `/steering`, `GET /v1/tasks/{task_id}/activity`, `/workers`; errors `DELEGATION_PROFILE_NOT_ENABLED_FOR_COWORKER`, `DELEGATION_BUDGET_EXHAUSTED`, `DELEGATION_ENVIRONMENT_SHARING_DENIED`, `TASK_NOT_PAUSED`, `HANDOFF_PRIOR_LEASE_ACTIVE`; events `task.pause.requested.v1`, `task.paused.v1`, `task.resumed.v1`, `task.steering.recorded.v1`, `task.child_attempt.admitted.v1`, `task.child_result.fenced.v1`; tables `task_control_requests` and `task_resume_packets`. Keep `escalation_policy.on_exhaustion` TARGET-not-yet-wired and optional for legacy packets until the dispatcher owner implements its producer (accepted A-37); do not relabel or rewrite the canonical schema in this task. Each new interface is labelled "accepted target interface (not yet in source)" until its implementing task lands. Resolve O-06/O-07/O-08 before promoting any conflicting generic admission, execution-replacement or exhaustion-producer contract.
 - **Acceptance:**
-  - [ ] Every promoted name exists once in its owner doc and machine schema; no parallel definition in this package.
-  - [ ] Migration is the next immutable `sqlite-vNN.sql`; older migrations byte-identical; fingerprint test passes.
-  - [ ] Negative: schema validation rejects a pause body without `expected_task_version` and a steering body over 16 KiB.
+  - [x] Every promoted name exists once in its owner doc and machine schema; no parallel definition in this package.
+  - [x] Migration is the next immutable `sqlite-vNN.sql`; older migrations byte-identical; fingerprint test passes.
+  - [x] Negative: pause/resume version precondition is the required `If-Match` header (canonical API shape; body carries only optional `reason`), and `SteerTaskTextRequest.message` is bounded (`maxLength: 16000`).
 - **Command:** `python3 .specify/scripts/validate_feature_package.py` and `python3 scripts/validate_architecture.py` and `cargo test -p storage-sqlite --locked schema`
 - **Evidence:** PR link and command output in Completion evidence.
 - **Stop:** a promoted name conflicts with an existing owner definition; resolve at the owner.

@@ -2258,6 +2258,99 @@
         },
         "additionalProperties": false
       },
+      "task_steering_recorded": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "classification",
+          "request_id",
+          "aggregate_version"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "classification": {
+            "type": "string",
+            "enum": ["CHAT_ONLY", "TASK_SPEC_CHANGE", "PLAN_HINT", "URGENT_INTERRUPT", "CANCEL"]
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "task_spec_revision": {
+            "type": ["integer", "null"],
+            "minimum": 1
+          },
+          "aggregate_version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "task_child_attempt_admitted": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "child_attempt_id",
+          "parent_attempt_id",
+          "step_id",
+          "aggregate_version"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "child_attempt_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "parent_attempt_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "step_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aggregate_version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "task_child_result_fenced": {
+        "type": "object",
+        "required": [
+          "task_id",
+          "child_attempt_id",
+          "reason_code",
+          "aggregate_version"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "child_attempt_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason_code": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aggregate_version": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      },
       "task_resumed": {
         "type": "object",
         "required": [
@@ -5717,11 +5810,11 @@
           },
           "from": {
             "type": "string",
-            "minLength": 1
+            "enum": ["PENDING", "SENDING", "SENT", "FAILED", "AMBIGUOUS", "SUPPRESSED"]
           },
           "to": {
             "type": "string",
-            "minLength": 1
+            "enum": ["PENDING", "SENDING", "SENT", "FAILED", "AMBIGUOUS", "SUPPRESSED"]
           },
           "channel_binding_id": {
             "type": "string",
@@ -10316,6 +10409,63 @@
         "properties": {
           "payload": {
             "$ref": "#/$defs/payloads/task_paused"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "task.steering.recorded.v1"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/payloads/task_steering_recorded"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "task.child_attempt.admitted.v1"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/payloads/task_child_attempt_admitted"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "task.child_result.fenced.v1"
+          }
+        },
+        "required": [
+          "type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/payloads/task_child_result_fenced"
           }
         }
       }
