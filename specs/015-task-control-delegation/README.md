@@ -1,7 +1,7 @@
 # 015 - Task Control and Heterogeneous Delegation
 
-- **Status:** IN_REVIEW - authored complete for owner review. User-delegated T22 permits only the TaskSpec policy-snapshot correction; it does not accept the whole SPEC or B-39.
-- **Revision:** 0.1 | **Updated:** 2026-11-20 | **Decision:** B-39 (first heterogeneous delegation pair and Environment sharing rule) ACCEPTED as proposed 2026-11-10 (A-62); whole-SPEC acceptance pending, package stays IN_REVIEW.
+- **Status:** IN_REVIEW - authored complete for owner review. User-delegated T22 permits only the TaskSpec policy-snapshot correction; it does not accept the whole SPEC or B-39. The 2026-12-16 USER-DELEGATED DECISION (register A-160) additionally authorizes T02+ implementation in dependency order; it does not accept the whole SPEC.
+- **Revision:** 0.1 | **Updated:** 2026-11-20 | **Decision:** B-39 (first heterogeneous delegation pair and Environment sharing rule) ACCEPTED as proposed 2026-11-10 (A-62); whole-SPEC acceptance pending, package stays IN_REVIEW; implementation T02+ directed 2026-12-16 (A-160), formal acceptance still pending.
 - **Implementation state (2026-11-20 source audit):** The checkout contains partial Rust admission, lead-change, result, escalation and verification foundations, plus served lead-binding change and read-only verification-runs routes. T22 now resolves, persists and projects the canonical snapshot through storage and Work details; its immutable migration v34 is wired. No Task-control or delegation producer/dispatch journey is integrated or qualified. Feature 015 migration v43 remains allocated for its separate control records. The T22 direction is user-delegated implementation scope, not whole-package acceptance.
 - **Owners:** Task Runtime, Delegation, Storage, Operator/API, Desktop UI (Work screen), Security/Trust and Product.
 - **Release rows:** Linux x86_64 first; Windows x64 UNAVAILABLE until Feature 005 B-35 qualifies.

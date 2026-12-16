@@ -1,6 +1,6 @@
 # Tasks - Task Control and Heterogeneous Delegation
 
-**Feature:** 015 | **Status:** IN_REVIEW - authored complete for owner review; implementation not authorized until owner acceptance (T01); tasks not started unless marked.
+**Feature:** 015 | **Status:** IN_REVIEW - authored complete for owner review; implementation T02+ authorized by USER-DELEGATED DECISION 2026-12-16 (register A-160); formal owner acceptance (T01) remains pending and is not claimed; tasks not started unless marked.
 **Spec revision:** 0.1 | **Release target:** V1 (release matrix rows: Windows x64 + OpenCode v2.0.32 first; Linux x64 second). For this package the Linux x64 row qualifies first because Task execution needs an attested Environment (B-17 rider); the Windows row stays UNAVAILABLE until Feature 005 B-35 qualifies.
 **Owners:** Task Runtime, Delegation, Storage, Operator/API, Desktop UI, Security/Trust, Product.
 
@@ -20,8 +20,8 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 
 ## 015-T01 - Owner acceptance of SPEC and blockers
 
-- **Status:** BLOCKED - B-39 accepted as proposed (2026-11-10); pending owner acceptance of this SPEC revision 0.1 (owner: repository owner, sarv-projects; Delegation and Product prepare the decision).
-- **DEFERRED/BLOCKED note:** Why: whole-SPEC acceptance of revision 0.1 is pending although B-39 is accepted. Unblocks when: owner reviews and accepts the SPEC. Test later at: decision only.
+- **Status:** DIRECTED (USER-DELEGATED DECISION RECORDED 2026-12-16, register A-160) - B-39 accepted as proposed (2026-11-10); implementation T02+ is authorized in dependency order; whole-SPEC formal owner acceptance of revision 0.1 remains pending (owner: repository owner, sarv-projects; Delegation and Product prepare the decision). This direction is not formal acceptance or ACCEPTED/LOCKED status.
+- **DEFERRED/BLOCKED note (superseded for implementation by A-160 direction):** Why: whole-SPEC acceptance of revision 0.1 is pending although B-39 is accepted. Unblocked for implementation by the 2026-12-16 USER-DELEGATED DECISION; formal acceptance remains a separate gate. Test later at: decision only.
 - **Depends on:** NONE
 - **Cross-package prerequisites:** Feature 005 accepted (done 2026-11-09); Feature 005 B-35 decision is separate and does not block acceptance of this package.
 - **Owner:** Product, Delegation; decision by the repository owner.
@@ -31,7 +31,7 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 - **Acceptance:**
   - [ ] Owner decision on B-39 recorded with date and any rider.
   - [ ] SPEC, WIRING, README, PLAN, DATA-MODEL, RESEARCH and contracts banners updated together; validator PASS.
-  - [ ] Negative: no task below starts implementation while this task is BLOCKED.
+  - [ ] Negative: no task below starts implementation while this task is BLOCKED (the A-160 delegated direction supersedes the BLOCKED implementation gate for T02+ only; formal acceptance remains pending).
 - **Command:** `python3 .specify/scripts/validate_feature_package.py`
 - **Evidence:** owner decision reference in SPEC section 5; register row for B-39 closed by the orchestrator.
 - **Stop:** owner rejects or changes B-39; revise SPEC and re-run review before any other task.
