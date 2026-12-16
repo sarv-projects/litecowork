@@ -72,7 +72,7 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 
 ## 015-T04 - Pause and resume: storage, domain and quiescence
 
-- **Status:** NOT STARTED - no `request_pause`/`resume` in source; error codes exist.
+- **Status:** LANDED (storage+service+routes) 2026-12-16 under A-160 delegation; spawned-daemon IPC/DB journey leg passes. O-06 Attempt-stop quiescence remains a ceiling (natural lease release only).
 - **Depends on:** T01, T03
 - **Cross-package prerequisites:** O-06 owner-directed generic Task Runtime Attempt/session execution-control seam from Feature 005 revision 1.1; cross-owner review and Feature 015 acceptance are pending. Feature 005 T08 specifies `admit_file_write` only for one bounded file-write Effect and T11 cancels/quiesces that path. The generic provider-session interface and lifecycle must be reviewed and implemented before this task.
 - **Owner:** Task Runtime, Storage.
@@ -90,7 +90,7 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 
 ## 015-T05 - Typed steering with sibling spec revisions
 
-- **Status:** NOT STARTED - `revise_saved_spec` in `crates/domain-task/src/lib.rs` revises a saved spec but has no steering class and is not admitted while the Task runs.
+- **Status:** LANDED 2026-12-16 under A-160 delegation: typed steering storage/service/routes with sibling spec revisions, cancel-supersedes-pause, route+storage tests and spawned-daemon leg. Review-batch path validation and URGENT_INTERRUPT Attempt stop remain ceilings.
 - **Depends on:** T01, T03
 - **Cross-package prerequisites:** NONE
 - **Owner:** Task Runtime, Storage.

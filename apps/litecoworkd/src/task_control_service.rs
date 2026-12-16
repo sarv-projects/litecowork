@@ -272,6 +272,102 @@ impl TaskControlService {
         }
     }
 
+
+    pub(crate) async fn steer_task(
+        &self,
+        principal_id: &str,
+        workspace_id: &str,
+        task_id: &str,
+        classification: storage_core::SteeringClass,
+        message: &str,
+        base_spec_revision: Option<u64>,
+        expected_task_version: u64,
+        request_id: &str,
+        runtime_id: &str,
+        correlation_id: &str,
+    ) -> Result<CommittedTaskControlRequest, StoreError> {
+        if message.trim().is_empty() || message.chars().count() > 16000 || message.len() > 16384 {
+            return Err(invalid("INVALID_ARGUMENT"));
+        }
+        if classification == storage_core::SteeringClass::TaskSpecChange
+            && base_spec_revision.unwrap_or(0) == 0
+        {
+            return Err(invalid("INVALID_ARGUMENT"));
+        }
+        let class_text = match classification {
+            storage_core::SteeringClass::ChatOnly => "CHAT_ONLY",
+            storage_core::SteeringClass::TaskSpecChange => "TASK_SPEC_CHANGE",
+            storage_core::SteeringClass::PlanHint => "PLAN_HINT",
+            storage_core::SteeringClass::UrgentInterrupt => "URGENT_INTERRUPT",
+            storage_core::SteeringClass::Cancel => "CANCEL",
+        };
+        let requested_by = json!({"kind": "USER", "principal_id": principal_id});
+        let request_payload = json!({
+            "operation": "task.steer.v1",
+            "workspace_id": workspace_id,
+            "task_id": task_id,
+            "expected_task_version": expected_task_version,
+            "classification": class_text,
+            "message": message,
+            "expected_task_spec_revision": base_spec_revision,
+        });
+        let payload_digest = digest_json(&request_payload);
+        if let Some(replayed) = self
+            .replay_if_present(workspace_id, task_id, request_id, &payload_digest)
+            .await?
+        {
+            return Ok(replayed);
+        }
+        let prior = self.load_status(workspace_id, task_id).await?;
+        task_transition(prior, &TaskControlCommand::Steer(classification)).map_err(|_| {
+            let code = if prior.is_terminal() {
+                "TASK_TERMINAL"
+            } else {
+                "TASK_STEER_UNSAFE"
+            };
+            invalid(code)
+        })?;
+        let now = canonical_now();
+        let commit = storage_core::SteerTaskCommit {
+            principal_id: principal_id.to_owned(),
+            request_id: request_id.to_owned(),
+            workspace_id: workspace_id.to_owned(),
+            task_id: task_id.to_owned(),
+            expected_task_version,
+            classification,
+            message: message.to_owned(),
+            base_spec_revision,
+            requested_by: requested_by.clone(),
+            payload_digest,
+            request_payload,
+            recorded_at: now.clone(),
+            event: storage_core::EventDraft {
+                event_id: format!("ev_steer_{request_id}"),
+                workspace_id: workspace_id.to_owned(),
+                entity_type: "Task".into(),
+                entity_id: task_id.to_owned(),
+                origin_runtime_id: runtime_id.to_owned(),
+                entity_revision: expected_task_version + 1,
+                hlc_timestamp: now.clone(),
+                correlation_id: correlation_id.to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "task.steering.recorded.v1".into(),
+                payload: json!({
+                    "task_id": task_id,
+                    "classification": class_text,
+                    "request_id": request_id,
+                    "aggregate_version": expected_task_version + 1,
+                }),
+                recorded_at: now,
+            },
+        };
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || store.steer_task(commit))
+            .await
+            .map_err(|_| StoreError::Integrity("steer task failed".into()))?
+    }
+
     pub(crate) async fn resume_task(
         &self,
         principal_id: &str,

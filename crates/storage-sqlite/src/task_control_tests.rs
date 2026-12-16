@@ -4,7 +4,7 @@ use super::conversation_turn_tests::fixture;
 use super::*;
 use storage_core::{
     EventDraft, RequestPauseCommit, ResumePacketRecord, ResumeTaskCommit, TaskControlKind,
-    TaskControlRequestStatus, TaskControlStore, TaskCreateCommit, TaskRecord,
+    TaskControlRequestStatus, TaskControlStore, TaskCreateCommit, TaskRecord, TaskStore,
     TaskSpecRevisionRecord, TaskStatus, WorkspaceCreateRequest,
 };
 
@@ -297,3 +297,135 @@ fn confirm_paused_refuses_while_lease_active() {
         "{refused:?}"
     );
 }
+
+fn steer_commit(
+    task_id: &str,
+    expected: u64,
+    request_id: &str,
+    classification: storage_core::SteeringClass,
+    message: &str,
+    base_spec_revision: Option<u64>,
+) -> storage_core::SteerTaskCommit {
+    let class_text = match classification {
+        storage_core::SteeringClass::ChatOnly => "CHAT_ONLY",
+        storage_core::SteeringClass::TaskSpecChange => "TASK_SPEC_CHANGE",
+        storage_core::SteeringClass::PlanHint => "PLAN_HINT",
+        storage_core::SteeringClass::UrgentInterrupt => "URGENT_INTERRUPT",
+        storage_core::SteeringClass::Cancel => "CANCEL",
+    };
+    let payload = json!({
+        "operation": "task.steer.v1", "task_id": task_id,
+        "expected_task_version": expected, "classification": class_text,
+        "message": message, "expected_task_spec_revision": base_spec_revision,
+    });
+    storage_core::SteerTaskCommit {
+        principal_id: OWNER.into(),
+        request_id: request_id.into(),
+        workspace_id: WS.into(),
+        task_id: task_id.into(),
+        expected_task_version: expected,
+        classification,
+        message: message.into(),
+        base_spec_revision,
+        requested_by: json!({"kind": "USER", "principal_id": OWNER}),
+        payload_digest: digest(canonical_json(&payload).expect("canonical payload").as_slice()),
+        request_payload: payload,
+        recorded_at: NOW.into(),
+        event: event_rev(
+            &format!("event-{request_id}"),
+            task_id,
+            "task.steering.recorded.v1",
+            json!({
+                "task_id": task_id, "classification": class_text,
+                "request_id": request_id, "aggregate_version": expected + 1,
+            }),
+            expected + 1,
+        ),
+    }
+}
+
+#[test]
+fn task_steering_chat_and_spec_change_siblings() {
+    let (dir, store, _commit) = fixture();
+    seed_task(&dir, &store, "task-steer", "READY", 1);
+
+    let noted = store
+        .steer_task(steer_commit(
+            "task-steer", 1, "steer-chat", storage_core::SteeringClass::ChatOnly,
+            "please prefer concise summaries", None,
+        ))
+        .expect("chat steering");
+    assert_eq!(noted.task_status, TaskStatus::Ready);
+    assert_eq!(noted.task_version, 2);
+    assert_eq!(noted.request.kind, TaskControlKind::Steering);
+    assert_eq!(noted.request.status, TaskControlRequestStatus::Settled);
+    let result_ref = noted.request.result_ref.expect("steering result_ref");
+    assert_eq!(result_ref["classification"], "CHAT_ONLY");
+    assert_eq!(result_ref["message"], "please prefer concise summaries");
+
+    let first = store
+        .steer_task(steer_commit(
+            "task-steer", 2, "steer-spec-1", storage_core::SteeringClass::TaskSpecChange,
+            "also cover error paths", Some(1),
+        ))
+        .expect("first spec change");
+    assert_eq!(first.task_version, 3);
+    let revisions = store
+        .list_task_spec_revisions(WS, "task-steer")
+        .expect("list revisions");
+    assert_eq!(revisions.len(), 2);
+    assert_eq!(revisions[1].revision, 2);
+    assert_eq!(revisions[1].parent_revisions, vec![1]);
+    assert!(revisions[1].objective.contains("also cover error paths"));
+
+    // A second change from the same base becomes a sibling, never an overwrite.
+    let second = store
+        .steer_task(steer_commit(
+            "task-steer", 3, "steer-spec-2", storage_core::SteeringClass::TaskSpecChange,
+            "use structured logging", Some(1),
+        ))
+        .expect("second spec change");
+    assert_eq!(second.task_version, 4);
+    let revisions = store
+        .list_task_spec_revisions(WS, "task-steer")
+        .expect("list revisions after sibling");
+    assert_eq!(revisions.len(), 3);
+    assert_eq!(revisions[2].revision, 3);
+    assert_eq!(revisions[2].parent_revisions, vec![1]);
+    let view = store.get_task(WS, "task-steer").expect("load").expect("exists");
+    assert_eq!(view.task.current_spec_revision, 3);
+}
+
+#[test]
+fn task_steering_terminal_rejected_and_cancel_supersedes_pause() {
+    let (dir, store, _commit) = fixture();
+    seed_task(&dir, &store, "task-steer-done", "COMPLETED", 1);
+    let terminal = store.steer_task(steer_commit(
+        "task-steer-done", 1, "steer-terminal", storage_core::SteeringClass::ChatOnly,
+        "too late", None,
+    ));
+    assert!(
+        matches!(&terminal, Err(StoreError::Invalid(message)) if message == "TASK_TERMINAL"),
+        "{terminal:?}"
+    );
+    assert!(
+        store.get_task_control_request(WS, "steer-terminal").expect("lookup").is_none(),
+        "rejection writes nothing"
+    );
+
+    seed_task(&dir, &store, "task-steer-cancel", "READY", 1);
+    store.request_task_pause(pause_commit("task-steer-cancel", 1, "pause-before-cancel")).expect("pause");
+    let cancelled = store
+        .steer_task(steer_commit(
+            "task-steer-cancel", 2, "steer-cancel", storage_core::SteeringClass::Cancel,
+            "stop everything", None,
+        ))
+        .expect("cancel steering");
+    assert_eq!(cancelled.task_status, TaskStatus::CancelRequested);
+    let pause_row = store
+        .get_task_control_request(WS, "pause-before-cancel")
+        .expect("load pause row")
+        .expect("pause row exists");
+    assert_eq!(pause_row.status, TaskControlRequestStatus::Superseded);
+}
+

@@ -2446,3 +2446,214 @@ fn spawned_runtime_conversation_journey_headless() {
     }
     eprintln!("[journey] COMPLETE runtime={runtime_id}");
 }
+
+#[test]
+fn spawned_runtime_task_control_journey_headless() {
+    if std::env::var_os("LITECOWORK_LIVE_CONVERSATION_WINDOWS").is_none() {
+        return;
+    }
+    let directory = tempfile::tempdir().expect("private Runtime directory");
+    let dir = directory.path();
+    let mut child = RuntimeChild::spawn(dir);
+    let deadline = Instant::now() + CHILD_START_DEADLINE;
+    let (runtime_id, incarnation_id, _lifecycle_version) = loop {
+        match operator_request(
+            dir,
+            "tc-lifecycle-probe",
+            "GET",
+            "/v1/runtime-lifecycle",
+            Vec::new(),
+            Vec::new(),
+        ) {
+            Ok((200, value)) if value["incarnation"]["recovery_state"] == "READY" => {
+                break (
+                    value["runtime_id"].as_str().expect("runtime id").to_owned(),
+                    value["incarnation"]["runtime_incarnation_id"]
+                        .as_str()
+                        .expect("incarnation id")
+                        .to_owned(),
+                    value["incarnation"]["version"].as_u64().expect("version"),
+                );
+            }
+            other => {
+                assert!(Instant::now() < deadline, "Runtime never READY: {other:?}");
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    };
+    eprintln!("[task-control] READY runtime={runtime_id} incarnation={incarnation_id}");
+
+    let (status, ws_body) = post_json(
+        dir,
+        "tc-ws-create",
+        "/v1/workspaces",
+        None,
+        "tc-ws-1",
+        None,
+        &json!({ "name": "Task Control Journey Workspace" }),
+    );
+    assert!((200..300).contains(&status), "create workspace status={status}: {ws_body}");
+    let workspace_id = find_string(&ws_body, &["workspace_id", "id"]).expect("workspace_id");
+    let workspace_version = find_u64(&ws_body, &["version"]).unwrap_or(1);
+
+    let (status, enroll_body) = operator_request(
+        dir,
+        "tc-ws-enroll",
+        "POST",
+        &format!("/v1/workspaces/{workspace_id}/runtime-bindings/local-enrollment"),
+        headers_for(None, Some("tc-enroll-1"), Some(workspace_version), false),
+        Vec::new(),
+    )
+    .expect("enroll completes");
+    assert!((200..300).contains(&status), "enroll status={status}: {enroll_body}");
+
+    // Seed an enabled lead-eligible AgentBinding directly (task creation
+    // pins the preferred lead; no provider dispatch happens in this leg).
+    {
+        let conn = open_db(dir);
+        conn.pragma_update(None, "busy_timeout", 10000).expect("busy timeout");
+        conn.execute_batch(&format!(
+            "INSERT INTO agent_profiles(agent_profile_id,provider_key,display_name,discovered_at) VALUES ('journey-profile','fixture','Journey fixture','2026-10-18T12:00:00.000000000Z'); INSERT INTO agent_bindings(agent_binding_id,workspace_id,agent_profile_id,endpoint_selection_policy_json,configuration_json,enabled,lead_eligible,created_at,version) VALUES ('journey-binding','{workspace_id}','journey-profile','{{\"mode\":\"AUTO_COMPATIBLE\",\"required_features\":[],\"preferred_topologies\":[]}}','{{}}',1,1,'2026-10-18T12:00:00.000000000Z',1);"
+        ))
+        .expect("seed AgentBinding");
+    }
+
+    let (status, task_body) = post_json(
+        dir,
+        "tc-task-create",
+        "/v1/tasks",
+        Some(&workspace_id),
+        "tc-task-1",
+        None,
+        &json!({
+            "workspace_id": workspace_id,
+            "objective": "Task control journey task",
+            "preferred_lead_agent_binding_id": "journey-binding",
+        }),
+    );
+    assert_eq!(status, 201, "create task status={status}: {task_body}");
+    let task_id = find_string_deep(&task_body, &["task_id"]).expect("task_id");
+    let task_version = find_u64(&task_body, &["version", "aggregate_version"]).or_else(|| find_string_deep(&task_body, &["version"]).and_then(|v| v.parse().ok())).unwrap_or(1);
+    assert_eq!(task_version, 1, "task body: {task_body}");
+    eprintln!("[task-control] task={task_id} v1");
+
+    let db_state = |conn: &rusqlite::Connection| -> (String, i64, i64) {
+        conn.query_row(
+            "SELECT status, version, current_spec_revision FROM tasks WHERE task_id = ?1",
+            [&task_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("task row")
+    };
+
+    let (status, pause_body) = post_json(
+        dir,
+        "tc-pause",
+        &format!("/v1/tasks/{task_id}/pause"),
+        Some(&workspace_id),
+        "tc-pause-1",
+        Some(1),
+        &json!({}),
+    );
+    assert_eq!(status, 202, "pause status={status}: {pause_body}");
+    {
+        let conn = open_db(dir);
+        assert_eq!(db_state(&conn), ("PAUSED".to_owned(), 3_i64, 1_i64));
+    }
+    eprintln!("[task-control] paused (DB PAUSED v3)");
+
+    let (status, steer_body) = post_json(
+        dir,
+        "tc-steer-chat",
+        &format!("/v1/tasks/{task_id}/steering"),
+        Some(&workspace_id),
+        "tc-steer-1",
+        Some(3),
+        &json!({"message": "hold for review", "classification": "CHAT_ONLY"}),
+    );
+    assert_eq!(status, 202, "steer status={status}: {steer_body}");
+    {
+        let conn = open_db(dir);
+        assert_eq!(db_state(&conn), ("PAUSED".to_owned(), 4_i64, 1_i64));
+        let kind: String = conn
+            .query_row(
+                "SELECT kind FROM task_control_requests WHERE request_id = 'tc-steer-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("steering control row");
+        assert_eq!(kind, "STEERING");
+    }
+    eprintln!("[task-control] steering recorded while PAUSED (DB v4)");
+
+    let (status, resume_body) = post_json(
+        dir,
+        "tc-resume",
+        &format!("/v1/tasks/{task_id}/resume"),
+        Some(&workspace_id),
+        "tc-resume-1",
+        Some(4),
+        &json!({}),
+    );
+    assert_eq!(status, 202, "resume status={status}: {resume_body}");
+    {
+        let conn = open_db(dir);
+        assert_eq!(db_state(&conn), ("READY".to_owned(), 5_i64, 1_i64));
+    }
+    eprintln!("[task-control] resumed (DB READY v5)");
+
+    let (status, spec_body) = post_json(
+        dir,
+        "tc-steer-spec",
+        &format!("/v1/tasks/{task_id}/steering"),
+        Some(&workspace_id),
+        "tc-spec-1",
+        Some(5),
+        &json!({
+            "message": "also cover the rollback path",
+            "classification": "TASK_SPEC_CHANGE",
+            "expected_task_spec_revision": 1,
+        }),
+    );
+    assert_eq!(status, 202, "spec steer status={status}: {spec_body}");
+    {
+        let conn = open_db(dir);
+        assert_eq!(db_state(&conn), ("READY".to_owned(), 6_i64, 2_i64));
+        let (count, objective): (i64, String) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(objective) FROM task_spec_revisions WHERE task_id = ?1",
+                [&task_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("spec revisions");
+        assert_eq!(count, 2);
+        assert!(objective.contains("also cover the rollback path"), "{objective}");
+    }
+    eprintln!("[task-control] sibling spec revision created (DB v6, revision 2)");
+
+    let (status, lifecycle_body) = get_json(dir, "tc-lifecycle-final", "/v1/runtime-lifecycle", None);
+    assert_eq!(status, 200, "lifecycle: {lifecycle_body}");
+    let final_version = lifecycle_body["incarnation"]["version"].as_u64().expect("incarnation version");
+    let final_incarnation = lifecycle_body["incarnation"]["runtime_incarnation_id"]
+        .as_str()
+        .expect("incarnation id")
+        .to_owned();
+    assert_eq!(final_incarnation, incarnation_id);
+    let (status, stop_body) = post_json(
+        dir,
+        "tc-runtime-stop",
+        "/v1/runtime-lifecycle/stop",
+        None,
+        "tc-stop-1",
+        Some(final_version),
+        &json!({
+            "drain_choice": "STOP_ANYWAY",
+            "expected_incarnation_id": final_incarnation,
+        }),
+    );
+    assert_eq!(status, 202, "stop status={status}: {stop_body}");
+    let exit = child.wait_exit();
+    assert!(exit.success(), "daemon exit status: {exit}");
+    eprintln!("[task-control] COMPLETE task={task_id}");
+}
+

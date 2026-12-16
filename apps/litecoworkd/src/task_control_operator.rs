@@ -40,6 +40,8 @@ where
     Router::new()
         .route("/v1/tasks/{task_id}/pause", post(pause_task))
         .route("/v1/tasks/{task_id}/resume", post(resume_task))
+        .route("/v1/tasks/{task_id}/steering", post(post_steering))
+        .layer(DefaultBodyLimit::max(65536))
 }
 
 async fn no_store_middleware(request: Request<Body>, next: Next) -> Response {
@@ -60,6 +62,15 @@ fn control_error(error: StoreError) -> Response {
     match &error {
         StoreError::Invalid(message) if message == "IDEMPOTENCY_CONFLICT" => {
             operator_error(StatusCode::CONFLICT, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different payload")
+        }
+        StoreError::Invalid(message) if message == "TASK_STEER_UNSAFE" => {
+            operator_error(StatusCode::CONFLICT, "TASK_STEER_UNSAFE", "Task does not accept steering in its current state")
+        }
+        StoreError::Invalid(message) if message == "TASK_NOT_FOUND" => {
+            operator_error(StatusCode::NOT_FOUND, "TASK_NOT_FOUND", "Task or base spec revision is unavailable")
+        }
+        StoreError::Invalid(message) if message == "INVALID_ARGUMENT" => {
+            operator_error(StatusCode::BAD_REQUEST, "INVALID_ARGUMENT", "Steering request is invalid")
         }
         StoreError::Invalid(message) if message == "TASK_ALREADY_PAUSED" => {
             operator_error(StatusCode::CONFLICT, "TASK_ALREADY_PAUSED", "Task is already paused")
@@ -144,6 +155,81 @@ async fn resume_task(
             &state.principal_id,
             &workspace_id,
             &task_id,
+            expected_version,
+            &request_id,
+            &state.runtime_id,
+            &correlation_id,
+        )
+        .await
+        .map_err(control_error)?;
+    Ok(receipt_response(&committed, &correlation_id))
+}
+
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SteerTaskBody {
+    message: Option<String>,
+    classification: String,
+    expected_task_spec_revision: Option<u64>,
+    review_comment_batch: Option<serde_json::Value>,
+}
+
+async fn post_steering(
+    State(state): State<TaskControlApiState>,
+    headers: HeaderMap,
+    Path(task_id): Path<String>,
+    body: Json<SteerTaskBody>,
+) -> Result<Response, Response> {
+    let workspace_id = selected_workspace(&headers)?;
+    ensure_workspace_owner_for(&state.store, &state.principal_id, &workspace_id)?;
+    let expected_version = parse_if_match(&headers)?;
+    let request_id = idempotency_key(&headers)?;
+    let classification = match body.classification.as_str() {
+        "CHAT_ONLY" => storage_core::SteeringClass::ChatOnly,
+        "TASK_SPEC_CHANGE" => storage_core::SteeringClass::TaskSpecChange,
+        "PLAN_HINT" => storage_core::SteeringClass::PlanHint,
+        "URGENT_INTERRUPT" => storage_core::SteeringClass::UrgentInterrupt,
+        "CANCEL" => storage_core::SteeringClass::Cancel,
+        _ => {
+            return Err(operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "Unknown steering classification",
+            ));
+        }
+    };
+    let message = if let Some(batch) = &body.review_comment_batch {
+        if body.message.is_some()
+            || classification != storage_core::SteeringClass::ChatOnly
+            || body.expected_task_spec_revision.unwrap_or(0) == 0
+        {
+            return Err(operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "Review batch steering is CHAT_ONLY and requires expected_task_spec_revision",
+            ));
+        }
+        serde_json::to_string(batch).map_err(|_| {
+            operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "Review comment batch is invalid",
+            )
+        })?
+    } else {
+        body.message.clone().unwrap_or_default()
+    };
+    let correlation_id = idempotent_id("cor", &state.principal_id, &request_id, "task-steering");
+    let service = crate::task_control_service::TaskControlService::new(state.store.clone());
+    let committed = service
+        .steer_task(
+            &state.principal_id,
+            &workspace_id,
+            &task_id,
+            classification,
+            &message,
+            body.expected_task_spec_revision,
             expected_version,
             &request_id,
             &state.runtime_id,
@@ -392,4 +478,107 @@ mod tests {
         assert_eq!(second, StatusCode::ACCEPTED, "{body}");
         assert_eq!(task_status_version(&state.store), ("PAUSED".to_owned(), 3));
     }
+
+    async fn call_json(
+        app: Router,
+        uri: &str,
+        if_match: u64,
+        idempotency_key: &str,
+        body: &str,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("x-workspace-id", WORKSPACE)
+            .header("if-match", format!("\"{if_match}\""))
+            .header("idempotency-key", idempotency_key)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .expect("request builds");
+        request.extensions_mut().insert(super::super::AuthenticatedLocalPeer);
+        let response = app.oneshot(request).await.expect("route responds");
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.expect("bounded body");
+        let value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, value)
+    }
+
+    #[tokio::test]
+    async fn steer_chat_and_spec_change_routes() {
+        let (state, _directory, _shutdown) = test_state();
+        let app = routes().with_state(state.clone());
+        let (status, body) = call_json(
+            app.clone(),
+            "/v1/tasks/task-ctl-route/steering",
+            1,
+            "steer-chat-route",
+            "{\"message\":\"prefer concise summaries\",\"classification\":\"CHAT_ONLY\"}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(task_status_version(&state.store), ("READY".to_owned(), 2));
+
+        let (status, body) = call_json(
+            app,
+            "/v1/tasks/task-ctl-route/steering",
+            2,
+            "steer-spec-route",
+            "{\"message\":\"also cover error paths\",\"classification\":\"TASK_SPEC_CHANGE\",\"expected_task_spec_revision\":1}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let revisions = state
+            .store
+            .list_task_spec_revisions(WORKSPACE, "task-ctl-route")
+            .expect("list revisions");
+        assert_eq!(revisions.len(), 2);
+        assert_eq!(revisions[1].parent_revisions, vec![1]);
+        assert!(revisions[1].objective.contains("also cover error paths"));
+    }
+
+    #[tokio::test]
+    async fn steer_unknown_class_and_oversize_rejected() {
+        let (state, _directory, _shutdown) = test_state();
+        let app = routes().with_state(state);
+        let (status, body) = call_json(
+            app.clone(),
+            "/v1/tasks/task-ctl-route/steering",
+            1,
+            "steer-bogus",
+            "{\"message\":\"hi\",\"classification\":\"BOGUS\"}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let long = "x".repeat(16001);
+        let payload = format!(
+            "{{\"message\":\"{long}\",\"classification\":\"CHAT_ONLY\"}}"
+        );
+        let (status, body) = call_json(
+            app,
+            "/v1/tasks/task-ctl-route/steering",
+            1,
+            "steer-oversize",
+            &payload,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["code"], "INVALID_ARGUMENT");
+    }
+
+    #[tokio::test]
+    async fn steer_spec_change_replay_no_duplicate_revision() {
+        let (state, _directory, _shutdown) = test_state();
+        let app = routes().with_state(state.clone());
+        let body = "{\"message\":\"x-marker\",\"classification\":\"TASK_SPEC_CHANGE\",\"expected_task_spec_revision\":1}";
+        let (first, _) = call_json(app.clone(), "/v1/tasks/task-ctl-route/steering", 1, "steer-replay", body).await;
+        assert_eq!(first, StatusCode::ACCEPTED);
+        let (second, value) = call_json(app, "/v1/tasks/task-ctl-route/steering", 1, "steer-replay", body).await;
+        assert_eq!(second, StatusCode::ACCEPTED, "{value}");
+        let revisions = state
+            .store
+            .list_task_spec_revisions(WORKSPACE, "task-ctl-route")
+            .expect("list revisions");
+        assert_eq!(revisions.len(), 2);
+    }
+
 }

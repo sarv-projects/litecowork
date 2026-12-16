@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::task_status::TaskStatus;
+use crate::task_status::{SteeringClass, TaskStatus};
 use crate::{EventDraft, StoreError};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -124,6 +124,28 @@ pub struct ResumeTaskCommit {
     pub event: EventDraft,
 }
 
+#[derive(Clone, Debug)]
+pub struct SteerTaskCommit {
+    pub principal_id: String,
+    pub request_id: String,
+    pub workspace_id: String,
+    pub task_id: String,
+    pub expected_task_version: u64,
+    pub classification: SteeringClass,
+    /// Bounded steering text (service enforces 1..=16000 chars). Persisted
+    /// in the control row result_ref and, for TASK_SPEC_CHANGE, appended to
+    /// the new sibling revision objective. Never logged.
+    pub message: String,
+    /// Required for TASK_SPEC_CHANGE: the base revision the new sibling
+    /// revision extends (parent_revisions = [base]). Ignored otherwise.
+    pub base_spec_revision: Option<u64>,
+    pub requested_by: Value,
+    pub payload_digest: String,
+    pub request_payload: Value,
+    pub recorded_at: String,
+    pub event: EventDraft,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CommittedTaskControlRequest {
     pub request: TaskControlRequestRecord,
@@ -155,6 +177,10 @@ pub trait TaskControlStore: Send + Sync {
         workspace_id: &str,
         resume_packet_id: &str,
     ) -> Result<Option<ResumePacketRecord>, StoreError>;
+    fn steer_task(
+        &self,
+        commit: SteerTaskCommit,
+    ) -> Result<CommittedTaskControlRequest, StoreError>;
     fn latest_resume_packet(
         &self,
         workspace_id: &str,
