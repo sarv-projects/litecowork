@@ -1,4 +1,5 @@
 export const WORKBENCH_WIDTH_STORAGE_KEY = "litecowork.workbenchWidth.v2";
+export const WORKBENCH_LAYOUT_STORAGE_KEY = "litecowork.workbench.layout.v1";
 export const WORKBENCH_MIN_WIDTH = 420;
 export const WORKBENCH_MAX_WIDTH = 1600;
 export const WORKBENCH_RESIZER_WIDTH = 6;
@@ -32,6 +33,37 @@ export function getWorkbenchDesktopVisibility(
   hasCompanionContext: boolean,
 ): boolean {
   return savedPreference ?? hasCompanionContext;
+}
+
+/**
+ * Saved per-Workspace companion visibility (`Record<workspaceKey, boolean>`).
+ * Malformed or unavailable storage degrades to "no saved preference" so the
+ * contextual default still applies; visibility is a convenience preference,
+ * never a prerequisite for the app.
+ */
+export function parseStoredWorkbenchLayout(raw: string | null): Record<string, boolean> {
+  try {
+    const saved: unknown = JSON.parse(raw ?? "{}");
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) {
+      return Object.fromEntries(
+        Object.entries(saved).filter(([, visible]) => typeof visible === "boolean"),
+      ) as Record<string, boolean>;
+    }
+  } catch {
+    // Fall through to the empty default below.
+  }
+  return {};
+}
+
+export function readStoredWorkbenchLayout(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+): Record<string, boolean> {
+  if (!storage) return {};
+  try {
+    return parseStoredWorkbenchLayout(storage.getItem(WORKBENCH_LAYOUT_STORAGE_KEY));
+  } catch {
+    return {};
+  }
 }
 
 function safeMainContentWidth(mainContentWidth: number): number {

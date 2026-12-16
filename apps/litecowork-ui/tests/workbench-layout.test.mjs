@@ -8,6 +8,9 @@ import {
   getWorkbenchWidthBounds,
   hasCompanionWorkbenchContext,
   readPreferredWorkbenchWidth,
+  parseStoredWorkbenchLayout,
+  readStoredWorkbenchLayout,
+  WORKBENCH_LAYOUT_STORAGE_KEY,
   resolveWorkbenchWidth,
   WORKBENCH_WIDTH_STORAGE_KEY,
 } from "../src/workbench/workbench-layout.ts";
@@ -65,4 +68,23 @@ test("width preference is versioned, bounded and fail-safe when local storage is
   assert.deepEqual(calls, [WORKBENCH_WIDTH_STORAGE_KEY]);
   assert.equal(readPreferredWorkbenchWidth({ getItem: () => "broken" }, 1176), getWorkbenchDefaultWidth(1176));
   assert.equal(readPreferredWorkbenchWidth({ getItem: () => { throw new Error("denied"); } }, 1176), getWorkbenchDefaultWidth(1176));
+});
+
+test("saved companion visibility overrides context defaults and recovers from malformed storage", () => {
+  assert.deepEqual(parseStoredWorkbenchLayout(JSON.stringify({ "ws-a": false, "ws-b": true })), { "ws-a": false, "ws-b": true });
+  assert.deepEqual(parseStoredWorkbenchLayout(null), {});
+  assert.deepEqual(parseStoredWorkbenchLayout(""), {});
+  assert.deepEqual(parseStoredWorkbenchLayout("not-json"), {});
+  assert.deepEqual(parseStoredWorkbenchLayout("[1,2]"), {});
+  assert.deepEqual(parseStoredWorkbenchLayout('"text"'), {});
+  assert.deepEqual(parseStoredWorkbenchLayout(JSON.stringify({ "ws-a": "yes", "ws-b": 1, "ws-c": false })), { "ws-c": false });
+  const storage = { getItem(key) { assert.equal(key, WORKBENCH_LAYOUT_STORAGE_KEY); return JSON.stringify({ "ws-a": true }); } };
+  assert.deepEqual(readStoredWorkbenchLayout(storage), { "ws-a": true });
+  assert.deepEqual(readStoredWorkbenchLayout({ getItem: () => { throw new Error("denied"); } }), {});
+  assert.deepEqual(readStoredWorkbenchLayout(null), {});
+  assert.deepEqual(readStoredWorkbenchLayout(undefined), {});
+  const saved = parseStoredWorkbenchLayout(JSON.stringify({ "ws-a": false }));
+  assert.equal(getWorkbenchDesktopVisibility(saved["ws-a"], true), false);
+  assert.equal(getWorkbenchDesktopVisibility(saved["ws-missing"], true), true);
+  assert.equal(getWorkbenchDesktopVisibility(saved["ws-missing"], false), false);
 });
