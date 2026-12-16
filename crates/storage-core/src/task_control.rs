@@ -155,4 +155,9 @@ pub trait TaskControlStore: Send + Sync {
         workspace_id: &str,
         resume_packet_id: &str,
     ) -> Result<Option<ResumePacketRecord>, StoreError>;
+    fn latest_resume_packet(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+    ) -> Result<Option<ResumePacketRecord>, StoreError>;
 }
