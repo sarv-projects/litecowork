@@ -126,10 +126,17 @@ pub use context_attachment::{
     RetrievalReceiptRecord,
 };
 pub mod task_status;
+pub mod task_control;
 pub use task_status::{
     SteeringClass, TaskControlCommand, TaskStatus, TaskTransitionError,
     UnknownTaskStatus, task_resume_restore, task_transition,
 };
+pub use task_control::{
+    CommittedTaskControlRequest, ConfirmPausedCommit, RequestPauseCommit,
+    ResumePacketRecord, ResumeTaskCommit, TaskControlKind, TaskControlRequestRecord,
+    TaskControlRequestStatus, TaskControlStore,
+};
+
 pub mod conversation;
 pub use conversation::{
     AppendOwnerSideNote, CommittedConversation, CommittedConversationFirstTurn,

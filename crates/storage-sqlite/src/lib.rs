@@ -64,6 +64,7 @@ mod skill_tests;
 mod suggestions;
 mod connections;
 mod trust;
+mod task_control;
 mod user_request_details;
 mod user_request_resolutions;
 mod verification_runs;

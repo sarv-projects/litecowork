@@ -1,0 +1,299 @@
+//! Feature 015 T04 storage: pause request/confirm/resume transactions.
+
+use super::conversation_turn_tests::fixture;
+use super::*;
+use storage_core::{
+    EventDraft, RequestPauseCommit, ResumePacketRecord, ResumeTaskCommit, TaskControlKind,
+    TaskControlRequestStatus, TaskControlStore, TaskCreateCommit, TaskRecord,
+    TaskSpecRevisionRecord, TaskStatus, WorkspaceCreateRequest,
+};
+
+const WS: &str = "workspace-turn";
+const OWNER: &str = "owner-local";
+const NOW: &str = "2026-10-17T12:00:00.000000000Z";
+
+fn event(event_id: &str, task_id: &str, event_type: &str, payload: serde_json::Value) -> EventDraft {
+    event_rev(event_id, task_id, event_type, payload, 1)
+}
+
+fn event_rev(event_id: &str, task_id: &str, event_type: &str, payload: serde_json::Value, entity_revision: u64) -> EventDraft {
+    EventDraft {
+        event_id: event_id.to_owned(),
+        workspace_id: WS.into(),
+        entity_type: "Task".into(),
+        entity_id: task_id.into(),
+        origin_runtime_id: "runtime-local".into(),
+        entity_revision,
+        hlc_timestamp: NOW.into(),
+        correlation_id: format!("corr-{event_id}"),
+        causation_id: None,
+        schema_version: 1,
+        event_type: event_type.into(),
+        payload,
+        recorded_at: NOW.into(),
+    }
+}
+
+fn seed_task(dir: &tempfile::TempDir, store: &SqliteWorkspaceStore, task_id: &str, status: &str, version: u64) {
+    let created_by = json!({"kind": "USER", "principal_id": OWNER});
+    let commit = TaskCreateCommit {
+        request: WorkspaceCreateRequest {
+            principal_id: OWNER.into(),
+            request_id: format!("task-create-{task_id}"),
+            request_payload: json!({
+                "workspace_id": WS,
+                "source_message_refs": [],
+                "objective": "Control test task",
+                "constraints": [], "non_goals": [], "input_refs": [],
+                "required_outputs": [], "acceptance_criteria": [], "approvals_required": [],
+                "preferred_lead_agent_binding_id": "binding-turn",
+                "placement_preference": "AUTO",
+            }),
+        },
+        idempotency_payload: None,
+        expected_coworker_version: None,
+        routine_admission: None,
+        automation_admission: None,
+        automation_test_admission: None,
+        task: TaskRecord {
+            task_id: task_id.into(),
+            workspace_id: WS.into(),
+            conversation_id: None,
+            current_spec_revision: 1,
+            current_plan_revision: None,
+            status: "READY".into(),
+            resume_status: None,
+            routine_id: None,
+            routine_revision: None,
+            automation_id: None,
+            automation_occurrence_id: None,
+            automation_test_run_id: None,
+            origin_coworker_id: None,
+            origin_coworker_revision: None,
+            lead_agent_binding_id: "binding-turn".into(),
+            blocking_conditions: Vec::new(),
+            priority: "NORMAL".into(),
+            created_by: created_by.clone(),
+            created_at: NOW.into(),
+            updated_at: NOW.into(),
+            completed_at: None,
+            version,
+        },
+        initial_spec_revision: TaskSpecRevisionRecord {
+            task_id: task_id.into(),
+            workspace_id: WS.into(),
+            revision: 1,
+            parent_revisions: Vec::new(),
+            objective: "Control test task".into(),
+            task_category: None,
+            constraints: Vec::new(),
+            non_goals: Vec::new(),
+            input_refs: Vec::new(),
+            workspace_instruction_revision: None,
+            required_outputs: Vec::new(),
+            acceptance_criteria: Vec::new(),
+            approvals_required: Vec::new(),
+            budget: None,
+            delegation_budget_policy: None,
+            lead_failover_policy: json!({"mode":"DISABLED","triggers":[],"fallback_agent_binding_ids":[],"max_lead_changes":0}),
+            deadline: None,
+            source_message_refs: Vec::new(),
+            placement_preference: json!("AUTO"),
+            preferred_lead_agent_binding_id: Some("binding-turn".into()),
+            authored_by: created_by.clone(),
+            created_at: NOW.into(),
+            delegation_policy_snapshot: None,
+        },
+        event: {
+            let mut draft = event(&format!("event-{task_id}-create"), task_id, "task.created.v1", json!({}));
+            draft.payload = json!({
+                "task_id": task_id,
+                "initial_spec_revision": 1,
+                "created_by": created_by,
+                "origin_coworker_id": null,
+                "origin_coworker_revision": null,
+                "routine_id": null,
+                "routine_revision": null,
+                "automation_id": null,
+                "automation_occurrence_id": null,
+                "automation_test_run_id": null,
+            });
+            draft
+        },
+    };
+    store.create_task(commit).expect("seed task");
+    if status != "READY" {
+        let connection = Connection::open(state_database(dir)).expect("open db for status update");
+        connection
+            .execute(
+                "UPDATE tasks SET status = ?1 WHERE task_id = ?2",
+                rusqlite::params![status, task_id],
+            )
+            .expect("apply seed status");
+    }
+}
+
+fn pause_commit(task_id: &str, expected: u64, request_id: &str) -> RequestPauseCommit {
+    let payload = json!({"operation":"task.pause.request.v1","task_id":task_id,"expected_task_version":expected});
+    RequestPauseCommit {
+        principal_id: OWNER.into(),
+        request_id: request_id.into(),
+        workspace_id: WS.into(),
+        task_id: task_id.into(),
+        expected_task_version: expected,
+        requested_by: json!({"kind":"USER","principal_id":OWNER}),
+        payload_digest: digest(canonical_json(&payload).expect("canonical payload").as_slice()),
+        request_payload: payload,
+        recorded_at: NOW.into(),
+        event: event_rev(
+            &format!("event-{request_id}"),
+            task_id,
+            "task.pause.requested.v1",
+            json!({"task_id":task_id,"resume_status":"READY","request_id":request_id,"requested_by":{"kind":"USER","principal_id":OWNER},"aggregate_version":expected+1}),
+            expected + 1,
+        ),
+    }
+}
+
+fn packet(task_id: &str, prior: TaskStatus) -> ResumePacketRecord {
+    ResumePacketRecord {
+        resume_packet_id: format!("packet-{task_id}"),
+        workspace_id: WS.into(),
+        task_id: task_id.into(),
+        prior_status: prior,
+        packet_digest: format!("sha256:{}", "a".repeat(64)),
+        payload: json!({"prior_status": prior.as_storage_str()}),
+        created_at: NOW.into(),
+        version: 1,
+    }
+}
+
+#[test]
+fn pause_confirm_resume_round_trip_with_replay() {
+    let (dir, store, _commit) = fixture();
+    seed_task(&dir, &store, "task-ctl", "READY", 1);
+
+    let first = store.request_task_pause(pause_commit("task-ctl", 1, "pause-req-1")).expect("pause request");
+    assert_eq!(first.task_status, TaskStatus::PauseRequested);
+    assert_eq!(first.task_version, 2);
+    assert_eq!(first.request.kind, TaskControlKind::PauseRequest);
+    assert_eq!(first.request.status, TaskControlRequestStatus::Pending);
+    assert!(!first.replayed);
+
+    // Exact replay returns the stored receipt.
+    let replay = store.request_task_pause(pause_commit("task-ctl", 1, "pause-req-1")).expect("pause replay");
+    assert!(replay.replayed);
+    assert_eq!(replay.task_version, 2);
+
+    // Confirm: packet prior READY matches resume_status recorded at pause.
+    let confirm_payload = json!({"operation":"task.pause.confirm.v1","task_id":"task-ctl"});
+    let confirmed = store
+        .confirm_task_paused(storage_core::ConfirmPausedCommit {
+            principal_id: OWNER.into(),
+            request_id: "pause-confirm-1".into(),
+            workspace_id: WS.into(),
+            task_id: "task-ctl".into(),
+            expected_task_version: 2,
+            pause_request_id: "pause-req-1".into(),
+            packet: packet("task-ctl", TaskStatus::Ready),
+            request_payload: confirm_payload,
+            recorded_at: NOW.into(),
+            event: event_rev("event-pause-confirm-1", "task-ctl", "task.paused.v1", json!({}), 3),
+        })
+        .expect("confirm paused");
+    assert_eq!(confirmed.task_status, TaskStatus::Paused);
+    assert_eq!(confirmed.request.status, TaskControlRequestStatus::Settled);
+    let stored_packet = store.get_resume_packet(WS, "packet-task-ctl").expect("get packet").expect("packet exists");
+    assert_eq!(stored_packet.prior_status, TaskStatus::Ready);
+
+    // Resume restores READY.
+    let resume_payload = json!({"operation":"task.resume.v1","task_id":"task-ctl"});
+    let resumed = store
+        .resume_task(ResumeTaskCommit {
+            principal_id: OWNER.into(),
+            request_id: "resume-req-1".into(),
+            workspace_id: WS.into(),
+            task_id: "task-ctl".into(),
+            expected_task_version: 3,
+            resume_packet_id: "packet-task-ctl".into(),
+            requested_by: json!({"kind":"USER","principal_id":OWNER}),
+            payload_digest: digest(canonical_json(&resume_payload).expect("canonical").as_slice()),
+            request_payload: resume_payload,
+            recorded_at: NOW.into(),
+            event: event_rev("event-resume-1", "task-ctl", "task.resumed.v1", json!({}), 4),
+        })
+        .expect("resume");
+    assert_eq!(resumed.task_status, TaskStatus::Ready);
+    assert_eq!(resumed.task_version, 4);
+}
+
+#[test]
+fn pause_rejections_write_nothing() {
+    let (dir, store, _commit) = fixture();
+    seed_task(&dir, &store, "task-ctl-stale", "READY", 1);
+    let stale = store.request_task_pause(pause_commit("task-ctl-stale", 99, "pause-stale"));
+    assert!(matches!(stale, Err(StoreError::Conflict { .. })), "{stale:?}");
+
+    seed_task(&dir, &store, "task-ctl-done", "COMPLETED", 1);
+    let terminal = store.request_task_pause(pause_commit("task-ctl-done", 1, "pause-terminal"));
+    assert!(
+        matches!(&terminal, Err(StoreError::Invalid(message)) if message == "TASK_TERMINAL"),
+        "{terminal:?}"
+    );
+
+    // Resume on a non-PAUSED task is TASK_NOT_PAUSED.
+    let payload = json!({"operation":"task.resume.v1","task_id":"task-ctl-stale"});
+    let resumed = store.resume_task(ResumeTaskCommit {
+        principal_id: OWNER.into(),
+        request_id: "resume-not-paused".into(),
+        workspace_id: WS.into(),
+        task_id: "task-ctl-stale".into(),
+        expected_task_version: 1,
+        resume_packet_id: "packet-missing".into(),
+        requested_by: json!({"kind":"USER","principal_id":OWNER}),
+        payload_digest: digest(canonical_json(&payload).expect("canonical").as_slice()),
+        request_payload: payload,
+        recorded_at: NOW.into(),
+        event: event_rev("event-resume-not-paused", "task-ctl-stale", "task.resumed.v1", json!({}), 2),
+    });
+    assert!(
+        matches!(&resumed, Err(StoreError::Invalid(message)) if message == "TASK_NOT_PAUSED"),
+        "{resumed:?}"
+    );
+}
+
+#[test]
+fn confirm_paused_refuses_while_lease_active() {
+    let (dir, store, _commit) = fixture();
+    seed_task(&dir, &store, "task-ctl-lease", "RUNNING", 1);
+    let paused = store.request_task_pause(pause_commit("task-ctl-lease", 1, "pause-req-lease")).expect("pause");
+    assert_eq!(paused.task_status, TaskStatus::PauseRequested);
+
+    // Seed an ACTIVE execution lease for the task.
+    let connection = Connection::open(state_database(&dir)).expect("open db");
+    connection.execute("PRAGMA foreign_keys=OFF", []).expect("relax fixture FKs");
+    connection
+        .execute(
+            "INSERT INTO execution_leases(lease_id, task_id, step_id, attempt_id, runtime_id, runtime_incarnation_id, epoch, issuer_key_version, fencing_token_digest, state, checkpoint_ref_json, acquired_at, renew_by, expires_at, version) VALUES ('lease-ctl-1', 'task-ctl-lease', 'step-1', 'attempt-1', 'runtime-local', 'incarnation-local', 1, 1, 'sha256:0000000000000000000000000000000000000000000000000000000000000000', 'ACTIVE', NULL, ?1, ?1, '2099-01-01T00:00:00.000000000Z', 1)",
+            [NOW],
+        )
+        .expect("seed active lease");
+    drop(connection);
+
+    let refused = store.confirm_task_paused(storage_core::ConfirmPausedCommit {
+        principal_id: OWNER.into(),
+        request_id: "pause-confirm-lease".into(),
+        workspace_id: WS.into(),
+        task_id: "task-ctl-lease".into(),
+        expected_task_version: 2,
+        pause_request_id: "pause-req-lease".into(),
+        packet: packet("task-ctl-lease", TaskStatus::Running),
+        request_payload: json!({"operation":"task.pause.confirm.v1","task_id":"task-ctl-lease"}),
+        recorded_at: NOW.into(),
+        event: event_rev("event-pause-confirm-lease", "task-ctl-lease", "task.paused.v1", json!({}), 3),
+    });
+    assert!(
+        matches!(&refused, Err(StoreError::Invalid(message)) if message == "TASK_PAUSE_UNSAFE"),
+        "{refused:?}"
+    );
+}

@@ -6,6 +6,8 @@ mod conversation_history_tests;
 mod conversation_turn_tests;
 #[path = "context_attachment_tests.rs"]
 mod context_attachment_tests;
+#[path = "task_control_tests.rs"]
+mod task_control_tests;
 #[path = "invocation_tests.rs"]
 mod invocation_tests;
 #[path = "needs_you_tests.rs"]
