@@ -615,6 +615,10 @@ pub(crate) struct PolicyEngine {
 }
 
 impl PolicyEngine {
+    pub(crate) fn version(&self) -> Option<TrustPolicyVersion> {
+        self.bundle.as_ref().map(|bundle| bundle.version())
+    }
+
     pub(crate) fn core_v1() -> Self {
         let mut operation_rules = BTreeMap::new();
         // These initial classifications exercise the internal policy path only. No

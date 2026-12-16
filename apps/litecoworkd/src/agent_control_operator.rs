@@ -721,7 +721,13 @@ mod tests {
     async fn refresh_without_a_module_is_read_only_and_no_store() {
         let (_directory, store) = fixture();
         seed_profile(&store);
-        let router = test_router(store.clone(), OWNER.to_owned());
+        // The production registry now recognizes Codex. Exercise missing-module
+        // behavior with an explicitly empty registry and no machine probes.
+        let service = AgentDescriptorService::new(
+            Default::default(),
+            Arc::new(crate::agents::descriptor_service::tests::FixtureProbe(None)),
+        );
+        let router = test_router_with(store.clone(), OWNER.to_owned(), Arc::new(service));
         let mut request = Request::post("/v1/agent-profiles/profile-control/refresh")
             .header("x-workspace-id", WORKSPACE)
             .body(Body::empty())

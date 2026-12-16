@@ -1275,7 +1275,7 @@ mod selected_adapter_conversation_opencode_turn_fixture_tests {
         // A private bus keeps this test independent of the process-wide one.
         let bus = TransientFrameBus::for_tests();
         let mut rx = bus.subscribe();
-        let mut publisher = TurnFramePublisher::new(bus, "ws", "conv", "turn", 0);
+        let mut publisher = TurnFramePublisher::new(bus, "ws", "conv", "turn", "session-1", 0);
         let mut source = FixtureSource::from_fixture();
         let mut normalizer = OpenCodeEventNormalizer::new(FIXTURE_SESSION);
         let observation = drive_opencode_stream_observed(

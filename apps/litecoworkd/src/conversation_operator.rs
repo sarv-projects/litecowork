@@ -15,10 +15,10 @@ use storage_core::conversation::{
 };
 use storage_core::{
     AgentSessionRecord, AgentSessionStore, CommittedConversation, CommittedConversationFirstTurn,
-    ConversationHistoryStore, ConversationMessageRecord, ConversationRecord, ConversationStore,
-    ConversationTurnReceipt, ConversationTurnStore, CreateConversationCommit,
-    CreateConversationTurnCommit, CreateConversationWithFirstTurnCommit, EventDraft,
-    SetConversationAgentBinding, WorkspaceCreateRequest,
+    ConversationContextAdmission, ConversationHistoryStore, ConversationMessageRecord,
+    ConversationRecord, ConversationStore, ConversationTurnReceipt, ConversationTurnStore,
+    CreateConversationCommit, CreateConversationTurnCommit, CreateConversationWithFirstTurnCommit,
+    EventDraft, SetConversationAgentBinding, WorkspaceCreateRequest,
 };
 use storage_sqlite::SqliteConversationStore;
 
@@ -169,6 +169,10 @@ where
         .route(
             "/v1/conversations/{conversation_id}/turns/{turn_id}/activity",
             get(list_conversation_turn_activity),
+        )
+        .route(
+            "/v1/conversations/{conversation_id}/turns/{turn_id}/context-used",
+            get(get_conversation_turn_context_used),
         )
         .route(
             "/v1/conversations/{conversation_id}/turns/{turn_id}/permissions",
@@ -533,6 +537,20 @@ async fn create_conversation_with_first_turn(
         settled_at: None,
         version: 1,
     };
+    let admission_content = request_payload
+        .get("content")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let context_admission = build_turn_context_admission(
+        &state,
+        &workspace_id,
+        &conversation_id,
+        &turn_id,
+        &admission_content,
+        &turn_body,
+        &created.recorded_at,
+    )
+    .await?;
     let commit = CreateConversationWithFirstTurnCommit {
         request: WorkspaceCreateRequest {
             principal_id: principal_id.clone(),
@@ -610,7 +628,13 @@ async fn create_conversation_with_first_turn(
     };
     let store = state.store.clone();
     let committed = tokio::task::spawn_blocking(move || {
-        SqliteConversationStore::new(store).create_conversation_with_first_turn(commit)
+        let adapter = SqliteConversationStore::new(store);
+        match context_admission {
+            Some(admission) => {
+                adapter.create_conversation_with_first_turn_with_context(commit, Some(admission))
+            }
+            None => adapter.create_conversation_with_first_turn(commit),
+        }
     })
     .await
     .map_err(|_| internal())?
@@ -1397,6 +1421,39 @@ async fn list_conversation_turn_activity(
     ))
 }
 
+/// Context Used projection (003-T12): only committed ContextAttachments and
+/// the retrieval receipt for this exact turn — never bare search snippets.
+async fn get_conversation_turn_context_used(
+    State(state): State<ConversationApiState>,
+    Path((conversation_id, turn_id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, Response> {
+    let workspace_id = selected_workspace(&headers)?;
+    if !valid_task_query_id(&turn_id) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+            "Turn ID is invalid",
+        ));
+    }
+    load_authorized_conversation(&state, &workspace_id, &conversation_id).await?;
+    let principal_id = state.principal_id.clone();
+    let store = state.store.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        use storage_core::ContextAttachmentStore;
+        SqliteConversationStore::new(store).list_context_used(
+            &principal_id,
+            &workspace_id,
+            &conversation_id,
+            &turn_id,
+        )
+    })
+    .await
+    .map_err(|_| internal())?
+    .map_err(map_store_error)?;
+    Ok(no_store(Json(view).into_response()))
+}
+
 async fn submit_conversation_turn(
     State(state): State<ConversationApiState>,
     Path(conversation_id): Path<String>,
@@ -1594,11 +1651,28 @@ async fn submit_conversation_turn(
             recorded_at: turn_created.recorded_at,
         },
     };
+    // Grounded turns carry a retrieval receipt committed atomically with
+    // admission (003-T10): built read-only here, after exact replay and
+    // submit-time resource checks, so a duplicate Send never rebuilds it.
+    let context_admission = build_turn_context_admission(
+        &state,
+        &workspace_id,
+        &conversation_id,
+        &turn_id,
+        &content,
+        &body,
+        &created.recorded_at,
+    )
+    .await?;
     // The durable USER message, OPEN turn, Conversation version bump, both canonical
     // events, and the idempotency receipt commit atomically before any admission try.
     let store = state.store.clone();
     let committed = tokio::task::spawn_blocking(move || {
-        SqliteConversationStore::new(store).create_conversation_turn(commit)
+        let adapter = SqliteConversationStore::new(store);
+        match context_admission {
+            Some(admission) => adapter.create_conversation_turn_with_context(commit, Some(admission)),
+            None => adapter.create_conversation_turn(commit),
+        }
     })
     .await
     .map_err(|_| internal())?
@@ -2155,16 +2229,8 @@ async fn check_turn_resources(
     workspace_id: &str,
     body: &SubmitConversationTurnBody,
 ) -> Result<(), Response> {
-    use crate::agents::resource_materializer::{MaterializeError, check_resource_refs};
-    let mut refs: Vec<Value> = Vec::new();
-    for resource_ref in &body.resource_refs {
-        refs.push(serde_json::to_value(resource_ref).map_err(|_| invalid_turn_request())?);
-    }
-    for block in &body.content {
-        if let ConversationTurnContentBlock::Resource { resource_ref, .. } = block {
-            refs.push(serde_json::to_value(resource_ref).map_err(|_| invalid_turn_request())?);
-        }
-    }
+    use crate::agents::resource_materializer::check_resource_refs;
+    let refs = collect_turn_resource_refs(body)?;
     if refs.is_empty() {
         return Ok(());
     }
@@ -2174,7 +2240,27 @@ async fn check_turn_resources(
         tokio::task::spawn_blocking(move || check_resource_refs(&store, &workspace_id, &refs))
             .await
             .map_err(|_| internal())?;
-    outcome.map_err(|refusal| match refusal {
+    outcome.map_err(materialize_refusal_response)
+}
+
+fn collect_turn_resource_refs(body: &SubmitConversationTurnBody) -> Result<Vec<Value>, Response> {
+    let mut refs: Vec<Value> = Vec::new();
+    for resource_ref in &body.resource_refs {
+        refs.push(serde_json::to_value(resource_ref).map_err(|_| invalid_turn_request())?);
+    }
+    for block in &body.content {
+        if let ConversationTurnContentBlock::Resource { resource_ref, .. } = block {
+            refs.push(serde_json::to_value(resource_ref).map_err(|_| invalid_turn_request())?);
+        }
+    }
+    Ok(refs)
+}
+
+fn materialize_refusal_response(
+    refusal: crate::agents::resource_materializer::MaterializeError,
+) -> Response {
+    use crate::agents::resource_materializer::MaterializeError;
+    match refusal {
         MaterializeError::NotFound => error(
             StatusCode::NOT_FOUND,
             "NOT_FOUND",
@@ -2220,7 +2306,46 @@ async fn check_turn_resources(
             "INVALID_RESOURCE_REF",
             "An attached Resource reference is not valid for this Workspace",
         ),
+    }
+}
+
+/// Builds the immutable retrieval candidate for a grounded turn (003-T10).
+/// Runs read-only outside SQLite after exact replay and submit-time resource
+/// checks; the admission transaction then commits it atomically (AC-016).
+#[allow(clippy::too_many_arguments)]
+async fn build_turn_context_admission(
+    state: &ConversationApiState,
+    workspace_id: &str,
+    conversation_id: &str,
+    turn_id: &str,
+    content: &Value,
+    body: &SubmitConversationTurnBody,
+    created_at: &str,
+) -> Result<Option<ConversationContextAdmission>, Response> {
+    let refs = collect_turn_resource_refs(body)?;
+    if refs.is_empty() {
+        return Ok(None);
+    }
+    let store = state.store.clone();
+    let workspace_id = workspace_id.to_owned();
+    let conversation_id = conversation_id.to_owned();
+    let turn_id = turn_id.to_owned();
+    let content = content.clone();
+    let created_at = created_at.to_owned();
+    let outcome = tokio::task::spawn_blocking(move || {
+        crate::context_attachment_service::build_context_admission(
+            &store,
+            &workspace_id,
+            &conversation_id,
+            &turn_id,
+            &content,
+            &refs,
+            &created_at,
+        )
     })
+    .await
+    .map_err(|_| internal())?;
+    outcome.map_err(materialize_refusal_response)
 }
 
 fn validate_turn_request(

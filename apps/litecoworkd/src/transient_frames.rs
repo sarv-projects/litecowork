@@ -70,12 +70,20 @@ pub(crate) fn transient_bus() -> &'static TransientFrameBus {
     BUS.get_or_init(TransientFrameBus::new)
 }
 
+/// Typed recovery state carried by `turn.settled` when a Stop was requested but
+/// provider quiescence was not observed in time (001-T07, EXEC-02). The durable
+/// turn stays `CANCEL_REQUESTED`; this transient state never fabricates CANCELLED.
+pub(crate) const STOP_UNCONFIRMED_RECOVERY_STATE: &str = "STOP_UNCONFIRMED";
+
 /// Publishes the coalesced answer text of one `(turn, retry ordinal)` attempt.
+/// Every frame carries the LiteCowork `agent_session_id` of the attempt (001-T13,
+/// B-05, EXEC-01/A-94); it is never a native/provider session handle.
 pub(crate) struct TurnFramePublisher {
     bus: TransientFrameBus,
     workspace_id: String,
     conversation_id: String,
     turn_id: String,
+    agent_session_id: String,
     retry_ordinal: u32,
     sequence: u64,
     /// Everything already published for this attempt (bounded by `MAX_ATTEMPT_BYTES`).
@@ -94,6 +102,7 @@ impl TurnFramePublisher {
         workspace_id: &str,
         conversation_id: &str,
         turn_id: &str,
+        agent_session_id: &str,
         retry_ordinal: u32,
     ) -> Self {
         Self {
@@ -101,6 +110,7 @@ impl TurnFramePublisher {
             workspace_id: workspace_id.to_owned(),
             conversation_id: conversation_id.to_owned(),
             turn_id: turn_id.to_owned(),
+            agent_session_id: agent_session_id.to_owned(),
             retry_ordinal,
             sequence: 0,
             published: String::new(),
@@ -142,6 +152,7 @@ impl TurnFramePublisher {
                 "conversation_id": self.conversation_id,
                 "turn_id": self.turn_id,
                 "retry_ordinal": self.retry_ordinal,
+                "agent_session_id": self.agent_session_id,
                 "sequence": self.sequence,
                 "text_delta": chunk,
             });
@@ -178,7 +189,13 @@ impl TurnFramePublisher {
 
     /// Publishes `turn.settled`. A committed message id is attached only when the
     /// durable commit succeeded; otherwise the UI marks its transient text incomplete.
-    pub(crate) fn settle(&mut self, committed_message_id: Option<&str>) {
+    /// `recovery_state` is the closed typed recovery projection (001-T07): only
+    /// `STOP_UNCONFIRMED` is emitted, and only alongside no committed message.
+    pub(crate) fn settle(
+        &mut self,
+        committed_message_id: Option<&str>,
+        recovery_state: Option<&str>,
+    ) {
         self.flush();
         let mut frame = json!({
             "type": "turn.settled",
@@ -186,9 +203,14 @@ impl TurnFramePublisher {
             "conversation_id": self.conversation_id,
             "turn_id": self.turn_id,
             "retry_ordinal": self.retry_ordinal,
+            "agent_session_id": self.agent_session_id,
         });
         if let Some(id) = committed_message_id {
             frame["committed_message_id"] = json!(id);
+        }
+        if committed_message_id.is_none() && recovery_state == Some(STOP_UNCONFIRMED_RECOVERY_STATE)
+        {
+            frame["recovery_state"] = json!(STOP_UNCONFIRMED_RECOVERY_STATE);
         }
         self.send(&frame);
     }
@@ -363,7 +385,7 @@ mod tests {
     use super::*;
 
     fn publisher(bus: &TransientFrameBus) -> TurnFramePublisher {
-        TurnFramePublisher::new(bus.clone(), "ws", "conv", "turn", 2)
+        TurnFramePublisher::new(bus.clone(), "ws", "conv", "turn", "session-1", 2)
     }
 
     fn drain(rx: &mut broadcast::Receiver<TransientFrame>) -> Vec<serde_json::Value> {
@@ -394,6 +416,7 @@ mod tests {
             assert_eq!(frame["type"], "turn.delta");
             assert_eq!(frame["retry_ordinal"], 2);
             assert_eq!(frame["conversation_id"], "conv");
+            assert_eq!(frame["agent_session_id"], "session-1");
             assert_eq!(frame["sequence"], index as u64 + 1);
         }
     }
@@ -480,10 +503,33 @@ mod tests {
         let bus = TransientFrameBus::new();
         let mut rx = bus.subscribe();
         let mut p = publisher(&bus);
-        p.settle(Some("msg-1"));
+        p.settle(Some("msg-1"), None);
         let frames = drain(&mut rx);
         assert_eq!(frames[0]["type"], "turn.settled");
+        assert_eq!(frames[0]["agent_session_id"], "session-1");
         assert_eq!(frames[0]["committed_message_id"], "msg-1");
+        assert!(frames[0].get("recovery_state").is_none());
+    }
+
+    #[test]
+    fn conversation_turn_settled_frame_carries_typed_stop_unconfirmed_recovery_state() {
+        let bus = TransientFrameBus::new();
+        let mut rx = bus.subscribe();
+        let mut p = publisher(&bus);
+        p.settle(None, Some(STOP_UNCONFIRMED_RECOVERY_STATE));
+        let frames = drain(&mut rx);
+        assert_eq!(frames[0]["type"], "turn.settled");
+        assert_eq!(frames[0]["agent_session_id"], "session-1");
+        assert_eq!(frames[0]["recovery_state"], "STOP_UNCONFIRMED");
+        assert!(frames[0].get("committed_message_id").is_none());
+        // A committed answer never also claims recovery, and unknown states are dropped.
+        let mut committed = publisher(&bus);
+        committed.settle(Some("msg-1"), Some(STOP_UNCONFIRMED_RECOVERY_STATE));
+        let mut unknown = publisher(&bus);
+        unknown.settle(None, Some("FABRICATED_CANCELLED"));
+        let rest = drain(&mut rx);
+        assert!(rest[0].get("recovery_state").is_none());
+        assert!(rest[1].get("recovery_state").is_none());
     }
 
     #[test]

@@ -230,8 +230,24 @@ pub(crate) fn redact_authorization_headers(headers: &HeaderMap) -> HeaderMap {
     redacted
 }
 
+#[cfg(test)]
+pub(crate) type FakeBrokerExchange = std::sync::Arc<
+    dyn Fn(
+            reqwest::Method,
+            String,
+            BrokeredHttpPurpose,
+            reqwest::header::HeaderMap,
+            Option<zeroize::Zeroizing<Vec<u8>>>,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<BrokeredHttpResponse, BrokeredHttpError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
 pub(crate) struct BrokeredHttpClient {
     client: Client,
+    #[cfg(test)]
+    fake: Option<FakeBrokerExchange>,
 }
 
 impl BrokeredHttpClient {
@@ -242,7 +258,19 @@ impl BrokeredHttpClient {
             .https_only(true)
             .build()
             .map_err(|error| BrokeredHttpError::Transport(error.to_string()))?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            #[cfg(test)]
+            fake: None,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_fake_exchange(fake: FakeBrokerExchange) -> Self {
+        Self {
+            client: Client::new(),
+            fake: Some(fake),
+        }
     }
 
     /// Build a one-shot client whose DNS answers are the pre-validated pins so a
@@ -276,6 +304,10 @@ impl BrokeredHttpClient {
         headers: HeaderMap,
         body: Option<Zeroizing<Vec<u8>>>,
     ) -> Result<BrokeredHttpResponse, BrokeredHttpError> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return fake(method, raw_url.to_owned(), purpose, headers, body).await;
+        }
         let _ = &self.client;
         let mut target = validate_brokered_target(raw_url, purpose)?;
         let mut method = method;

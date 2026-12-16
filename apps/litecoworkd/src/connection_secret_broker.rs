@@ -37,6 +37,9 @@ impl<R: SecretResolver> ConnectionSecretBroker<R> {
 }
 
 #[cfg(test)]
+pub(crate) use connection_secret_broker_tests::MemoryResolver as TestMemorySecretResolver;
+
+#[cfg(test)]
 mod connection_secret_broker_tests {
     use super::*;
     use std::sync::{Arc, Mutex};
@@ -45,7 +48,7 @@ mod connection_secret_broker_tests {
     use zeroize::Zeroizing;
 
     #[derive(Default)]
-    struct MemoryResolver {
+    pub(crate) struct MemoryResolver {
         values: Mutex<std::collections::HashMap<String, Zeroizing<Vec<u8>>>>,
     }
 

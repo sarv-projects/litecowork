@@ -1309,6 +1309,7 @@ mod tests {
         ));
         let connection_service = crate::operator::connection_service_for_store(&store);
         let state = ApiState {
+                runtime_stop_sender: None,
             store,
             principal_id: OWNER.to_owned(),
             runtime_id: RUNTIME.to_owned(),

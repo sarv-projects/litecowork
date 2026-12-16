@@ -3009,6 +3009,7 @@ mod automation_route_tests {
     fn router(store: SqliteWorkspaceStore) -> axum::Router {
         let (_, stream_shutdown) = tokio::sync::watch::channel(false);
         super::build_operator_router(super::ApiState {
+                runtime_stop_sender: None,
             supervisor: crate::operator::test_supervisor(&store, RUNTIME),
         connection_service: crate::operator::connection_service_for_store(&store),
         isolation_store: None,

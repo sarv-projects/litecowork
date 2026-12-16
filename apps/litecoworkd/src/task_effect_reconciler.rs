@@ -737,6 +737,9 @@ pub(crate) fn settle_file_write_verification_run_in_store<
     outcome: FileWriteVerificationOutcome,
     verified_evidence: Vec<EvidenceRecord>,
 ) -> Result<(CommittedVerificationRun, EffectRecord), FileWriteStoreReconcileError> {
+    let observed_digest = verified_evidence
+        .first()
+        .and_then(|evidence| evidence.payload_digest.clone());
     let commit = settle_commit_for_file_write_outcome(run_ctx, outcome, verified_evidence)
         .map_err(map_store_error)?;
     let settled = verification_store
@@ -748,6 +751,21 @@ pub(crate) fn settle_file_write_verification_run_in_store<
         .first()
         .map(String::as_str)
         .unwrap_or("");
+    if outcome == FileWriteVerificationOutcome::Passed {
+        // The settle just recorded VERIFIED Evidence on this run; reconcile
+        // with that exact evidence id so the Effect can leave ACKNOWLEDGED
+        // for OBSERVED before verification applies VERIFIED.
+        let observe_ctx = FileWriteReconcileStoreContext {
+            observation_evidence_id: Some(verification_ref),
+            ..*effect_ctx
+        };
+        reconcile_file_write_effect_in_store(
+            effect_store,
+            &observe_ctx,
+            FileWriteDigestObservation::MatchApproved,
+            observed_digest.as_deref(),
+        )?;
+    }
     let effect = verify_file_write_effect_in_store(effect_store, effect_ctx, outcome, verification_ref)?;
     Ok((settled, effect))
 }

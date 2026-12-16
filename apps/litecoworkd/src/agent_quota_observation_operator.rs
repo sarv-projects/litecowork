@@ -199,6 +199,7 @@ mod tests {
         let (shutdown_sender, stream_shutdown) = tokio::sync::watch::channel(false);
         (
             ApiState {
+                runtime_stop_sender: None,
                 supervisor: crate::operator::test_supervisor(&store, RUNTIME),
         connection_service: crate::operator::connection_service_for_store(&store),
         isolation_store: None,
@@ -222,6 +223,7 @@ mod tests {
 
     fn fork_state(state: &ApiState, principal_id: &str) -> ApiState {
         ApiState {
+            runtime_stop_sender: state.runtime_stop_sender.clone(),
             supervisor: state.supervisor.clone(),
             connection_service: state.connection_service.clone(),
             isolation_store: None,

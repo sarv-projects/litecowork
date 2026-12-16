@@ -757,8 +757,9 @@ fn is_version_shaped(candidate: &str) -> bool {
 // Pure storage-backed preflight; never starts an unrestricted native provider.
 pub(crate) use planning::{
     PlanningDispatchBlocker, decide_planning_native_permission, planning_isolation_admission_proof,
-    prepare_local_task_planning, recover_task_planning_sessions,
-    stage_plan_proposal_from_native_output,
+    execute_acp_planning_turn, prepare_local_task_planning, recover_task_planning_sessions,
+    stage_plan_proposal_from_native_output, stage_plan_proposal_from_native_output_sqlite,
+    PlanningTurnError,
 };
 
 #[cfg(all(test, unix))]

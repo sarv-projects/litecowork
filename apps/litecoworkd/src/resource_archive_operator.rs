@@ -336,6 +336,7 @@ mod tests {
             .expect("owner Workspace commits");
         let (_, stream_shutdown) = tokio::sync::watch::channel(false);
         let router = super::super::build_operator_router(super::super::ApiState {
+                runtime_stop_sender: None,
             supervisor: crate::operator::test_supervisor(&store.clone(), RUNTIME),
             connection_service: crate::operator::connection_service_for_store(&store),
             isolation_store: None,
@@ -460,6 +461,7 @@ mod tests {
     fn router_for(fixture: &Fixture, principal_id: &str) -> axum::Router {
         let (_, stream_shutdown) = tokio::sync::watch::channel(false);
         super::super::build_operator_router(super::super::ApiState {
+                runtime_stop_sender: None,
             supervisor: crate::operator::test_supervisor(&fixture.store.clone(), RUNTIME),
             connection_service: crate::operator::connection_service_for_store(&fixture.store),
             isolation_store: None,

@@ -655,7 +655,9 @@ pub(crate) fn build_mediated_file_write_candidate_digests(
         capability_ref: Some(core_file_replace_capability_ref()),
         operation: CORE_FILE_REPLACE_CAPABILITY_ID.to_owned(),
         target: effect_target.clone(),
-        idempotency_key: Some(format!("file-write:{}", dispatch_ids.effect_id)),
+        // Invocation rows created via CreateAttemptCapabilityInvocationCommit
+        // carry no idempotency key; propose dedup is by effect_id PK.
+        idempotency_key: None,
         state: domain_effects::EffectState::Proposed,
         request_digest: policy.request_digest.clone(),
         capability_invocation_id: dispatch_ids.invocation_id.clone(),
@@ -2512,6 +2514,12 @@ mod task_attempt_service_tests {
             Err(StoreError::Invalid("unused".to_owned()))
         }
 
+        fn settle_task_planning_session(
+            &self,
+            _transition: storage_core::SettleTaskPlanningSession,
+        ) -> Result<storage_core::CommittedAgentSession, StoreError> {
+            Err(StoreError::Invalid("unused".to_owned()))
+        }
         fn activate_task_planning_session(
             &self,
             _activation: storage_core::ActivateTaskPlanningSession,
@@ -2939,6 +2947,12 @@ mod task_attempt_service_tests {
             ) -> Result<storage_core::CommittedAgentSession, StoreError> {
                 Err(StoreError::Invalid("unused".to_owned()))
             }
+            fn settle_task_planning_session(
+                &self,
+                _transition: storage_core::SettleTaskPlanningSession,
+            ) -> Result<storage_core::CommittedAgentSession, StoreError> {
+                Err(StoreError::Invalid("unused".to_owned()))
+            }
             fn activate_task_planning_session(
                 &self,
                 _activation: storage_core::ActivateTaskPlanningSession,
@@ -3071,6 +3085,12 @@ mod task_attempt_service_tests {
             ) -> Result<CommittedAgentSession, StoreError> {
                 Err(StoreError::Invalid("unused".to_owned()))
             }
+            fn settle_task_planning_session(
+                &self,
+                _transition: storage_core::SettleTaskPlanningSession,
+            ) -> Result<storage_core::CommittedAgentSession, StoreError> {
+                Err(StoreError::Invalid("unused".to_owned()))
+            }
             fn activate_task_planning_session(
                 &self,
                 _activation: storage_core::ActivateTaskPlanningSession,
@@ -3178,6 +3198,12 @@ mod task_attempt_service_tests {
                 &self,
                 _transition: MarkStartingAgentSessionLost,
             ) -> Result<CommittedAgentSession, StoreError> {
+                Err(StoreError::Invalid("unused".to_owned()))
+            }
+            fn settle_task_planning_session(
+                &self,
+                _transition: storage_core::SettleTaskPlanningSession,
+            ) -> Result<storage_core::CommittedAgentSession, StoreError> {
                 Err(StoreError::Invalid("unused".to_owned()))
             }
             fn activate_task_planning_session(
@@ -6007,6 +6033,12 @@ mod task_attempt_service_tests {
             ) -> Result<CommittedAgentSession, StoreError> {
                 Err(StoreError::Invalid("unused".to_owned()))
             }
+            fn settle_task_planning_session(
+                &self,
+                _transition: storage_core::SettleTaskPlanningSession,
+            ) -> Result<storage_core::CommittedAgentSession, StoreError> {
+                Err(StoreError::Invalid("unused".to_owned()))
+            }
             fn activate_task_planning_session(
                 &self,
                 _activation: storage_core::ActivateTaskPlanningSession,
@@ -6833,6 +6865,12 @@ mod task_attempt_service_tests {
                 &self,
                 _transition: MarkStartingAgentSessionLost,
             ) -> Result<CommittedAgentSession, StoreError> {
+                Err(StoreError::Invalid("unused".to_owned()))
+            }
+            fn settle_task_planning_session(
+                &self,
+                _transition: storage_core::SettleTaskPlanningSession,
+            ) -> Result<storage_core::CommittedAgentSession, StoreError> {
                 Err(StoreError::Invalid("unused".to_owned()))
             }
             fn activate_task_planning_session(

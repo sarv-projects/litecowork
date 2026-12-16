@@ -162,6 +162,7 @@ async fn authenticated_context_document_deletion_route_enforces_owner_admission_
         ).expect("attach active ContextDocument metadata");
     let (_, stream_shutdown) = tokio::sync::watch::channel(false);
     let router = super::build_operator_router(super::ApiState {
+                runtime_stop_sender: None,
         supervisor: crate::operator::test_supervisor(&store, RUNTIME),
         connection_service: crate::operator::connection_service_for_store(&store),
         isolation_store: None,
@@ -2719,6 +2720,7 @@ async fn workspace_root_status_routes_distinguish_receipt_conflicts_from_stale_v
         )
         .route_layer(middleware::from_fn(authenticate))
         .with_state(super::ApiState {
+                runtime_stop_sender: None,
             supervisor: crate::operator::test_supervisor(&store, RUNTIME),
         connection_service: crate::operator::connection_service_for_store(&store),
         isolation_store: None,
@@ -8197,6 +8199,7 @@ async fn conversation_turn_delta_stream_forwards_only_the_subscribed_conversatio
                 "conversation_id": conversation,
                 "turn_id": "turn-1",
                 "retry_ordinal": 0,
+                "agent_session_id": "session-1",
                 "sequence": sequence,
                 "text_delta": text,
             }))

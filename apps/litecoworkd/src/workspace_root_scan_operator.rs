@@ -1633,6 +1633,7 @@ mod route_tests {
         ));
         let connection_service = crate::operator::connection_service_for_store(&store);
         let state = super::super::ApiState {
+                runtime_stop_sender: None,
             store,
             principal_id: OWNER.to_owned(),
             runtime_id: RUNTIME.to_owned(),
@@ -1657,6 +1658,7 @@ mod route_tests {
 
     fn fork_state(state: &super::super::ApiState, principal_id: &str) -> super::super::ApiState {
         super::super::ApiState {
+            runtime_stop_sender: state.runtime_stop_sender.clone(),
             store: state.store.clone(),
             principal_id: principal_id.to_owned(),
             runtime_id: state.runtime_id.clone(),

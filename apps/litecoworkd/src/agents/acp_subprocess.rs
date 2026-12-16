@@ -13,7 +13,7 @@ use std::{
     ffi::OsString,
     io::{self, BufRead, Read},
     path::{Path, PathBuf},
-    process::{ChildStdin, ChildStdout, Command, Stdio},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -43,7 +43,7 @@ pub(crate) struct ChannelLineReader {
 }
 
 impl ChannelLineReader {
-    fn spawn(mut stdout: ChildStdout, poll_on_idle: Arc<AtomicBool>) -> Self {
+    fn spawn<R: Read + Send + 'static>(mut stdout: R, poll_on_idle: Arc<AtomicBool>) -> Self {
         let (tx, rx) = mpsc::sync_channel::<io::Result<Vec<u8>>>(64);
         let _ = thread::Builder::new()
             .name("litecowork-acp-stdout".to_owned())
@@ -233,11 +233,37 @@ impl AcpSubprocessConfig {
 }
 
 /// Owned ACP v1 subprocess backed by `AgentChild` + `AcpClient`.
+/// Contained spawns run the same client over AppContainer pipe handles.
 pub(crate) struct AcpSubprocessHost {
-    child: AgentChild,
-    client: Option<AcpClient<ChannelLineReader, ChildStdin>>,
+    child: HostChild,
+    client: Option<AcpClient<ChannelLineReader, Box<dyn io::Write + Send>>>,
     poll_on_idle: Arc<AtomicBool>,
     working_directory: PathBuf,
+}
+
+enum HostChild {
+    Agent(AgentChild),
+    #[cfg(windows)]
+    Contained {
+        process: windows_local_security::AppContainerProcess,
+        _stderr: std::fs::File,
+    },
+}
+
+impl HostChild {
+    fn stop(&mut self) -> bool {
+        match self {
+            Self::Agent(child) => {
+                let _ = child.kill_tree();
+                child.wait().is_ok()
+            }
+            #[cfg(windows)]
+            Self::Contained { process, .. } => {
+                let _ = process.kill_tree();
+                process.wait(Duration::from_secs(10)).is_ok()
+            }
+        }
+    }
 }
 
 impl AcpSubprocessHost {
@@ -269,10 +295,86 @@ impl AcpSubprocessHost {
         let poll_on_idle = Arc::new(AtomicBool::new(false));
         let client = AcpClient::new(
             ChannelLineReader::spawn(stdout, Arc::clone(&poll_on_idle)),
-            stdin,
+            Box::new(stdin) as Box<dyn io::Write + Send>,
         );
         Ok(Self {
-            child,
+            child: HostChild::Agent(child),
+            client: Some(client),
+            poll_on_idle,
+            working_directory: config.working_directory,
+        })
+    }
+
+    /// Spawn the ACP executable inside a zero-capability AppContainer + Job
+    /// Object (B-35 contained transport): stdin/stdout/stderr are pipes, so
+    /// no loopback networking is needed. Grant directories are ACE-granted
+    /// to the container SID before spawn; the caller owns profile deletion.
+    /// NOTE: the contained spawn inherits the daemon environment block
+    /// (CreateProcessW env param is null in the container spawn API), so the
+    /// config environment allowlist does not apply on this path.
+    #[cfg(windows)]
+    pub(crate) fn spawn_contained(
+        config: AcpSubprocessConfig,
+        profile: &windows_local_security::AppContainerProfile,
+        grant_dirs: &[PathBuf],
+    ) -> Result<Self, AcpClientFault> {
+        if !config.is_valid() {
+            return Err(AcpClientFault::Malformed);
+        }
+        if config.args.iter().any(|arg| arg.contains('"')) {
+            return Err(AcpClientFault::Malformed);
+        }
+        for dir in grant_dirs {
+            profile
+                .grant_directory_read_write(dir)
+                .map_err(|_| AcpClientFault::Io)?;
+        }
+        profile
+            .grant_directory_read_write(&config.working_directory)
+            .map_err(|_| AcpClientFault::Io)?;
+        let mut command_line = format!("\"{}\"", config.executable.display());
+        for arg in &config.args {
+            command_line.push_str(&format!(" \"{arg}\""));
+        }
+        let limits = windows_local_security::JobResourceLimits {
+            max_active_processes: Some(8),
+            max_job_memory_bytes: Some(512 * 1024 * 1024),
+            cpu_rate_percent: Some(50),
+        };
+        let (mut process, stdin, stdout, stderr) =
+            windows_local_security::spawn_zero_capability_appcontainer_piped(
+                profile,
+                &config.executable,
+                &command_line,
+                Some(&config.working_directory),
+                limits,
+            )
+            .map_err(|_| AcpClientFault::Io)?;
+        // Drain stderr so a verbose peer cannot stall on a full pipe buffer.
+        let stderr_sink = stderr.try_clone().map_err(|_| AcpClientFault::Io)?;
+        let mut stderr_reader = stderr;
+        let _ = thread::Builder::new()
+            .name("litecowork-acp-stderr".to_owned())
+            .spawn(move || {
+                let mut chunk = [0_u8; 4096];
+                loop {
+                    match stderr_reader.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+            });
+        process.resume().map_err(|_| AcpClientFault::Io)?;
+        let poll_on_idle = Arc::new(AtomicBool::new(false));
+        let client = AcpClient::new(
+            ChannelLineReader::spawn(stdout, Arc::clone(&poll_on_idle)),
+            Box::new(stdin) as Box<dyn io::Write + Send>,
+        );
+        Ok(Self {
+            child: HostChild::Contained {
+                process,
+                _stderr: stderr_sink,
+            },
             client: Some(client),
             poll_on_idle,
             working_directory: config.working_directory,
@@ -322,8 +424,7 @@ impl AcpSubprocessHost {
         // Drop stdin/stdout handles first so well-behaved ACP servers observe EOF,
         // then ensure the owned process tree terminates cleanly.
         self.client = None;
-        let _ = self.child.kill_tree();
-        self.child.wait().is_ok()
+        self.child.stop()
     }
 }
 
@@ -445,6 +546,39 @@ pub(crate) fn stage_plan_proposal_from_acp_outcome(
         }
     }
     super::planning::stage_plan_proposal_from_native_output(
+        store,
+        workspace_id,
+        task_id,
+        runtime_id,
+        runtime_incarnation_id,
+        agent_session_id,
+        task_spec_revision,
+        observed_at_ms,
+        assembled.as_bytes(),
+    )
+}
+
+/// P0-06 production variant: stage a completed ACP planning turn into the
+/// authoritative SQLite v41 store (the path owner Accept now consumes).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_plan_proposal_from_acp_outcome_sqlite(
+    store: &storage_sqlite::SqlitePendingPlanProposalStore,
+    workspace_id: &str,
+    task_id: &str,
+    runtime_id: &str,
+    runtime_incarnation_id: &str,
+    agent_session_id: &str,
+    task_spec_revision: u64,
+    observed_at_ms: i64,
+    outcome: &AcpTurnOutcome,
+) -> Result<storage_core::PendingPlanProposalRecord, storage_core::StoreError> {
+    let mut assembled = String::new();
+    for update in &outcome.updates {
+        if let super::adapter::AcpSessionUpdate::AgentMessageChunk { text } = update {
+            assembled.push_str(text);
+        }
+    }
+    super::planning::stage_plan_proposal_from_native_output_sqlite(
         store,
         workspace_id,
         task_id,
@@ -583,6 +717,82 @@ for raw in sys.stdin:
             matches!(u, AcpSessionUpdate::AgentMessageChunk { text } if text.contains("perm=cancelled"))
         }));
         assert!(host.stop());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn contained_acp_host_round_trips_mock_planning_turn_inside_container() {
+        use std::io::Write as _;
+        let Some(python) = which_python() else {
+            eprintln!("skipping contained ACP test: no python on PATH");
+            return;
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script_path = dir.path().join("mock_plan_peer.py");
+        std::fs::write(
+            &script_path,
+            r#"
+import sys, json
+PLAN = '{"steps":[{"logical_key":"draft","title":"Draft","objective":"Write draft","depends_on_logical_keys":[],"required_capabilities":[{"semantic_requirement":"Read source","operation_ids":["read"]}],"acceptance_criteria":[{"criterion_id":"proof","description":"Check output","mandatory":true,"required_evidence":"VERIFIED"}]}]}'
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params", {})
+    if method == "initialize":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}}
+    elif method == "session/new":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "ses-contained-1"}}
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        upd = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": PLAN}}}}
+        sys.stdout.write(json.dumps(upd) + "\n")
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .expect("write mock peer");
+        let _ = std::io::stdout().flush();
+
+        let profile_name = format!(
+            "LiteCowork.Test.AcpContained.{}.{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        let profile = windows_local_security::AppContainerProfile::create_or_open(
+            &profile_name,
+            "LiteCowork Test Container",
+            "Contained ACP host test profile",
+        )
+        .expect("create AppContainer profile");
+        let python_dir = python.parent().expect("python parent").to_path_buf();
+        let config = AcpSubprocessConfig::bounded(python.clone(), dir.path().to_path_buf())
+            .with_args(vec!["-u".to_owned(), script_path.to_string_lossy().into_owned()]);
+        let mut host = AcpSubprocessHost::spawn_contained(
+            config,
+            &profile,
+            &[python_dir],
+        )
+        .expect("spawn contained ACP host");
+        let init = host.initialize().expect("initialize ACP v1 inside container");
+        assert_eq!(init["protocolVersion"], serde_json::json!(1));
+        let session_id = host.create_session_with_mcp(&[]).expect("session/new inside container");
+        let mut handler = planning_acp_handler(dir.path().to_path_buf());
+        let outcome = host
+            .prompt(&session_id, "Propose a plan.", &mut handler, None)
+            .expect("prompt inside container");
+        assert_eq!(outcome.stop_reason, AcpStopReason::EndTurn);
+        assert!(outcome.updates.iter().any(|u| {
+            matches!(u, AcpSessionUpdate::AgentMessageChunk { text } if text.contains("draft"))
+        }));
+        assert!(host.stop());
+        profile.delete().expect("delete AppContainer profile cleanly");
     }
 
     fn which_python() -> Option<PathBuf> {

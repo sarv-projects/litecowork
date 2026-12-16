@@ -161,8 +161,14 @@ pub(crate) fn prepare_local_task_planning<S: TaskStore + AgentCatalogStore>(
 ) -> Result<LocalPlanningPreflight, StoreError> {
     let assignment = TaskService::new(store).prepare_planning_assignment(request)?;
     let packet = TaskPlanningPacket::from_assignment(&assignment)?;
+    let wire_protocol = assignment
+        .endpoint
+        .capabilities
+        .get("protocol")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(&assignment.endpoint.protocol);
     let dispatch_blockers = dispatch_blockers(
-        &assignment.endpoint.protocol,
+        wire_protocol,
         isolation_attestation,
         now_ms,
         true,
@@ -453,6 +459,8 @@ pub(crate) fn stage_plan_proposal_from_native_output(
             objective: step.objective,
             logical_key: Some(step.logical_key),
             dependencies: step.depends_on_logical_keys,
+            required_capabilities: step.required_capabilities,
+            acceptance_criteria: step.acceptance_criteria,
         })
         .collect::<Vec<_>>();
     let proposal = PendingPlanProposal {
@@ -474,6 +482,170 @@ pub(crate) fn stage_plan_proposal_from_native_output(
         PlanProposalStoreError::Io(message) => StoreError::Io(message),
     })?;
     Ok(proposal)
+}
+
+/// P0-06 production staging path: parse native planner output and stage it
+/// in the authoritative SQLite v41 store. The proposal digest is computed
+/// exactly as the former JSON store computed it (over the daemon
+/// `PendingPlanProposal` record), then bound to the stored Steps. Malformed
+/// output writes nothing; no PlanRevision, Step, Attempt or grant is created.
+pub(crate) fn stage_plan_proposal_from_native_output_sqlite(
+    store: &storage_sqlite::SqlitePendingPlanProposalStore,
+    workspace_id: &str,
+    task_id: &str,
+    runtime_id: &str,
+    runtime_incarnation_id: &str,
+    agent_session_id: &str,
+    task_spec_revision: u64,
+    observed_at_ms: i64,
+    output: &[u8],
+) -> Result<storage_core::PendingPlanProposalRecord, StoreError> {
+    use storage_core::PendingPlanProposalStore;
+    let proposed = parse_initial_plan_output(output)?;
+    let daemon_steps: Vec<PendingPlanProposalStep> = proposed
+        .iter()
+        .map(|step| PendingPlanProposalStep {
+            title: step.title.clone(),
+            objective: step.objective.clone(),
+            logical_key: Some(step.logical_key.clone()),
+            dependencies: step.depends_on_logical_keys.clone(),
+            required_capabilities: step.required_capabilities.clone(),
+            acceptance_criteria: step.acceptance_criteria.clone(),
+        })
+        .collect();
+    let expires_at_ms = observed_at_ms.saturating_add(PENDING_PLAN_PROPOSAL_TTL_MS);
+    let daemon_proposal = PendingPlanProposal {
+        workspace_id: workspace_id.to_owned(),
+        task_id: task_id.to_owned(),
+        runtime_id: runtime_id.to_owned(),
+        runtime_incarnation_id: runtime_incarnation_id.to_owned(),
+        agent_session_id: agent_session_id.to_owned(),
+        task_spec_revision,
+        observed_at_ms,
+        expires_at_ms,
+        steps: daemon_steps,
+    };
+    let proposal_digest = daemon_proposal
+        .digest()
+        .map_err(|error| StoreError::Invalid(error.to_string()))?;
+    let recorded_at = {
+        let now = time::OffsetDateTime::now_utc();
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
+            now.year(),
+            u8::from(now.month()),
+            now.day(),
+            now.hour(),
+            now.minute(),
+            now.second(),
+            now.nanosecond(),
+        )
+    };
+    let record = storage_core::PendingPlanProposalRecord {
+        workspace_id: workspace_id.to_owned(),
+        task_id: task_id.to_owned(),
+        runtime_id: runtime_id.to_owned(),
+        runtime_incarnation_id: runtime_incarnation_id.to_owned(),
+        agent_session_id: agent_session_id.to_owned(),
+        task_spec_revision,
+        proposal_digest,
+        steps: proposed
+            .into_iter()
+            .map(|step| storage_core::PlannedStepRecord {
+                logical_key: step.logical_key,
+                title: step.title,
+                objective: step.objective,
+                depends_on_logical_keys: step.depends_on_logical_keys,
+                required_capabilities: step.required_capabilities,
+                acceptance_criteria: step.acceptance_criteria,
+            })
+            .collect(),
+        observed_at_ms,
+        expires_at_ms,
+        recorded_at,
+    };
+    record.validate()?;
+    store.stage_pending_plan_proposal(&record)?;
+    Ok(record)
+}
+
+/// Failure modes of one ACP planning turn. Transport failures never stage a
+/// proposal; storage failures surface the exact `StoreError`.
+#[derive(Debug)]
+pub(crate) enum PlanningTurnError {
+    Transport(String),
+    Storage(StoreError),
+}
+
+impl std::fmt::Display for PlanningTurnError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(message) => write!(formatter, "planning turn transport: {message}"),
+            Self::Storage(error) => write!(formatter, "planning turn storage: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PlanningTurnError {}
+
+impl From<StoreError> for PlanningTurnError {
+    fn from(error: StoreError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+/// Execute one qualified ACP planning turn and stage its completed output
+/// into the authoritative SQLite v41 proposal store (P0-06 completion wiring).
+///
+/// The caller owns provider/session admission *before* this call (planning
+/// preflight `dispatch_blockers` must be clear and the durable
+/// TASK_PLANNING session ACTIVE); this function owns the turn itself:
+/// create the native ACP session, prompt it behind the closed planning
+/// permission allowlist, require an `end_turn` stop so a cancelled/refused
+/// turn never stages partial output, then stage via
+/// `stage_plan_proposal_from_acp_outcome_sqlite`. Malformed output fails
+/// closed inside staging and writes nothing.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_acp_planning_turn(
+    host: &mut crate::agents::acp_subprocess::AcpSubprocessHost,
+    proposal_store: &storage_sqlite::SqlitePendingPlanProposalStore,
+    workspace_root: std::path::PathBuf,
+    workspace_id: &str,
+    task_id: &str,
+    runtime_id: &str,
+    runtime_incarnation_id: &str,
+    agent_session_id: &str,
+    task_spec_revision: u64,
+    observed_at_ms: i64,
+    prompt_text: &str,
+) -> Result<storage_core::PendingPlanProposalRecord, PlanningTurnError> {
+    use crate::agents::acp_client::AcpStopReason;
+    let native_session_id = host
+        .create_session_with_mcp(&[])
+        .map_err(|error| PlanningTurnError::Transport(format!("{error:?}")))?;
+    let mut handler =
+        crate::agents::acp_subprocess::planning_acp_handler(workspace_root);
+    let outcome = host
+        .prompt(&native_session_id, prompt_text, &mut handler, None)
+        .map_err(|error| PlanningTurnError::Transport(format!("{error:?}")))?;
+    if outcome.stop_reason != AcpStopReason::EndTurn {
+        return Err(PlanningTurnError::Transport(format!(
+            "planning turn ended with {:?}, not end_turn; refusing to stage partial output",
+            outcome.stop_reason
+        )));
+    }
+    let record = crate::agents::acp_subprocess::stage_plan_proposal_from_acp_outcome_sqlite(
+        proposal_store,
+        workspace_id,
+        task_id,
+        runtime_id,
+        runtime_incarnation_id,
+        agent_session_id,
+        task_spec_revision,
+        observed_at_ms,
+        &outcome,
+    )?;
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -541,10 +713,13 @@ mod tests {
         assert!(!dispatch_blockers("CODEX_APP_SERVER", None, 5_000, true).is_empty());
         let current = attestation(true, 1_000_000);
         let with_attestation = dispatch_blockers("OPENCODE_SERVER", Some(&current), 5_000, true);
-        assert!(
-            with_attestation.is_empty(),
-            "OpenCode + ENFORCED attestation + packet + deny-by-default mediation must clear blockers: {with_attestation:?}"
+        #[cfg(windows)]
+        assert_eq!(
+            with_attestation,
+            vec![PlanningDispatchBlocker::WindowsEnvironmentProviderUnavailable]
         );
+        #[cfg(not(windows))]
+        assert!(with_attestation.is_empty(), "{with_attestation:?}");
         assert!(dispatch_blockers("CODEX_APP_SERVER", Some(&current), 5_000, true)
             .contains(&PlanningDispatchBlocker::NativeCapabilitiesUnmediated));
     }
@@ -609,7 +784,7 @@ mod tests {
         let store =
             RuntimeLocalPlanProposalStore::open(directory.path(), "runtime", "incarnation")
                 .expect("open");
-        let output = br#"{"steps":[{"logical_key":"draft","title":"Draft","objective":"Write draft","depends_on_logical_keys":[],"required_capabilities":[],"acceptance_criteria":[]}]}"#;
+        let output = br#"{"steps":[{"logical_key":"draft","title":"Draft","objective":"Write draft","depends_on_logical_keys":[],"required_capabilities":[{"semantic_requirement":"Read source","operation_ids":["read"]}],"acceptance_criteria":[{"criterion_id":"proof","description":"Check output","mandatory":true,"required_evidence":"VERIFIED"}]}]}"#;
         let proposal = stage_plan_proposal_from_native_output(
             &store,
             "workspace",
@@ -629,6 +804,8 @@ mod tests {
             .expect("load")
             .expect("present");
         assert_eq!(loaded.agent_session_id, "planner");
+        assert_eq!(loaded.steps[0].required_capabilities[0]["semantic_requirement"], "Read source");
+        assert_eq!(loaded.steps[0].acceptance_criteria[0]["criterion_id"], "proof");
     }
 
     #[test]
@@ -640,6 +817,171 @@ mod tests {
                 failures: 0,
             }
         );
+    }
+
+    struct PlanningTestKeys;
+
+    impl storage_sqlite::WorkspaceBlobKeyProvider for PlanningTestKeys {
+        fn current_key(
+            &self,
+            _workspace_id: &str,
+            _purpose: storage_core::BlobPurpose,
+        ) -> Result<storage_sqlite::WorkspaceBlobKey, StoreError> {
+            Ok(storage_sqlite::WorkspaceBlobKey {
+                version: 1,
+                bytes: zeroize::Zeroizing::new([7_u8; 32]),
+            })
+        }
+
+        fn key_by_version(
+            &self,
+            workspace_id: &str,
+            purpose: storage_core::BlobPurpose,
+            version: u32,
+        ) -> Result<storage_sqlite::WorkspaceBlobKey, StoreError> {
+            if version != 1 {
+                return Err(StoreError::Blob("unknown test key version".to_owned()));
+            }
+            self.current_key(workspace_id, purpose)
+        }
+    }
+
+    fn planning_test_python() -> Option<std::path::PathBuf> {
+        let path_var = std::env::var_os("PATH")?;
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["python.exe", "python3", "python"] {
+                let candidate = dir.join(name);
+                if candidate
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("windowsapps")
+                {
+                    continue;
+                }
+                if std::process::Command::new(&candidate)
+                    .arg("--version")
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|status| status.success())
+                {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn execute_acp_planning_turn_stages_completed_output_into_sqlite() {
+        use storage_core::PendingPlanProposalStore;
+        let Some(python) = planning_test_python() else {
+            eprintln!("skipping ACP planning executor test: no python on PATH");
+            return;
+        };
+        let directory = tempfile::tempdir().expect("temp");
+        let store = SqliteWorkspaceStore::open(
+            directory.path().join("state.sqlite3"),
+            std::sync::Arc::new(storage_sqlite::FileBlobStore::new(
+                directory.path().join("blobs"),
+                PlanningTestKeys,
+            )),
+            storage_sqlite::SqliteConfig {
+                writer_queue_capacity: 4,
+                busy_timeout: std::time::Duration::from_secs(2),
+            },
+        )
+        .expect("SQLite store opens");
+        domain_workspace::WorkspaceService::new(store.clone())
+            .create(domain_workspace::CreateWorkspace {
+                workspace_id: "workspace-plan-exec".to_owned(),
+                name: "Planning executor".to_owned(),
+                owner_principal_id: "principal-1".to_owned(),
+                event: domain_workspace::EventContext {
+                    event_id: "event-plan-exec-ws".to_owned(),
+                    origin_runtime_id: "runtime-local".to_owned(),
+                    hlc_timestamp: "2026-12-13T00:00:00Z".to_owned(),
+                    correlation_id: "correlation-plan-exec".to_owned(),
+                    causation_id: None,
+                    recorded_at: "2026-12-13T00:00:00Z".to_owned(),
+                },
+            })
+            .expect("workspace");
+        let connection =
+            rusqlite::Connection::open(directory.path().join("state.sqlite3")).expect("reopen");
+        connection
+            .execute_batch("PRAGMA foreign_keys=OFF")
+            .expect("seed task row");
+        connection
+            .execute(
+                "INSERT INTO tasks(task_id,workspace_id,current_spec_revision,status,lead_agent_binding_id,priority,created_by_json,created_at,updated_at,version) VALUES('task-plan-exec','workspace-plan-exec',1,'READY','binding-plan-exec','NORMAL','{}','2026-12-13T00:00:00Z','2026-12-13T00:00:00Z',1)",
+                [],
+            )
+            .expect("seed task row");
+        drop(connection);
+
+        let script_path = directory.path().join("mock_acp_peer.py");
+        std::fs::write(
+            &script_path,
+            r#"
+import sys, json
+PLAN = '{"steps":[{"logical_key":"draft","title":"Draft","objective":"Write draft","depends_on_logical_keys":[],"required_capabilities":[{"semantic_requirement":"Read source","operation_ids":["read"]}],"acceptance_criteria":[{"criterion_id":"proof","description":"Check output","mandatory":true,"required_evidence":"VERIFIED"}]}]}'
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params", {})
+    if method == "initialize":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}}
+    elif method == "session/new":
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "ses-plan-1"}}
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        upd = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": PLAN}}}}
+        sys.stdout.write(json.dumps(upd) + "\n")
+        out = {"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}
+    else:
+        continue
+    sys.stdout.write(json.dumps(out) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .expect("write mock peer");
+
+        let config = crate::agents::acp_subprocess::AcpSubprocessConfig::bounded(
+            python,
+            directory.path().to_path_buf(),
+        )
+        .with_args(vec!["-u".to_owned(), script_path.to_string_lossy().into_owned()]);
+        let mut host =
+            crate::agents::acp_subprocess::AcpSubprocessHost::spawn(config).expect("spawn peer");
+        host.initialize().expect("initialize ACP v1");
+
+        let proposal_store =
+            storage_sqlite::SqlitePendingPlanProposalStore::new(store.clone());
+        let record = execute_acp_planning_turn(
+            &mut host,
+            &proposal_store,
+            directory.path().to_path_buf(),
+            "workspace-plan-exec",
+            "task-plan-exec",
+            "runtime-local",
+            "incarnation-local",
+            "planner-session",
+            1,
+            5_000,
+            "Propose an initial plan as JSON.",
+        )
+        .expect("planning turn stages into SQLite");
+        assert_eq!(record.steps.len(), 1);
+        assert_eq!(record.steps[0].logical_key, "draft");
+        assert!(record.proposal_digest.starts_with("sha256:"));
+        let loaded = proposal_store
+            .get_pending_plan_proposal("workspace-plan-exec", "task-plan-exec", 6_000)
+            .expect("load staged")
+            .expect("present");
+        assert_eq!(loaded, record);
+        assert!(host.stop());
     }
 
     #[test]

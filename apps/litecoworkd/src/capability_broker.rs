@@ -91,6 +91,7 @@ pub(crate) struct GoldenWriteResult {
     pub action_digest: String,
     pub http_status: u16,
     pub body_bytes: usize,
+    pub comment_id: Option<u64>,
 }
 
 /// Validate grant presence and repository scope before any brokered call.

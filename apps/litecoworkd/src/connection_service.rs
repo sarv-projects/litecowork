@@ -232,7 +232,7 @@ fn allocate_opaque_secret_ref_id() -> Result<String, ConnectError> {
 pub(crate) struct ConnectionService {
     app_client_id: Option<String>,
     brokered_http: BrokeredHttpClient,
-    secret_broker: ConnectionSecretBroker<OsSecretStore>,
+    secret_broker: SecretBrokerHolder,
     live_device_codes: Mutex<HashMap<String, LiveDeviceCode>>,
     /// In-process AuthAttempt state used when no SQLite store is attached (unit tests).
     attempts: Mutex<HashMap<String, InMemoryAuthAttempt>>,
@@ -245,6 +245,35 @@ struct InMemoryAuthAttempt {
     workspace_id: String,
     version: u64,
     state: DeviceAuthorizationState,
+}
+
+/// Test seams swap the resolver/exchange behind the same broker surface;
+/// production always uses the OS keystore holder.
+enum SecretBrokerHolder {
+    Os(ConnectionSecretBroker<OsSecretStore>),
+    #[cfg(test)]
+    Memory(ConnectionSecretBroker<crate::connection_secret_broker::TestMemorySecretResolver>),
+}
+
+impl SecretBrokerHolder {
+    fn with_secret<T, F>(
+        &self,
+        workspace_id: &str,
+        secret_kind: SecretKind,
+        secret_ref: &storage_core::SecretRef,
+        f: F,
+    ) -> Result<T, StoreError>
+    where
+        F: FnOnce(&[u8]) -> Result<T, StoreError>,
+    {
+        match self {
+            SecretBrokerHolder::Os(broker) => broker.with_secret(workspace_id, secret_kind, secret_ref, f),
+            #[cfg(test)]
+            SecretBrokerHolder::Memory(broker) => {
+                broker.with_secret(workspace_id, secret_kind, secret_ref, f)
+            }
+        }
+    }
 }
 
 impl ConnectionService {
@@ -267,10 +296,35 @@ impl ConnectionService {
             app_client_id,
             brokered_http: BrokeredHttpClient::new()
                 .map_err(|error| ConnectError::Broker(error.to_string()))?,
-            secret_broker: ConnectionSecretBroker::new(OsSecretStore),
+            secret_broker: SecretBrokerHolder::Os(ConnectionSecretBroker::new(OsSecretStore)),
             live_device_codes: Mutex::new(HashMap::new()),
             attempts: Mutex::new(HashMap::new()),
             connection_store,
+        })
+    }
+
+
+    #[cfg(test)]
+    pub(crate) fn with_fake_broker_for_test(
+        connection_store: SqliteConnectionStore,
+        exchange: crate::brokered_http::FakeBrokerExchange,
+        seed_workspace_id: &str,
+        seed_secret_ref_id: &str,
+        token: &[u8],
+    ) -> Result<Self, ConnectError> {
+        use storage_core::SecretStore as _;
+        let resolver = crate::connection_secret_broker::TestMemorySecretResolver::default();
+        let mut bytes = token.to_vec();
+        resolver
+            .write_at(seed_workspace_id, SecretKind::Token, seed_secret_ref_id, &mut bytes)
+            .map_err(|error| ConnectError::Storage(error.to_string()))?;
+        Ok(Self {
+            app_client_id: None,
+            brokered_http: crate::brokered_http::BrokeredHttpClient::with_fake_exchange(exchange),
+            secret_broker: SecretBrokerHolder::Memory(ConnectionSecretBroker::new(resolver)),
+            live_device_codes: Mutex::new(HashMap::new()),
+            attempts: Mutex::new(HashMap::new()),
+            connection_store: Some(connection_store),
         })
     }
 
@@ -451,6 +505,9 @@ impl ConnectionService {
             action_digest: action_digest.to_owned(),
             http_status: response.status,
             body_bytes: response.body.len(),
+            comment_id: serde_json::from_slice::<serde_json::Value>(&response.body)
+                .ok()
+                .and_then(|value| value.get("id").and_then(serde_json::Value::as_u64)),
         })
     }
 

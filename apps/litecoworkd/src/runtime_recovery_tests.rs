@@ -1785,7 +1785,8 @@ fn startup_workspace_enumeration_failure_persists_recovery_blockers() {
         blocker_codes,
         [
             "EXPIRED_EXECUTION_LEASE_RECOVERY_FAILED",
-            "CONVERSATION_SESSION_RECOVERY_FAILED"
+            "CONVERSATION_SESSION_RECOVERY_FAILED",
+            "TASK_PLANNING_SESSION_RECOVERY_FAILED",
         ]
     );
     assert_eq!(state.recovery_state, RuntimeState::Degraded);

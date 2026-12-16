@@ -250,6 +250,7 @@ async fn run_failing_sweeper_child(directory: &Path, ready_marker: &Path) {
         Vec::<RuntimeLifecycleBlocker>::new(),
         RuntimeOsPrincipalIdentity::test_support(RUNTIME_ID)
             .expect("test-only authenticated local identity"),
+        None,
     )
     .expect("actual OperatorServer starts");
     let blob = BlobRef {
@@ -429,6 +430,7 @@ async fn resource_content_gc_periodic_sweep_retries_after_process_restart() {
         Vec::<RuntimeLifecycleBlocker>::new(),
         RuntimeOsPrincipalIdentity::test_support(RUNTIME_ID)
             .expect("test-only authenticated local identity"),
+        None,
     )
     .expect("restarted OperatorServer starts");
     assert!(

@@ -426,8 +426,10 @@ fn register_native_root_runtime(store: &SqliteWorkspaceStore) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn native_root_state(store: SqliteWorkspaceStore) -> super::super::ApiState {
+                runtime_stop_sender: None,
     let (_, stream_shutdown) = tokio::sync::watch::channel(false);
     super::super::ApiState {
+                runtime_stop_sender: None,
         supervisor: crate::operator::test_supervisor(&store, RUNTIME),
         connection_service: crate::operator::connection_service_for_store(&store),
         isolation_store: None,

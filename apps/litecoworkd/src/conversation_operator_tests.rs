@@ -1279,6 +1279,225 @@ async fn conversation_turn_submit_stays_fail_closed_when_runtime_is_ready_withou
 }
 
 #[tokio::test]
+async fn conversation_turn_retrieval_receipt_commits_atomically_with_grounded_turn() {
+    use storage_core::{
+        ContextAttachmentStore, EventDraft, ResourceRecord, ResourceRevisionRecord, ResourceStore,
+        RetrievalOutcome, WorkspaceCreateRequest,
+    };
+
+    let directory = tempfile::tempdir().expect("temporary grounded turn directory");
+    #[cfg(unix)]
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("private grounded turn directory");
+    let database = directory.path().join("state.sqlite3");
+    let store = SqliteWorkspaceStore::open(
+        database.clone(),
+        Arc::new(FileBlobStore::new(
+            directory.path().join("blobs"),
+            PaginationTestKeys,
+        )),
+        SqliteConfig {
+            writer_queue_capacity: 8,
+            busy_timeout: Duration::from_secs(2),
+        },
+    )
+    .expect("real temporary SQLite store opens");
+    create_workspace(&store, WORKSPACE_A, "turn-grounded-workspace");
+    create_workspace(&store, WORKSPACE_B, "turn-grounded-foreign-workspace");
+    let conversation_id = "a06-conversation-turn-grounded";
+    let binding_id = "turn-grounded-binding";
+    seed_conversation(
+        &store,
+        WORKSPACE_A,
+        conversation_id,
+        "Grounded turn",
+        "2026-10-15T12:00:00.000000000Z",
+    );
+    bind_conversation_agent(&database, WORKSPACE_A, conversation_id, binding_id);
+    seed_ready_runtime_for_conversation(&database, WORKSPACE_A, binding_id);
+
+    // Seed one attachable text Resource at its initial revision.
+    let content = b"grounded operator context";
+    let content_digest = {
+        use sha2::{Digest, Sha256};
+        format!("sha256:{}", hex::encode(Sha256::digest(content)))
+    };
+    store
+        .create_resource(
+            WorkspaceCreateRequest {
+                principal_id: OWNER.to_owned(),
+                request_id: "request-resource-grounded-create".to_owned(),
+                request_payload: serde_json::json!({
+                    "operation": "resource.quick_import.v1",
+                    "workspace_id": WORKSPACE_A,
+                    "display_name": "Grounded notes.txt",
+                    "media_type": "text/plain",
+                    "content_digest": content_digest,
+                    "size_bytes": content.len(),
+                }),
+            },
+            ResourceRecord {
+                resource_id: "resource-grounded".to_owned(),
+                workspace_id: WORKSPACE_A.to_owned(),
+                kind: "FILE".to_owned(),
+                provider_identity: serde_json::json!({}),
+                identity_digest: None,
+                display_name: "Grounded notes.txt".to_owned(),
+                current_revision_id: Some("revision-grounded".to_owned()),
+                sensitivity: "PERSONAL".to_owned(),
+                provenance: serde_json::json!({"source_inputs": [], "transformations": [], "tool_reports": []}),
+                created_at: "2026-10-15T12:00:00.000000000Z".to_owned(),
+                updated_at: "2026-10-15T12:00:00.000000000Z".to_owned(),
+                version: 1,
+            },
+            ResourceRevisionRecord {
+                resource_revision_id: "revision-grounded".to_owned(),
+                resource_id: "resource-grounded".to_owned(),
+                parent_revision_ids: Vec::new(),
+                provider_revision: None,
+                content_digest: Some(content_digest.clone()),
+                size_bytes: Some(content.len() as u64),
+                media_type: Some("text/plain".to_owned()),
+                observed_at: "2026-10-15T12:00:00.000000000Z".to_owned(),
+                created_by: serde_json::json!({"kind": "USER", "principal_id": OWNER}),
+            },
+            EventDraft {
+                event_id: "event-resource-grounded-create".to_owned(),
+                workspace_id: WORKSPACE_A.to_owned(),
+                entity_type: "Resource".to_owned(),
+                entity_id: "resource-grounded".to_owned(),
+                origin_runtime_id: RUNTIME.to_owned(),
+                entity_revision: 1,
+                hlc_timestamp: "2026-10-15T12:00:00.000000000Z".to_owned(),
+                correlation_id: "event-resource-grounded-create".to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "resource.created.v1".to_owned(),
+                payload: serde_json::json!({
+                    "resource_id": "resource-grounded",
+                    "workspace_id": WORKSPACE_A,
+                    "kind": "FILE",
+                    "aggregate_version": 1,
+                }),
+                recorded_at: "2026-10-15T12:00:00.000000000Z".to_owned(),
+            },
+            content.to_vec(),
+        )
+        .expect("attachable resource seeds");
+
+    let router = test_router(store.clone(), OWNER.to_owned(), RUNTIME.to_owned());
+    let body = r#"{"content":[{"kind":"TEXT","text":"Summarize the attached notes."}],"resource_refs":[{"workspace_id":"a06-pagination-workspace-a","resource_id":"resource-grounded","revision_id":"revision-grounded"}],"agent_binding_id":null,"presentation_preference":"AUTO"}"#;
+    let response = submit_turn_body(&router, WORKSPACE_A, conversation_id, body).await;
+    // No session supervisor in this fixture: admission commits, then the
+    // unavailable settlement path answers 503 (same contract as sibling tests).
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    let connection = rusqlite::Connection::open(&database).expect("inspect grounded admission");
+    let turn_id: String = connection
+        .query_row(
+            "SELECT turn_id FROM conversation_turns WHERE conversation_id=?1",
+            [conversation_id],
+            |row| row.get(0),
+        )
+        .expect("grounded turn commits before the unavailable settlement");
+    let (receipt_count, outcome, cited): (i64, String, String) = connection
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM retrieval_receipts WHERE turn_id=?1), (SELECT outcome FROM retrieval_receipts WHERE turn_id=?1), (SELECT cited_revisions_json FROM retrieval_receipts WHERE turn_id=?1)",
+            [&turn_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("one GROUNDED receipt committed with admission");
+    assert_eq!(receipt_count, 1);
+    assert_eq!(outcome, "GROUNDED");
+    assert!(cited.contains("revision-grounded"), "exact revision cited: {cited}");
+    drop(connection);
+
+    let used = SqliteConversationStore::new(store.clone())
+        .list_context_used(OWNER, WORKSPACE_A, conversation_id, &turn_id)
+        .expect("context read through the store port");
+    assert_eq!(used.receipt.as_ref().expect("receipt").outcome, RetrievalOutcome::Grounded);
+    assert_eq!(used.attachments.len(), 1);
+    assert_eq!(used.attachments[0].content_digest, content_digest);
+    assert_eq!(used.attachments[0].resource_revision_id, "revision-grounded");
+
+    // Context Used Operator route (003-T12): the same committed receipts and
+    // attachments, projected read-only for the turn. Foreign Workspace and
+    // unauthenticated requests are refused before any data returns.
+    let mut used_request = Request::get(format!(
+        "/v1/conversations/{conversation_id}/turns/{turn_id}/context-used"
+    ))
+    .header("x-workspace-id", WORKSPACE_A)
+    .body(Body::empty())
+    .expect("context used request");
+    used_request.extensions_mut().insert(AuthenticatedLocalPeer);
+    let used_response = router
+        .clone()
+        .oneshot(used_request)
+        .await
+        .expect("context used responds");
+    assert_eq!(used_response.status(), StatusCode::OK);
+    let used_body = to_bytes(used_response.into_body(), 256 * 1024)
+        .await
+        .expect("context used body");
+    let used_json: serde_json::Value =
+        serde_json::from_slice(&used_body).expect("context used json");
+    assert_eq!(used_json["receipt"]["outcome"], "GROUNDED");
+    assert_eq!(used_json["receipt"]["turn_id"], turn_id.as_str());
+    let routed_attachments = used_json["attachments"].as_array().expect("attachments");
+    assert_eq!(routed_attachments.len(), 1);
+    assert_eq!(
+        routed_attachments[0]["resource_revision_id"],
+        "revision-grounded"
+    );
+    assert_eq!(
+        routed_attachments[0]["content_digest"],
+        content_digest.as_str()
+    );
+
+    let mut foreign_request = Request::get(format!(
+        "/v1/conversations/{conversation_id}/turns/{turn_id}/context-used"
+    ))
+    .header("x-workspace-id", WORKSPACE_B)
+    .body(Body::empty())
+    .expect("foreign context used request");
+    foreign_request.extensions_mut().insert(AuthenticatedLocalPeer);
+    let foreign_response = router
+        .clone()
+        .oneshot(foreign_request)
+        .await
+        .expect("foreign context used responds");
+    // Conversation-scoped load hides cross-Workspace existence (404, not 403).
+    assert_eq!(foreign_response.status(), StatusCode::NOT_FOUND);
+
+    let unauthenticated = Request::get(format!(
+        "/v1/conversations/{conversation_id}/turns/{turn_id}/context-used"
+    ))
+    .header("x-workspace-id", WORKSPACE_A)
+    .body(Body::empty())
+    .expect("unauthenticated context used request");
+    let unauthenticated_response = router
+        .clone()
+        .oneshot(unauthenticated)
+        .await
+        .expect("unauthenticated context used responds");
+    assert_eq!(unauthenticated_response.status(), StatusCode::UNAUTHORIZED);
+
+    // Duplicate Send (same key/body) replays the admission: no second retrieval receipt.
+    let replay = submit_turn_body(&router, WORKSPACE_A, conversation_id, body).await;
+    assert_eq!(replay.status(), StatusCode::ACCEPTED);
+    let connection = rusqlite::Connection::open(&database).expect("inspect replay");
+    let receipts: i64 = connection
+        .query_row("SELECT COUNT(*) FROM retrieval_receipts", [], |row| row.get(0))
+        .expect("count receipts after replay");
+    let attachments: i64 = connection
+        .query_row("SELECT COUNT(*) FROM context_attachments", [], |row| {
+            row.get(0)
+        })
+        .expect("count attachments after replay");
+    assert_eq!((receipts, attachments), (1, 1), "replay commits no duplicate context");
+}
+
+#[tokio::test]
 async fn conversation_turn_submit_commits_durably_then_settles_unavailable_and_replays_exactly() {
     let directory = tempfile::tempdir().expect("temporary durable Conversation turn directory");
     #[cfg(unix)]
@@ -2102,7 +2321,7 @@ async fn conversation_turn_submit_returns_accepted_receipt_with_active_session_s
         store.clone(),
         OWNER.to_owned(),
         RUNTIME.to_owned(),
-        "turn-supervisor-local-incarnation".to_owned(),
+        super::ensure_test_local_runtime_ready(&store, RUNTIME),
         supervisor,
     );
 
@@ -2908,6 +3127,32 @@ async fn conversation_dispatch_session_reservation_error_settles_claimed_attempt
     let (turn, turn_id) =
         admitted_turn_for_dispatch_fixture(&fixture, "turn-session-reservation-error").await;
 
+    // The Codex fixture would stop at descriptor selection, before the
+    // reservation trigger. Use a sealed fixture descriptor to reach that fault.
+    fixture
+        .connection()
+        .execute(
+            "UPDATE agent_profiles SET provider_key='OPENCODE' WHERE agent_profile_id=?1",
+            ["turn-command-binding-profile"],
+        )
+        .expect("select the fixture provider");
+    let service = crate::agents::descriptor_service::AgentDescriptorService::new(
+        crate::agents::modules::default_module_registry(),
+        Arc::new(crate::agents::descriptor_service::tests::FixtureProbe(Some(
+            "2.0.32",
+        ))),
+    );
+    service
+        .refresh(
+            &fixture.store,
+            service.module_for_provider("OPENCODE").expect("module"),
+            "turn-command-binding-profile",
+            "turn-command-binding-runtime",
+            "turn-command-binding-incarnation",
+            time::OffsetDateTime::now_utc(),
+        )
+        .expect("seal a current descriptor");
+
     // Fail after the supervisor has claimed the intent but before a STARTING session
     // can be committed. This exercises settlement of the exact claimed attempt.
     fixture
@@ -2954,8 +3199,8 @@ async fn conversation_dispatch_does_not_admit_a_fabricated_ready_host() {
 
     // The fixture seeds a lifecycle-ready host for other dispatch-stage tests. Remove
     // it here to confirm dispatch no longer fabricates READY before any native process
-    // exists. This fixture's Codex endpoint is intentionally not Send-capable, so the
-    // turn must settle at the provider boundary without creating a false host record.
+    // exists. This Codex fixture has no admitted descriptor. The supervisor
+    // settles the refusal before STARTING without creating a host or session.
     fixture
         .connection()
         .execute(
@@ -2976,10 +3221,7 @@ async fn conversation_dispatch_does_not_admit_a_fabricated_ready_host() {
         )
         .await;
 
-    assert_eq!(
-        failure,
-        Err(crate::agents::supervisor::DispatchFailureClass::ProviderExecution)
-    );
+    assert_eq!(failure, Ok(()), "the refusal was durably settled");
     assert_eq!(fixture.turn_row(&turn_id).0, "FAILED");
     assert_eq!(fixture.intents(&turn_id), vec![(0, "SETTLED".to_owned())]);
     let session_count: i64 = fixture
@@ -2991,8 +3233,8 @@ async fn conversation_dispatch_does_not_admit_a_fabricated_ready_host() {
         )
         .expect("count any session reservation");
     assert_eq!(
-        session_count, 1,
-        "the claimed attempt has one reserved session"
+        session_count, 0,
+        "an unqualified adapter must not reserve a session"
     );
     let host_count: i64 = fixture
         .connection()
@@ -4270,6 +4512,277 @@ async fn unresolved_recovery_keeps_cancel_request_session_binding_and_busy_host(
     assert_eq!(settled_event_count, 0, "unknown is not a terminal outcome");
 }
 
+#[tokio::test]
+async fn conversation_final_settlement_completed_observation_commits_exactly_once() {
+    use storage_core::conversation::{
+        CommitConversationAgentResponse, ConversationMessageRecord, ConversationTurnStatus,
+    };
+
+    let fixture = turn_command_fixture("turn-final-settlement-completed");
+    let (turn, turn_id) =
+        admitted_turn_for_dispatch_fixture(&fixture, "turn-final-settlement-completed").await;
+    assert_eq!(turn.status, ConversationTurnStatus::Open);
+    let session_id = format!("{turn_id}-session");
+    let connection = fixture.connection();
+    connection
+        .execute(
+            "INSERT INTO agent_sessions(agent_session_id,workspace_id,scope_kind,conversation_id,conversation_turn_id,agent_binding_id,endpoint_id,runtime_id,runtime_incarnation_id,status,started_at,last_event_at,version) VALUES(?1,?2,'CONVERSATION',?3,?4,'turn-command-binding','turn-command-binding-endpoint','turn-command-binding-runtime','turn-command-binding-incarnation','ACTIVE','2026-10-15T12:00:02Z','2026-10-15T12:00:02Z',2)",
+            rusqlite::params![session_id, WORKSPACE_A, fixture.conversation_id, turn_id],
+        )
+        .expect("seed the activated session the way activation commits it");
+    connection
+        .execute(
+            "UPDATE conversation_turns SET status='RUNNING', version=2, agent_session_id=?1 WHERE turn_id=?2",
+            rusqlite::params![session_id, turn_id],
+        )
+        .expect("seed the activated RUNNING turn");
+    drop(connection);
+    let (_session_id, _host_id) = fixture.seed_busy_host_binding(&turn_id);
+
+    let scope = crate::agents::supervisor::TurnSettlementScope {
+        store: &fixture.store,
+        runtime_id: RUNTIME,
+        principal_id: OWNER,
+        workspace_id: WORKSPACE_A,
+        conversation_id: &fixture.conversation_id,
+        turn_id: &turn_id,
+        session_id: &session_id,
+        correlation_id: "final-settlement-completed-correlation",
+    };
+    let disposition = crate::agents::supervisor::apply_observed_turn(
+        scope,
+        Ok(crate::agents::adapter::TurnObservation::Completed {
+            answer_text: "seeded answer".to_owned(),
+        }),
+        None,
+    )
+    .expect("a completed observation is a response disposition");
+    assert!(matches!(
+        disposition,
+        crate::agents::supervisor::ObservedTurnDisposition::Response(ref text) if text == "seeded answer"
+    ));
+    // T06 Stop rule: the answer is not visible as a committed message before commit.
+    let agent_count: i64 = fixture.connection().query_row(
+        "SELECT COUNT(*) FROM conversation_messages WHERE turn_id=?1 AND role='AGENT'",
+        [&turn_id],
+        |row| row.get(0),
+    )
+    .expect("count agent messages before commit");
+    assert_eq!(agent_count, 0);
+    assert_eq!(fixture.turn_row(&turn_id).0, "RUNNING");
+
+    let now = "2026-10-15T12:00:04Z";
+    let final_message_id = format!("msg-agent-{turn_id}-0");
+    let provider_response_id = crate::agents::supervisor::provider_response_commit_identity(
+        &turn_id,
+        0,
+        "msg_fixture-seeded",
+    );
+    let event = |event_id: &str, entity_type: &str, entity_id: &str, revision: u64, event_type: &str, payload: serde_json::Value| EventDraft {
+        event_id: event_id.to_owned(),
+        workspace_id: WORKSPACE_A.to_owned(),
+        entity_type: entity_type.to_owned(),
+        entity_id: entity_id.to_owned(),
+        origin_runtime_id: RUNTIME.to_owned(),
+        entity_revision: revision,
+        hlc_timestamp: now.to_owned(),
+        correlation_id: "final-settlement-completed-correlation".to_owned(),
+        causation_id: None,
+        schema_version: 1,
+        event_type: event_type.to_owned(),
+        payload,
+        recorded_at: now.to_owned(),
+    };
+    let commit = CommitConversationAgentResponse {
+        request: WorkspaceCreateRequest {
+            principal_id: OWNER.to_owned(),
+            request_id: format!("req-commit-{turn_id}-0"),
+            request_payload: serde_json::json!({
+                "turn_id": turn_id,
+                "retry_ordinal": 0,
+                "provider_response_id": provider_response_id,
+            }),
+        },
+        principal_id: OWNER.to_owned(),
+        workspace_id: WORKSPACE_A.to_owned(),
+        conversation_id: fixture.conversation_id.to_owned(),
+        turn_id: turn_id.clone(),
+        agent_session_id: session_id.clone(),
+        expected_turn_version: 2,
+        expected_session_version: 2,
+        retry_ordinal: 0,
+        provider_response_id: provider_response_id.clone(),
+        usage: None,
+        turn_status: ConversationTurnStatus::Completed,
+        message: ConversationMessageRecord {
+            message_id: final_message_id.clone(),
+            conversation_id: fixture.conversation_id.to_owned(),
+            author: serde_json::json!({"kind":"AGENT","agent_binding_id":"turn-command-binding"}),
+            role: "AGENT".to_owned(),
+            agent_session_id: Some(session_id.clone()),
+            agent_binding_id: Some("turn-command-binding".to_owned()),
+            turn_id: Some(turn_id.clone()),
+            content: serde_json::json!([{"kind":"TEXT","text":"seeded answer"}]),
+            resource_refs: serde_json::json!([]),
+            source_channel_ref: None,
+            created_at: now.to_owned(),
+        },
+        message_event: event(
+            "ev-final-message",
+            "Conversation",
+            &fixture.conversation_id,
+            3,
+            "conversation.message.added.v1",
+            serde_json::json!({"conversation_id": fixture.conversation_id, "message_id": final_message_id, "role": "AGENT"}),
+        ),
+        turn_event: event(
+            "ev-final-turn",
+            "ConversationTurn",
+            &turn_id,
+            3,
+            "conversation.turn.settled.v1",
+            serde_json::json!({"turn_id": turn_id, "from": "RUNNING", "to": "COMPLETED", "aggregate_version": 3}),
+        ),
+        session_event: event(
+            "ev-final-session",
+            "AgentSession",
+            &session_id,
+            3,
+            "agent.session.closed.v1",
+            serde_json::json!({"agent_session_id": session_id, "from": "ACTIVE", "to": "CLOSED", "aggregate_version": 3}),
+        ),
+    };
+    let store = SqliteConversationStore::new(fixture.store.clone());
+    let committed = store
+        .commit_conversation_agent_response(commit.clone())
+        .expect("the completed observation commits through the supervisor commit shape");
+    assert_eq!(committed.message.message_id, final_message_id);
+    assert_eq!(committed.turn.status, ConversationTurnStatus::Completed);
+    // A repeated commit attempt (lost acknowledgement) replays the stored receipt.
+    let replayed = store
+        .commit_conversation_agent_response(commit)
+        .expect("the exact repeated commit replays instead of writing a second answer");
+    assert_eq!(replayed.message.message_id, final_message_id);
+    let agent_count: i64 = fixture.connection().query_row(
+        "SELECT COUNT(*) FROM conversation_messages WHERE turn_id=?1 AND role='AGENT'",
+        [&turn_id],
+        |row| row.get(0),
+    )
+    .expect("count agent messages after commit");
+    assert_eq!(agent_count, 1, "repeated commits produce exactly one AGENT message");
+    assert_eq!(fixture.turn_row(&turn_id).0, "COMPLETED");
+    assert_eq!(fixture.intents(&turn_id), vec![(0, "SETTLED".to_owned())]);
+}
+
+#[tokio::test]
+async fn conversation_final_settlement_failed_observation_leaves_no_agent_message() {
+    let fixture = turn_command_fixture("turn-final-settlement-failed");
+    let turn_id = "turn-final-failed";
+    fixture.seed_turn(turn_id, "RUNNING", 2, 0);
+    let (session_id, _host_id) = fixture.seed_busy_host_binding(turn_id);
+
+    let scope = crate::agents::supervisor::TurnSettlementScope {
+        store: &fixture.store,
+        runtime_id: RUNTIME,
+        principal_id: OWNER,
+        workspace_id: WORKSPACE_A,
+        conversation_id: &fixture.conversation_id,
+        turn_id,
+        session_id: &session_id,
+        correlation_id: "final-settlement-failed-correlation",
+    };
+    let disposition = crate::agents::supervisor::apply_observed_turn(
+        scope,
+        Err(crate::agents::adapter::TurnFailure::ProviderError),
+        None,
+    )
+    .expect("a provider failure settles through the supervisor seam");
+    assert!(matches!(
+        disposition,
+        crate::agents::supervisor::ObservedTurnDisposition::Failed { ref reason_code, settlement_succeeded: true }
+            if *reason_code == "AGENT_PROVIDER_ERROR"
+    ));
+
+    let rows = fixture.connection();
+    let (agent_count, user_count, session_status, binding_count): (i64, i64, String, i64) = rows
+        .query_row(
+            // Seeded USER rows carry no turn_id (fixture design), so count by conversation.
+            "SELECT (SELECT COUNT(*) FROM conversation_messages WHERE conversation_id=?3 AND role='AGENT'), (SELECT COUNT(*) FROM conversation_messages WHERE conversation_id=?3 AND role='USER'), (SELECT status FROM agent_sessions WHERE agent_session_id=?2), (SELECT COUNT(*) FROM agent_session_host_bindings WHERE agent_session_id=?2)",
+            rusqlite::params![turn_id, session_id, fixture.conversation_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .expect("read failed settlement state");
+    assert_eq!(fixture.turn_row(turn_id).0, "FAILED");
+    assert_eq!(agent_count, 0, "failed turns never promote partial text to a message");
+    assert_eq!(user_count, 1, "the USER input is kept for explicit Retry");
+    assert_eq!(session_status, "LOST");
+    assert_eq!(binding_count, 0, "terminal settlement releases the host binding");
+    assert_eq!(fixture.intents(turn_id), vec![(0, "SETTLED".to_owned())]);
+}
+
+#[test]
+fn conversation_recovery_failed_turn_projects_typed_retryable_snapshot() {
+    use storage_core::rich_presentation::RichPresentationStore;
+    use storage_sqlite::SqliteRichPresentationStore;
+
+    let fixture = turn_command_fixture("turn-recovery-retryable-projection");
+    let turn_id = "turn-recover-retryable";
+    fixture.seed_turn(turn_id, "RUNNING", 2, 0);
+    let adapter = SqliteRichPresentationStore::new(fixture.store.clone());
+    let read = |adapter: &SqliteRichPresentationStore| {
+        adapter
+            .read_conversation_presentation(
+                OWNER,
+                WORKSPACE_A,
+                &fixture.conversation_id,
+                RUNTIME,
+                None,
+                10,
+            )
+            .expect("turn-owned snapshot read")
+    };
+    let before = read(&adapter);
+    assert_eq!(
+        before.active_turn.as_ref().expect("running turn is active")["turn_id"],
+        turn_id
+    );
+    assert!(before.retryable_turn.is_none(), "a running turn is not retryable");
+
+    let report = crate::agents::conversation_recovery::recover_conversation_sessions(
+        &fixture.store,
+        RUNTIME,
+        OWNER,
+    );
+    assert_eq!(report.failures, 0);
+    assert!(report.intents_settled >= 1, "the sweep settles the claimed attempt");
+
+    // T08 acceptance: unknown ACTIVE state is never reported completed; the turn
+    // shows the typed RUNTIME_RESTARTED failure and offers Retry via the snapshot.
+    let after = read(&adapter);
+    assert!(after.active_turn.is_none(), "recovered turn leaves the active fence");
+    let retryable = after
+        .retryable_turn
+        .clone()
+        .expect("recovered FAILED turn is the retryable projection");
+    assert_eq!(retryable["turn_id"], turn_id);
+    assert_eq!(retryable["reason_code"], "RUNTIME_RESTARTED");
+    assert_eq!(retryable["retry_ordinal"], 0);
+    // No AGENT answer was invented for the unknown native state.
+    let agent_items = after
+        .items
+        .iter()
+        .filter(|item| item["message"]["role"] == "AGENT")
+        .count();
+    assert_eq!(agent_items, 0);
+    let agent_rows: i64 = fixture.connection().query_row(
+        "SELECT COUNT(*) FROM conversation_messages WHERE conversation_id=?1 AND role='AGENT'",
+        [&fixture.conversation_id],
+        |row| row.get(0),
+    )
+    .expect("count agent rows after recovery");
+    assert_eq!(agent_rows, 0);
+}
+
 #[test]
 fn conversation_session_recovery_settles_prior_incarnation_attempts_idempotently() {
     let fixture = turn_command_fixture("turn-recovery-workspace");
@@ -4371,6 +4884,7 @@ fn conversation_routes_project_the_operators_single_native_session_supervisor() 
     ));
     let connection_service = crate::operator::connection_service_for_store(&store);
     let state = super::super::ApiState {
+                runtime_stop_sender: None,
         store,
         principal_id: OWNER.to_owned(),
         runtime_id: RUNTIME.to_owned(),
