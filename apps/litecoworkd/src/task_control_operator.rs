@@ -63,6 +63,9 @@ fn control_error(error: StoreError) -> Response {
         StoreError::Invalid(message) if message == "IDEMPOTENCY_CONFLICT" => {
             operator_error(StatusCode::CONFLICT, "IDEMPOTENCY_CONFLICT", "Idempotency-Key was already used with a different payload")
         }
+        StoreError::Invalid(message) if message == "TASK_CANCEL_UNSAFE" => {
+            operator_error(StatusCode::CONFLICT, "TASK_CANCEL_UNSAFE", "Task cancellation has not settled yet")
+        }
         StoreError::Invalid(message) if message == "TASK_STEER_UNSAFE" => {
             operator_error(StatusCode::CONFLICT, "TASK_STEER_UNSAFE", "Task does not accept steering in its current state")
         }
@@ -244,6 +247,7 @@ async fn post_steering(
 mod tests {
     use super::super::SqliteWorkspaceStore;
     use super::*;
+    use storage_core::TaskControlStore as _;
     use axum::{body::to_bytes, http::HeaderValue};
     use domain_workspace::{CreateWorkspace, EventContext, WorkspaceService};
     use rusqlite::Connection;
@@ -579,6 +583,30 @@ mod tests {
             .list_task_spec_revisions(WORKSPACE, "task-ctl-route")
             .expect("list revisions");
         assert_eq!(revisions.len(), 2);
+    }
+
+
+    #[tokio::test]
+    async fn steer_cancel_settles_cancelled() {
+        let (state, _directory, _shutdown) = test_state();
+        let app = routes().with_state(state.clone());
+        let (status, body) = call_json(
+            app,
+            "/v1/tasks/task-ctl-route/steering",
+            1,
+            "steer-cancel-route",
+            "{\"message\":\"stop everything\",\"classification\":\"CANCEL\"}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(task_status_version(&state.store), ("CANCELLED".to_owned(), 3));
+        let settled = state
+            .store
+            .get_task_control_request(WORKSPACE, "steer-cancel-route:confirm-cancel")
+            .expect("load cancel row")
+            .expect("cancel settlement row exists");
+        assert_eq!(settled.kind, storage_core::TaskControlKind::Cancel);
+        assert_eq!(settled.status, storage_core::TaskControlRequestStatus::Settled);
     }
 
 }

@@ -2631,6 +2631,24 @@ fn spawned_runtime_task_control_journey_headless() {
     }
     eprintln!("[task-control] sibling spec revision created (DB v6, revision 2)");
 
+    let (status, cancel_body) = post_json(
+        dir,
+        "tc-cancel",
+        &format!("/v1/tasks/{task_id}/cancel"),
+        Some(&workspace_id),
+        "tc-cancel-1",
+        Some(6),
+        &json!({}),
+    );
+    assert_eq!(status, 202, "cancel status={status}: {cancel_body}");
+    assert_eq!(cancel_body["task_status"], "CANCELLED", "{cancel_body}");
+    assert_eq!(cancel_body["attempt_settlement"], "SETTLED", "{cancel_body}");
+    {
+        let conn = open_db(dir);
+        assert_eq!(db_state(&conn), ("CANCELLED".to_owned(), 8_i64, 2_i64));
+    }
+    eprintln!("[task-control] cancel settled (DB CANCELLED v8)");
+
     let (status, lifecycle_body) = get_json(dir, "tc-lifecycle-final", "/v1/runtime-lifecycle", None);
     assert_eq!(status, 200, "lifecycle: {lifecycle_body}");
     let final_version = lifecycle_body["incarnation"]["version"].as_u64().expect("incarnation version");

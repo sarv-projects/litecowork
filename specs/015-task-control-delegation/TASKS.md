@@ -107,7 +107,7 @@ Gaps to V1: B-39 is accepted but whole-SPEC owner acceptance is pending; no type
 
 ## 015-T06 - Task-level cancel fan-out to child Attempts
 
-- **Status:** NOT STARTED - Feature 005 plans a single-Attempt cancel; no fan-out exists.
+- **Status:** LANDED 2026-12-16 under A-160 delegation: confirm_task_cancelled settlement gates (Attempts/leases/Effects), steer+route wiring, storage/route/spawned-daemon tests. Observe-not-signal fan-out until O-06 seam.
 - **Depends on:** T01, T03, T04
 - **Cross-package prerequisites:** Feature 005 T10 (`cancel_task` route and bridge) and Feature 005 T11 (cancel quiescence and Effect reconciliation).
 - **Owner:** Task Runtime.

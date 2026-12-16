@@ -9,7 +9,7 @@
 
 use super::*;
 use storage_core::{
-    CommittedTaskControlRequest, ConfirmPausedCommit, RequestPauseCommit, ResumePacketRecord, SteerTaskCommit,
+    CommittedTaskControlRequest, ConfirmCancelledCommit, ConfirmPausedCommit, RequestPauseCommit, ResumePacketRecord, SteerTaskCommit,
     ResumeTaskCommit, TaskControlKind, TaskControlRequestRecord, TaskControlRequestStatus,
     TaskControlStore, TaskStatus, task_resume_restore, task_transition, TaskControlCommand,
 };
@@ -326,6 +326,32 @@ impl TaskControlStore for SqliteWorkspaceStore {
             Command::Operation {
                 operation: Box::new(move |connection| {
                     let result = steer_task_transaction(connection, &blobs, &commit, &fingerprint);
+                    let _ = reply.send(result);
+                }),
+            },
+            receive,
+        )
+    }
+
+    fn confirm_task_cancelled(
+        &self,
+        commit: ConfirmCancelledCommit,
+    ) -> Result<CommittedTaskControlRequest, StoreError> {
+        validate_nonempty(&[&commit.principal_id, &commit.workspace_id, &commit.task_id, &commit.request_id, &commit.cancel_request_id])?;
+        if commit.expected_task_version == 0 {
+            return Err(control_invalid("expected_task_version must be positive"));
+        }
+        validate_event(&commit.event, &commit.workspace_id, &commit.task_id)?;
+        let mut commit = commit;
+        commit.recorded_at = canonicalize_utc_timestamp(&commit.recorded_at)?;
+        commit.event.recorded_at = canonicalize_utc_timestamp(&commit.event.recorded_at)?;
+        let fingerprint = digest(&canonical_json(&commit.request_payload)?);
+        let blobs = Arc::clone(&self.inner.blobs);
+        let (reply, receive) = mpsc::channel();
+        self.execute_command(
+            Command::Operation {
+                operation: Box::new(move |connection| {
+                    let result = confirm_cancelled_transaction(connection, &blobs, &commit, &fingerprint);
                     let _ = reply.send(result);
                 }),
             },
@@ -901,3 +927,147 @@ fn steer_task_transaction(
 }
 
 fn steer_trait_method() {}
+
+fn confirm_cancelled_transaction(
+    connection: &mut Connection,
+    blobs: &Arc<dyn BlobStore>,
+    commit: &storage_core::ConfirmCancelledCommit,
+    fingerprint: &str,
+) -> Result<CommittedTaskControlRequest, StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    if let Some(replayed) = dedup_lookup(&transaction, &commit.principal_id, &commit.request_id, fingerprint)? {
+        return Ok(replayed);
+    }
+    let (current, version, _resume_status) = load_task_head(&transaction, &commit.workspace_id, &commit.task_id)?;
+    if version != commit.expected_task_version {
+        return Err(StoreError::Conflict {
+            expected: Some(commit.expected_task_version),
+            actual: Some(version),
+        });
+    }
+    if current != TaskStatus::CancelRequested {
+        let code = if current.is_terminal() {
+            "TASK_TERMINAL"
+        } else {
+            "TASK_CANCEL_UNSAFE"
+        };
+        return Err(control_invalid(code));
+    }
+    // Settlement gates: every child Attempt terminal, no ACTIVE lease, and
+    // no Effect still in an unsettled state. Anything else refuses with
+    // TASK_CANCEL_UNSAFE and writes nothing (no fake CANCELLED).
+    let open_attempts: i64 = transaction
+        .query_row(
+            "SELECT COUNT(*) FROM attempts WHERE task_id = ?1 AND status NOT IN ('COMPLETED','FAILED','ABANDONED','CANCELLED')",
+            [&commit.task_id],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    let active_leases: i64 = transaction
+        .query_row(
+            "SELECT COUNT(*) FROM execution_leases WHERE task_id = ?1 AND state = 'ACTIVE'",
+            [&commit.task_id],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    let open_effects: i64 = transaction
+        .query_row(
+            "SELECT COUNT(*) FROM effects WHERE task_id = ?1 AND state IN ('PROPOSED','STARTED','ACKNOWLEDGED','RECONCILING','AMBIGUOUS')",
+            [&commit.task_id],
+            |row| row.get(0),
+        )
+        .map_err(map_database_error)?;
+    if open_attempts > 0 || active_leases > 0 || open_effects > 0 {
+        return Err(control_invalid("TASK_CANCEL_UNSAFE"));
+    }
+    let settled_attempt_ids: Vec<String> = {
+        let mut statement = transaction
+            .prepare("SELECT attempt_id FROM attempts WHERE task_id = ?1 ORDER BY attempt_id")
+            .map_err(map_database_error)?;
+        let rows = statement
+            .query_map([&commit.task_id], |row| row.get::<_, String>(0))
+            .map_err(map_database_error)?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(map_database_error)?);
+        }
+        ids
+    };
+    let released_lease_ids: Vec<String> = {
+        let mut statement = transaction
+            .prepare("SELECT lease_id FROM execution_leases WHERE task_id = ?1 AND state IN ('RELEASED','EXPIRED','REVOKED') ORDER BY lease_id")
+            .map_err(map_database_error)?;
+        let rows = statement
+            .query_map([&commit.task_id], |row| row.get::<_, String>(0))
+            .map_err(map_database_error)?;
+        let mut ids = Vec::new();
+        for row in rows {
+            ids.push(row.map_err(map_database_error)?);
+        }
+        ids
+    };
+    let next_version = version.checked_add(1).ok_or_else(|| StoreError::Integrity("Task version overflow".into()))?;
+    let changed = transaction
+        .execute(
+            "UPDATE tasks SET status = 'CANCELLED', completed_at = ?1, resume_status = NULL, updated_at = ?1, version = ?2 WHERE workspace_id = ?3 AND task_id = ?4 AND version = ?5",
+            params![commit.recorded_at, next_version as i64, commit.workspace_id, commit.task_id, commit.expected_task_version as i64],
+        )
+        .map_err(map_database_error)?;
+    if changed != 1 {
+        return Err(StoreError::Conflict {
+            expected: Some(commit.expected_task_version),
+            actual: Some(version),
+        });
+    }
+    // A cancel that reached settlement supersedes any still-PENDING pause.
+    transaction
+        .execute(
+            "UPDATE task_control_requests SET status = 'SUPERSEDED', settled_at = ?1, version = version + 1 WHERE workspace_id = ?2 AND task_id = ?3 AND kind = 'PAUSE_REQUEST' AND status = 'PENDING'",
+            params![commit.recorded_at, commit.workspace_id, commit.task_id],
+        )
+        .map_err(map_database_error)?;
+    let requested_by_json = serde_json::to_string(&commit.requested_by)
+        .map_err(|_| StoreError::Integrity("requested_by serialization".into()))?;
+    let result_ref_json = serde_json::to_string(&serde_json::json!({
+        "cancel_request_id": commit.cancel_request_id,
+        "settled_attempt_ids": settled_attempt_ids,
+        "released_lease_ids": released_lease_ids,
+    }))
+    .map_err(|_| StoreError::Integrity("result_ref serialization".into()))?;
+    transaction
+        .execute(
+            "INSERT INTO task_control_requests(request_id, workspace_id, task_id, kind, status, expected_task_version, requested_by_json, payload_digest, result_ref_json, created_at, settled_at, version) VALUES (?1, ?2, ?3, 'CANCEL', 'SETTLED', ?4, ?5, ?6, ?7, ?8, ?8, 1)",
+            params![commit.request_id, commit.workspace_id, commit.task_id, commit.expected_task_version as i64, requested_by_json, commit.payload_digest, result_ref_json, commit.recorded_at],
+        )
+        .map_err(map_database_error)?;
+    let mut event = commit.event.clone();
+    if let Some(payload) = event.payload.as_object_mut() {
+        payload.insert(
+            "settled_attempt_ids".to_owned(),
+            serde_json::json!(settled_attempt_ids),
+        );
+        payload.insert(
+            "released_lease_ids".to_owned(),
+            serde_json::json!(released_lease_ids),
+        );
+    }
+    let _event = {
+        let task_snapshot = load_task_view(&transaction, &commit.workspace_id, &commit.task_id)?
+            .ok_or(StoreError::NotFound)?
+            .task;
+        let state_ref = task_state_ref(blobs, &commit.workspace_id, &task_snapshot)?;
+        insert_domain_event(&transaction, &event, &state_ref)?
+    };
+    let result = CommittedTaskControlRequest {
+        request: load_control_request(&transaction, &commit.workspace_id, &commit.request_id)?
+            .ok_or_else(|| StoreError::Integrity("cancel request row missing after insert".into()))?,
+        task_status: TaskStatus::Cancelled,
+        task_version: next_version,
+        replayed: false,
+    };
+    dedup_insert(&transaction, &commit.principal_id, &commit.request_id, fingerprint, &result, &commit.recorded_at)?;
+    transaction.commit().map_err(map_database_error)?;
+    Ok(result)
+}

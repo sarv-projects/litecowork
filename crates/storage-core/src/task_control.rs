@@ -146,6 +146,23 @@ pub struct SteerTaskCommit {
     pub event: EventDraft,
 }
 
+#[derive(Clone, Debug)]
+pub struct ConfirmCancelledCommit {
+    pub principal_id: String,
+    pub request_id: String,
+    pub workspace_id: String,
+    pub task_id: String,
+    pub expected_task_version: u64,
+    /// Original cancel fence request id (steering request or cancel route
+    /// idempotency key) recorded in the settled control row result_ref.
+    pub cancel_request_id: String,
+    pub requested_by: Value,
+    pub payload_digest: String,
+    pub request_payload: Value,
+    pub recorded_at: String,
+    pub event: EventDraft,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CommittedTaskControlRequest {
     pub request: TaskControlRequestRecord,
@@ -180,6 +197,10 @@ pub trait TaskControlStore: Send + Sync {
     fn steer_task(
         &self,
         commit: SteerTaskCommit,
+    ) -> Result<CommittedTaskControlRequest, StoreError>;
+    fn confirm_task_cancelled(
+        &self,
+        commit: ConfirmCancelledCommit,
     ) -> Result<CommittedTaskControlRequest, StoreError>;
     fn latest_resume_packet(
         &self,

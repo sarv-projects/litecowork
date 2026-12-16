@@ -132,7 +132,7 @@ pub use task_status::{
     UnknownTaskStatus, task_resume_restore, task_transition,
 };
 pub use task_control::{
-    CommittedTaskControlRequest, ConfirmPausedCommit, RequestPauseCommit, SteerTaskCommit,
+    CommittedTaskControlRequest, ConfirmCancelledCommit, ConfirmPausedCommit, RequestPauseCommit, SteerTaskCommit,
     ResumePacketRecord, ResumeTaskCommit, TaskControlKind, TaskControlRequestRecord,
     TaskControlRequestStatus, TaskControlStore,
 };

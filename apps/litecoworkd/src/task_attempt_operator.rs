@@ -845,6 +845,10 @@ async fn cancel_task(
     // settlement is wired; empty Tasks with no Effects return an honest cancel receipt.
     let runtime_id = state.runtime_id.clone();
     let incarnation_id = state.local_incarnation_id.clone();
+    let settle_workspace = workspace_id.clone();
+    let settle_store = state.store.clone();
+    let settle_principal = state.principal_id.clone();
+    let settle_runtime = state.runtime_id.clone();
     let cancel_task_id = task_id.clone();
     let cancel_request_id = request_id.clone();
     let recovered = match tokio::task::spawn_blocking(move || {
@@ -932,6 +936,13 @@ async fn cancel_task(
             );
         }
     };
+    let (task_status_text, task_version, attempt_settlement) = {
+        let service = crate::task_control_service::TaskControlService::new(settle_store);
+        match service.settle_cancelled(&settle_principal, &settle_workspace, &task_id, fenced.1, &request_id, &settle_runtime, &request_id).await {
+            Ok(Some(settled)) => (settled.task_status.as_storage_str().to_owned(), settled.task_version, "SETTLED"),
+            _ => (fenced.0.clone(), fenced.1, "PENDING"),
+        }
+    };
     (
         StatusCode::ACCEPTED,
         Json(json!({
@@ -942,9 +953,9 @@ async fn cancel_task(
                 .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_owned()),
             "correlation_id": request_id,
             "task_id": task_id,
-            "task_status": fenced.0,
-            "task_version": fenced.1,
-            "attempt_settlement": "NONE",
+            "task_status": task_status_text,
+            "task_version": task_version,
+            "attempt_settlement": attempt_settlement,
             "recovered_effects": recovered,
             "observation": "UNAVAILABLE",
         })),
@@ -5712,7 +5723,8 @@ mod task_attempt_operator_tests {
                         'task-1','workspace-attempt-route',1,'READY','binding-1',
                         '[]','NORMAL','{\"principal_id\":\"principal-1\",\"kind\":\"USER\"}',
                         '2026-11-29T00:00:00Z','2026-11-29T00:00:00Z',1
-                     );",
+                     );
+                     INSERT INTO task_spec_revisions(task_id,workspace_id,revision,parent_revisions_json,objective,task_category,constraints_json,non_goals_json,input_refs_json,workspace_instruction_revision,required_outputs_json,acceptance_criteria_json,approvals_required_json,budget_json,delegation_budget_policy_json,lead_failover_policy_json,deadline,source_message_refs_json,placement_preference,preferred_lead_agent_binding_id,authored_by_json,created_at,delegation_policy_snapshot_json) VALUES ('task-1','workspace-attempt-route',1,'[]','objective',NULL,'[]','[]','[]',NULL,'[]','[]','[]',NULL,NULL,'{\"mode\":\"DISABLED\",\"triggers\":[],\"fallback_agent_binding_ids\":[],\"max_lead_changes\":0}',NULL,'[]','\"AUTO\"','binding-1','{\"principal_id\":\"principal-1\",\"kind\":\"USER\"}','2026-11-29T00:00:00Z','{\"source\":\"WORKSPACE_DEFAULT\",\"strategy\":\"NATIVE_DEFAULT\",\"coworker_id\":null,\"coworker_revision\":null,\"workspace_settings_revision\":1,\"native_child_model_policy\":\"AGENT_DEFAULT\",\"resolved_at\":\"2026-11-29T00:00:00Z\",\"worker_profiles\":[]}');",
                 )
                 .expect("seed cancel Task");
         }
@@ -5737,15 +5749,15 @@ mod task_attempt_operator_tests {
         let cancel_payload: serde_json::Value =
             serde_json::from_slice(&cancel_body).expect("cancel json");
         assert_eq!(cancel_payload["task_id"], "task-1");
-        assert_eq!(cancel_payload["task_status"], "CANCEL_REQUESTED");
-        assert_eq!(cancel_payload["attempt_settlement"], "NONE");
+        assert_eq!(cancel_payload["task_status"], "CANCELLED");
+        assert_eq!(cancel_payload["attempt_settlement"], "SETTLED");
         assert_eq!(cancel_payload["recovered_effects"], serde_json::json!([]));
 
         let mut recover = Request::builder()
             .method("POST")
             .uri("/v1/tasks/task-1/steps/step-1/recover")
             .header("idempotency-key", "idem-recover-1")
-            .header("if-match", "2")
+            .header("if-match", "3")
             .body(Body::empty())
             .expect("request");
         recover.headers_mut().insert(

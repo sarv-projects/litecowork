@@ -2258,6 +2258,17 @@
         },
         "additionalProperties": false
       },
+      "task_cancelled": {
+        "type": "object",
+        "required": ["task_id", "settled_attempt_ids", "released_lease_ids", "aggregate_version"],
+        "properties": {
+          "task_id": {"type": "string", "minLength": 1},
+          "settled_attempt_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "released_lease_ids": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "aggregate_version": {"type": "integer", "minimum": 1}
+        },
+        "additionalProperties": false
+      },
       "task_steering_recorded": {
         "type": "object",
         "required": [
@@ -9691,6 +9702,7 @@
         "TASK_NOT_PAUSED",
         "TASK_NOT_FOUND",
         "TASK_PAUSE_UNSAFE",
+        "TASK_CANCEL_UNSAFE",
         "TASK_STEER_UNSAFE",
         "TASK_TERMINAL",
         "TIMEOUT",
@@ -10415,6 +10427,23 @@
         "properties": {
           "payload": {
             "$ref": "#/$defs/payloads/task_paused"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "type": {
+            "const": "task.cancelled.v1"
+          }
+        },
+        "required": ["type"]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "$ref": "#/$defs/payloads/task_cancelled"
           }
         }
       }

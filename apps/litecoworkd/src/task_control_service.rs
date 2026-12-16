@@ -316,6 +316,13 @@ impl TaskControlService {
             .replay_if_present(workspace_id, task_id, request_id, &payload_digest)
             .await?
         {
+            if classification == storage_core::SteeringClass::Cancel
+                && replayed.task_status == TaskStatus::CancelRequested
+            {
+                if let Some(settled) = self.settle_cancelled(principal_id, workspace_id, task_id, replayed.task_version, request_id, runtime_id, correlation_id).await? {
+                    return Ok(settled);
+                }
+            }
             return Ok(replayed);
         }
         let prior = self.load_status(workspace_id, task_id).await?;
@@ -363,9 +370,88 @@ impl TaskControlService {
             },
         };
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || store.steer_task(commit))
+        let committed = tokio::task::spawn_blocking(move || store.steer_task(commit))
             .await
-            .map_err(|_| StoreError::Integrity("steer task failed".into()))?
+            .map_err(|_| StoreError::Integrity("steer task failed".into()))??;
+        if classification == storage_core::SteeringClass::Cancel && !committed.replayed {
+            if let Some(settled) = self.settle_cancelled(principal_id, workspace_id, task_id, committed.task_version, request_id, runtime_id, correlation_id).await? {
+                return Ok(settled);
+            }
+        }
+        Ok(committed)
+    }
+
+
+    /// Settle a CANCEL_REQUESTED Task to CANCELLED once storage observes
+    /// quiescence (no nonterminal Attempts, no ACTIVE leases, no unsettled
+    /// Effects). Bounded poll: there is no Attempt-stop signal yet (O-06
+    /// seam), so children are observed to completion rather than signalled.
+    /// Returns Ok(None) honestly when the bound expires first.
+    pub(crate) async fn settle_cancelled(
+        &self,
+        principal_id: &str,
+        workspace_id: &str,
+        task_id: &str,
+        expected_task_version: u64,
+        cancel_request_id: &str,
+        runtime_id: &str,
+        correlation_id: &str,
+    ) -> Result<Option<CommittedTaskControlRequest>, StoreError> {
+        let request_payload = json!({
+            "operation": "task.cancel.confirm.v1",
+            "workspace_id": workspace_id,
+            "task_id": task_id,
+            "cancel_request_id": cancel_request_id,
+        });
+        let now = canonical_now();
+        let commit = storage_core::ConfirmCancelledCommit {
+            principal_id: principal_id.to_owned(),
+            request_id: format!("{cancel_request_id}:confirm-cancel"),
+            workspace_id: workspace_id.to_owned(),
+            task_id: task_id.to_owned(),
+            expected_task_version,
+            cancel_request_id: cancel_request_id.to_owned(),
+            requested_by: json!({"kind": "USER", "principal_id": principal_id}),
+            payload_digest: digest_json(&request_payload),
+            request_payload,
+            recorded_at: now.clone(),
+            event: storage_core::EventDraft {
+                event_id: format!("ev_cancelled_{cancel_request_id}"),
+                workspace_id: workspace_id.to_owned(),
+                entity_type: "Task".into(),
+                entity_id: task_id.to_owned(),
+                origin_runtime_id: runtime_id.to_owned(),
+                entity_revision: expected_task_version + 1,
+                hlc_timestamp: now.clone(),
+                correlation_id: correlation_id.to_owned(),
+                causation_id: None,
+                schema_version: 1,
+                event_type: "task.cancelled.v1".into(),
+                payload: json!({
+                    "task_id": task_id,
+                    "settled_attempt_ids": [],
+                    "released_lease_ids": [],
+                    "aggregate_version": expected_task_version + 1,
+                }),
+                recorded_at: now,
+            },
+        };
+        let deadline = tokio::time::Instant::now() + PAUSE_QUIESCENCE_TIMEOUT;
+        loop {
+            let store = self.store.clone();
+            let attempt_commit = commit.clone();
+            match tokio::task::spawn_blocking(move || store.confirm_task_cancelled(attempt_commit)).await {
+                Ok(Ok(settled)) => return Ok(Some(settled)),
+                Ok(Err(StoreError::Invalid(message))) if message == "TASK_CANCEL_UNSAFE" => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    tokio::time::sleep(PAUSE_POLL_INTERVAL).await;
+                }
+                Ok(Err(error)) => return Err(error),
+                Err(_) => return Ok(None),
+            }
+        }
     }
 
     pub(crate) async fn resume_task(
