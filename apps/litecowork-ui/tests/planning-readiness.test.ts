@@ -52,11 +52,22 @@ for (const [field, value] of [
   });
 }
 
-for (const field of ["dispatchAvailable", "planningStarted", "agentSessionStarted", "planCreated"] as const) {
+for (const field of ["planningStarted", "agentSessionStarted", "planCreated"] as const) {
   test(`rejects readiness when ${field} claims execution occurred`, () => {
     assert.equal(isTaskPlanningReadinessFor({ ...readiness, [field]: true }, expected), false);
   });
 }
+
+test("accepts readiness when dispatchAvailable is true with zero blockers", () => {
+  assert.equal(
+    isTaskPlanningReadinessFor({ ...readiness, dispatchAvailable: true, blockers: [] }, expected),
+    true,
+  );
+  const message = planningReadinessNoBlockersMessage([], true);
+  assert.ok(message);
+  assert.match(message, /Planning dispatch is available/);
+  assert.match(message, /did not start work/);
+});
 
 test("rejects malformed blocker data", () => {
   assert.equal(isTaskPlanningReadinessFor({ ...readiness, blockers: ["UNKNOWN_BLOCKER"] }, expected), false);

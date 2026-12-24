@@ -1,0 +1,222 @@
+{
+  "get_suggestion_rank": {
+    "operation": "getSuggestionRank",
+    "method": "GET",
+    "path": "/suggestions/{suggestionId}/ranking",
+    "path_args": [
+      "suggestion_id"
+    ],
+    "body": null,
+    "result": "SuggestionRank",
+    "if_match": false,
+    "idempotency": false,
+    "service": "Suggestions",
+    "screen": "Home",
+    "control": "Inspect reason",
+    "failure": "Suggestion unavailable",
+    "invalidate_on": "suggestion.visibility.changed.v1"
+  },
+  "start_task_program": {
+    "operation": "startTaskProgram",
+    "method": "POST",
+    "path": "/tasks/{taskId}/programs",
+    "path_args": [
+      "task_id"
+    ],
+    "body": "ProgramStart",
+    "result": "ProgramView",
+    "if_match": true,
+    "idempotency": true,
+    "service": "Programs",
+    "screen": "Work",
+    "control": "Run reviewed program",
+    "failure": "Review activation",
+    "invalidate_on": "capability.invocation.created.v1"
+  },
+  "get_invocation_program": {
+    "operation": "getInvocationProgram",
+    "method": "GET",
+    "path": "/capability-invocations/{invocationId}/program",
+    "path_args": [
+      "invocation_id"
+    ],
+    "body": null,
+    "result": "ProgramView",
+    "if_match": false,
+    "idempotency": false,
+    "service": "Programs",
+    "screen": "Work",
+    "control": "Inspect execution",
+    "failure": "Refresh invocation",
+    "invalidate_on": "capability.invocation.status.changed.v1"
+  },
+  "control_invocation_program": {
+    "operation": "controlInvocationProgram",
+    "method": "POST",
+    "path": "/capability-invocations/{invocationId}/program/control",
+    "path_args": [
+      "invocation_id"
+    ],
+    "body": "ProgramControl",
+    "result": "ProgramView",
+    "if_match": true,
+    "idempotency": true,
+    "service": "Programs",
+    "screen": "Work",
+    "control": "Cancel or resume",
+    "failure": "Reconcile pending calls",
+    "invalidate_on": "capability.invocation.checkpointed.v1"
+  },
+  "create_research_corpus": {
+    "operation": "createResearchCorpus",
+    "method": "POST",
+    "path": "/tasks/{taskId}/corpora",
+    "path_args": [
+      "task_id"
+    ],
+    "body": "CorpusRequest",
+    "result": "Coverage",
+    "if_match": true,
+    "idempotency": true,
+    "service": "Research",
+    "screen": "Work",
+    "control": "Create corpus",
+    "failure": "Review source scope",
+    "invalidate_on": "research.corpus.created.v1"
+  },
+  "get_research_coverage": {
+    "operation": "getResearchCoverage",
+    "method": "GET",
+    "path": "/research-corpora/{corpusId}/coverage",
+    "path_args": [
+      "corpus_id"
+    ],
+    "body": null,
+    "result": "Coverage",
+    "if_match": false,
+    "idempotency": false,
+    "service": "Research",
+    "screen": "Work",
+    "control": "Inspect coverage",
+    "failure": "Keep partial results",
+    "invalidate_on": "research.coverage.changed.v1"
+  },
+  "get_binding_entitlement": {
+    "operation": "getBindingEntitlement",
+    "method": "GET",
+    "path": "/agent-bindings/{agentBindingId}/entitlement",
+    "path_args": [
+      "agent_binding_id"
+    ],
+    "body": null,
+    "result": "EntitlementView",
+    "if_match": false,
+    "idempotency": false,
+    "service": "Usage",
+    "screen": "Usage",
+    "control": "Inspect allowance",
+    "failure": "Show unknown balance",
+    "invalidate_on": "usage.observed.v1"
+  },
+  "create_import_preview": {
+    "operation": "createImportPreview",
+    "method": "POST",
+    "path": "/imports/previews",
+    "path_args": [],
+    "body": "ImportPreview",
+    "result": "ImportView",
+    "if_match": false,
+    "idempotency": true,
+    "service": "Migration",
+    "screen": "Settings",
+    "control": "Preview import",
+    "failure": "Reselect source",
+    "invalidate_on": "workspace.import.changed.v1"
+  },
+  "get_import_progress": {
+    "operation": "getImportProgress",
+    "method": "GET",
+    "path": "/imports/{importId}",
+    "path_args": [
+      "import_id"
+    ],
+    "body": null,
+    "result": "ImportView",
+    "if_match": false,
+    "idempotency": false,
+    "service": "Migration",
+    "screen": "Settings",
+    "control": "Inspect progress",
+    "failure": "Reload staging progress",
+    "invalidate_on": "workspace.import.changed.v1"
+  },
+  "control_import": {
+    "operation": "controlImport",
+    "method": "POST",
+    "path": "/imports/{importId}/control",
+    "path_args": [
+      "import_id"
+    ],
+    "body": "ImportControl",
+    "result": "ImportView",
+    "if_match": true,
+    "idempotency": true,
+    "service": "Migration",
+    "screen": "Settings",
+    "control": "Confirm, resume or cancel",
+    "failure": "Review manifest again",
+    "invalidate_on": "workspace.import.changed.v1"
+  },
+  "get_artifact_validation": {
+    "operation": "getArtifactValidation",
+    "method": "GET",
+    "path": "/artifacts/{artifactId}/versions/{version}/validation",
+    "path_args": [
+      "artifact_id",
+      "version"
+    ],
+    "body": null,
+    "result": "FormatReport",
+    "if_match": false,
+    "idempotency": false,
+    "service": "Formats",
+    "screen": "Library",
+    "control": "View validation",
+    "failure": "Show unverified",
+    "invalidate_on": "artifact.validation.recorded.v1"
+  },
+  "get_checkpoint_review": {
+    "operation": "getCheckpointReview",
+    "method": "GET",
+    "path": "/checkpoints/{checkpointId}/review",
+    "path_args": [
+      "checkpoint_id"
+    ],
+    "body": null,
+    "result": "RestoreReview",
+    "if_match": false,
+    "idempotency": false,
+    "service": "Recovery",
+    "screen": "Work",
+    "control": "Review checkpoint",
+    "failure": "Recheck current posture",
+    "invalidate_on": "checkpoint.restore.changed.v1"
+  },
+  "restore_checkpoint": {
+    "operation": "restoreCheckpoint",
+    "method": "POST",
+    "path": "/checkpoints/{checkpointId}/restore",
+    "path_args": [
+      "checkpoint_id"
+    ],
+    "body": "RestoreCommand",
+    "result": "RestoreReceipt",
+    "if_match": true,
+    "idempotency": true,
+    "service": "Recovery",
+    "screen": "Work",
+    "control": "Restore snapshot",
+    "failure": "Show blocked or pending",
+    "invalidate_on": "checkpoint.restore.changed.v1"
+  }
+}

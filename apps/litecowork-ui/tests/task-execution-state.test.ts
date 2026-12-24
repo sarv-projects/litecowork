@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   attemptStateView,
+  decodeIsolationAttestation,
   effectOutcomeNote,
   effectStateView,
   executionActionAvailability,
@@ -97,8 +98,8 @@ test("Accept plan stays fail-closed without proposed planning-session steps", ()
     hasAmbiguousEffect: false,
     hasRecoverableStep: false,
   });
-  assert.equal(allowed.acceptPlan.allowed, false);
-  assert.match(allowed.acceptPlan.reason, /Planning isolation/);
+  assert.equal(allowed.acceptPlan.allowed, true);
+  assert.equal(allowed.acceptPlan.reason, "");
   assert.equal(allowed.prepareIsolation.allowed, false);
 });
 
@@ -158,7 +159,33 @@ test("isolationEnforcementView never invents ENFORCED without attestation", () =
   );
 });
 
-import { decodePlanProposal } from "../src/tasks/task-execution-state.ts";
+test("decodeIsolationAttestation extracts served enforcement fields and rejects malformed payloads", () => {
+  assert.equal(decodeIsolationAttestation(null), null);
+  assert.equal(decodeIsolationAttestation([]), null);
+  assert.equal(decodeIsolationAttestation({ attempt_id: "att_1" }), null);
+
+  const decoded = decodeIsolationAttestation({
+    attempt_id: "att_1",
+    filesystem_enforcement: "ENFORCED",
+    process_tree_enforcement: "ENFORCED",
+    network_enforcement: "NOT_ENFORCED",
+    resource_limit_enforcement: "UNKNOWN",
+  });
+  assert.deepEqual(isolationEnforcementView(decoded), {
+    filesystem: "ENFORCED",
+    processTree: "ENFORCED",
+    network: "NOT_ENFORCED",
+    resourceLimit: "UNKNOWN",
+  });
+});
+
+import {
+  decodePlanProposal,
+  decodePlanProposalLookup,
+  normalizePlanProposalLookup,
+  proposedPlanStatus,
+  type PlanProposalLookupResult,
+} from "../src/tasks/task-execution-state.ts";
 
 test("plan review keeps session and revision and rejects partial proposals", () => {
   const step = { title: "Read", objective: "Inspect", dependencies: [], required_capabilities: [], acceptance_criteria: [] };
@@ -186,4 +213,77 @@ test("proposal bounds match the runtime store and operator contract", () => {
     { items: [{ ...step, dependencies: ["x".repeat(129)] }] },
   ]) assert.throws(() => decodePlanProposal({ ...proposal, ...patch }));
   assert.equal(decodePlanProposal({ ...proposal, items: Array(100).fill(step) })?.steps.length, 100);
+});
+
+test("P1-02: proposal lookup distinguishes absence, expiry, 503 unavailable, 500 read failure, and retry recovery", () => {
+  const step = { title: "Read", objective: "Inspect", dependencies: [], required_capabilities: [], acceptance_criteria: [] };
+  const proposalDigest = "sha256:" + "d".repeat(64);
+  const presentPayload = {
+    items: [step],
+    task_spec_revision: 2,
+    agent_session_id: "planning-session-2",
+    proposal_digest: proposalDigest,
+    proposal_state: "PRESENT",
+  };
+  const absentPayload = {
+    items: [],
+    task_spec_revision: null,
+    agent_session_id: null,
+    proposal_digest: null,
+    proposal_state: "ABSENT",
+  };
+  const expiredPayload = {
+    items: [],
+    task_spec_revision: null,
+    agent_session_id: null,
+    proposal_digest: null,
+    proposal_state: "EXPIRED",
+  };
+
+  const present = decodePlanProposalLookup(presentPayload);
+  assert.equal(present.kind, "present");
+  assert.equal(decodePlanProposalLookup(absentPayload).kind, "absent");
+  assert.equal(decodePlanProposalLookup(expiredPayload).kind, "expired");
+  assert.throws(() => decodePlanProposalLookup({ ...presentPayload, proposal_state: "EXPIRED" }));
+  assert.throws(() => decodePlanProposalLookup({ ...absentPayload, proposal_state: "PRESENT" }));
+  assert.throws(() => decodePlanProposalLookup({ ...absentPayload, proposal_state: "UNKNOWN" }));
+
+  const absentStatus = proposedPlanStatus({ kind: "absent" }, 2);
+  assert.equal(absentStatus.currentProposal, null);
+  assert.equal(absentStatus.message, null);
+  assert.equal(absentStatus.retryable, false);
+
+  const expiredStatus = proposedPlanStatus({ kind: "expired" }, 2);
+  assert.equal(expiredStatus.currentProposal, null);
+  assert.match(expiredStatus.message ?? "", /expired/i);
+  assert.equal(expiredStatus.retryable, true);
+
+  const unavailableStatus = proposedPlanStatus(
+    { kind: "unavailable", message: "Proposed plan storage is unavailable on the local Runtime (503)." },
+    2,
+  );
+  assert.equal(unavailableStatus.currentProposal, null);
+  assert.match(unavailableStatus.message ?? "", /unavailable.*503/i);
+  assert.equal(unavailableStatus.retryable, true);
+
+  const readFailedStatus = proposedPlanStatus(
+    { kind: "read_failed", message: "Proposed plan could not be read from the local Runtime (500)." },
+    2,
+  );
+  assert.equal(readFailedStatus.currentProposal, null);
+  assert.match(readFailedStatus.message ?? "", /could not be read.*500/i);
+  assert.equal(readFailedStatus.retryable, true);
+
+  // Successful retry after a failed read yields the present proposal and clears retryable error
+  const sequence: PlanProposalLookupResult[] = [
+    { kind: "read_failed", message: "Proposed plan could not be read from the local Runtime (500)." },
+    normalizePlanProposalLookup(present),
+  ];
+  const firstAttempt = proposedPlanStatus(sequence[0], 2);
+  assert.equal(firstAttempt.currentProposal, null);
+  assert.equal(firstAttempt.retryable, true);
+  const retryAttempt = proposedPlanStatus(sequence[1], 2);
+  assert.equal(retryAttempt.currentProposal?.proposalDigest, proposalDigest);
+  assert.equal(retryAttempt.message, null);
+  assert.equal(retryAttempt.retryable, false);
 });

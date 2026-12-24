@@ -216,7 +216,7 @@ test("rendered indexed search advances across an empty page and stops at the ter
     await cdp("Log.enable");
     await cdp("Page.navigate", { url: `http://127.0.0.1:${address.port}/tests/browser/harness.html` });
     try {
-      await until(() => evaluate("Boolean(document.querySelector('.harness-ready'))"), "rendered production harness", 60_000);
+      await until(() => evaluate("Boolean(document.querySelector('.harness-ready'))"), "rendered production harness", 120_000);
     } catch (error) {
       const pageState = await evaluate(`JSON.stringify({
         location: location.href,

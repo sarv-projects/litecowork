@@ -1,0 +1,171 @@
+{
+  "package.operation.approved.v1": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "approval_id",
+      "workspace_id",
+      "operation_kind",
+      "host_profile_id",
+      "scope",
+      "plan_digest",
+      "expires_at"
+    ],
+    "properties": {
+      "approval_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "workspace_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "operation_kind": {
+        "type": "string",
+        "enum": [
+          "INSTALL",
+          "ADOPT",
+          "UNMANAGE",
+          "REMOVE",
+          "UPDATE",
+          "REPAIR"
+        ]
+      },
+      "host_profile_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "scope": {
+        "type": "string",
+        "enum": [
+          "USER"
+        ]
+      },
+      "plan_digest": {
+        "type": "string",
+        "pattern": "^sha256:[a-f0-9]{64}$"
+      },
+      "expires_at": {
+        "type": "string",
+        "format": "date-time"
+      }
+    }
+  },
+  "package.operation.dispatched.v1": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "receipt_id",
+      "approval_id",
+      "apply_key_digest"
+    ],
+    "properties": {
+      "receipt_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "approval_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "apply_key_digest": {
+        "type": "string",
+        "pattern": "^sha256:[a-f0-9]{64}$"
+      }
+    }
+  },
+  "package.operation.settled.v1": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "receipt_id",
+      "state",
+      "litespm_operation_ref",
+      "readback_fingerprint",
+      "litespm_error_code"
+    ],
+    "properties": {
+      "receipt_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "state": {
+        "type": "string",
+        "enum": [
+          "SUCCEEDED",
+          "FAILED",
+          "UNKNOWN"
+        ]
+      },
+      "litespm_operation_ref": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      },
+      "readback_fingerprint": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      },
+      "litespm_error_code": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      }
+    }
+  },
+  "package.operation.reconciled.v1": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "receipt_id",
+      "prior_state",
+      "new_state",
+      "litespm_operation_ref"
+    ],
+    "properties": {
+      "receipt_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 160
+      },
+      "prior_state": {
+        "type": "string",
+        "enum": [
+          "DISPATCHING",
+          "SUCCEEDED",
+          "FAILED",
+          "UNKNOWN"
+        ]
+      },
+      "new_state": {
+        "type": "string",
+        "enum": [
+          "DISPATCHING",
+          "SUCCEEDED",
+          "FAILED",
+          "UNKNOWN"
+        ]
+      },
+      "litespm_operation_ref": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "maxLength": 200
+      }
+    }
+  }
+}

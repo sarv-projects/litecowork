@@ -311,6 +311,24 @@ pub(crate) async fn check_update_quiescence(
     .map_err(|_| "Update quiescence check did not complete".to_owned())?
 }
 
+/// Fail-closed desktop update check until signed updater manifest/keys (B-43) are configured.
+/// Returns the typed UpdateErrorCode `ManifestUnreachable` expected by `desktop-update-api.ts`.
+#[tauri::command]
+pub(crate) async fn check_for_update() -> Result<serde_json::Value, String> {
+    Err("ManifestUnreachable".to_owned())
+}
+
+/// Fail-closed desktop update install until signed updater manifest/keys (B-43) are configured.
+/// Returns the typed UpdateErrorCode `InstallerFailed` expected by `desktop-update-api.ts`.
+#[tauri::command]
+pub(crate) async fn install_update(
+    expected_version: String,
+    request_id: String,
+) -> Result<serde_json::Value, String> {
+    let _ = (expected_version, request_id);
+    Err("InstallerFailed".to_owned())
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct RuntimeDrainReceiptView {

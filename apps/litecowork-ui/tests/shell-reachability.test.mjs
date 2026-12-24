@@ -3,11 +3,17 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
+const appSidebar = await readFile(new URL("../src/shell/AppSidebar.tsx", import.meta.url), "utf8");
+const runtimeActions = await readFile(new URL("../src/shell/useRuntimeAndAgentActions.ts", import.meta.url), "utf8");
+const recentItemOpener = await readFile(new URL("../src/shell/useRecentItemOpener.ts", import.meta.url), "utf8");
 const registry = await readFile(new URL("../src/shell/navigation-registry.ts", import.meta.url), "utf8");
 const directory = await readFile(new URL("../src/shell/NavigationDirectory.tsx", import.meta.url), "utf8");
 const conversationPage = await readFile(new URL("../src/conversations/ConversationsPage.tsx", import.meta.url), "utf8");
+const conversationHeader = await readFile(new URL("../src/conversations/ConversationHeaderAndBanners.tsx", import.meta.url), "utf8");
 const conversationStyles = await readFile(new URL("../src/conversations/conversations-page.css", import.meta.url), "utf8");
 const globalStyles = await readFile(new URL("../src/styles.css", import.meta.url), "utf8");
+const shellSource = `${app}\n${appSidebar}\n${runtimeActions}\n${recentItemOpener}`;
+const conversationSource = `${conversationPage}\n${conversationHeader}`;
 
 function pageUnion() {
   const match = registry.match(/export type Page =([\s\S]*?);/);
@@ -40,10 +46,10 @@ test("Back and Forward are removed because navigation never pushes history (AC-0
 });
 
 function sidebarSource() {
-  const start = app.indexOf('id="main-navigation"');
-  const end = app.indexOf("</aside>", start);
+  const start = appSidebar.indexOf('id="main-navigation"');
+  const end = appSidebar.indexOf("</aside>", start);
   assert.ok(start > 0 && end > start, "sidebar block present");
-  return app.slice(start, end);
+  return appSidebar.slice(start, end);
 }
 
 test("every Page is reachable from the rendered sidebar or a documented in-page link (AC-021)", () => {
@@ -74,32 +80,32 @@ test("primary shell keeps workspace entry points compact and secondary domains i
   assert.match(app, /page === "Needs You" \|\| page === "Notifications"/);
   assert.match(app, /onOpenNotifications=\{\(\) => requestPageNavigation\("Notifications"\)\}/);
   assert.match(directory, /aria-label="New Task"/);
-  assert.match(app, /requestPageNavigation\("Home", navigationGuardFocusTarget\(\)\)/);
+  assert.match(shellSource, /requestPageNavigation\("Home", navigationGuardFocusTarget\(\)\)/);
   assert.doesNotMatch(sidebar, /sidebar-section-count/);
 });
 
 test("Projects is a Workspace-backed destination and does not invent a Project API (A-123)", () => {
   assert.match(app, /page === "Projects"/);
   assert.match(app, /<WorkspaceProjectsPage\b/);
-  assert.match(app, /list_workspaces/);
-  assert.doesNotMatch(app, /create_project|list_projects|ProjectStore/);
+  assert.match(shellSource, /list_workspaces/);
+  assert.doesNotMatch(shellSource, /create_project|list_projects|ProjectStore/);
 });
 
 test("New Chat creates an explicit blank-chat intent and preserves the Library navigation guard", () => {
   const sidebar = sidebarSource();
   assert.match(sidebar, /requestConversationNavigation\(\{ kind: "NEW_CHAT" \}/);
   assert.match(app, /pendingConversationNavigationIntent/);
-  assert.match(app, /pendingLibraryNavigation === null/);
+  assert.match(shellSource, /pendingLibraryNavigation === null/);
   assert.match(conversationPage, /shouldAutoSelectFirstConversation\(currentExternalSelectedId, suppressAutoSelectFirstConversation\.current\)/);
 });
 
 test("narrow Conversation has a menu trigger wired to the shared drawer and focus-return ref", () => {
-  assert.match(conversationPage, /className="icon-button mobile-navigation-toggle conversation-navigation-toggle"/);
-  assert.match(conversationPage, /aria-controls="main-navigation"/);
-  assert.match(conversationPage, /aria-haspopup="dialog"/);
-  assert.match(conversationPage, /aria-expanded=\{navigationOpen\}/);
-  assert.match(conversationPage, /ref=\{navigationTriggerRef\}/);
-  assert.match(conversationPage, /onClick=\{onOpenNavigation\}/);
+  assert.match(conversationSource, /className="icon-button mobile-navigation-toggle conversation-navigation-toggle"/);
+  assert.match(conversationSource, /aria-controls="main-navigation"/);
+  assert.match(conversationSource, /aria-haspopup="dialog"/);
+  assert.match(conversationSource, /aria-expanded=\{navigationOpen\}/);
+  assert.match(conversationSource, /ref=\{navigationTriggerRef\}/);
+  assert.match(conversationSource, /onClick=\{onOpenNavigation\}/);
   assert.match(app, /onOpenNavigation=\{\(\) => \{ setWorkbenchOpen\(false\); setNavigationOpen\(true\); \}\}/);
   assert.match(app, /navigationTriggerRef=\{navigationTriggerRef\}/);
   assert.match(globalStyles, /mobile-navigation-toggle:not\(\.conversation-navigation-toggle\)/);
@@ -122,5 +128,5 @@ test("App.tsx has no duplicated Operator-unavailable page bodies; one shared pan
 
 test("LibraryPage lives in its own module and App imports it", () => {
   assert.doesNotMatch(app, /\nfunction LibraryPage\(/);
-  assert.match(app, /import \{ LibraryPage \} from "\.\/library\/LibraryPage"/);
+  assert.match(app, /(?:import \{ LibraryPage \} from "\.\/library\/LibraryPage"|lazy\(\(\) => import\("\.\/library\/LibraryPage"\))/);
 });

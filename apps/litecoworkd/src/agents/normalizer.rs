@@ -303,7 +303,30 @@ impl OpenCodeEventNormalizer {
             .get("id")
             .and_then(Value::as_str)
             .and_then(bounded_string::<128>)?;
-        Some(NormalizedAgentEvent::ToolSettled { call_id, outcome })
+        // OpenCode Code Mode parity (Phase A5): throwing scripts may report
+        // `session.tool.success` / `status: "completed"` while flagging
+        // `rawOutput.metadata.error === true` (or `metadata.error === true`).
+        // Normalize those unconditionally to `ToolOutcome::Failed`.
+        let code_mode_error = payload
+            .get("rawOutput")
+            .and_then(|v| v.get("metadata"))
+            .and_then(|v| v.get("error"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || payload
+                .get("metadata")
+                .and_then(|v| v.get("error"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        let normalized_outcome = if code_mode_error {
+            ToolOutcome::Failed
+        } else {
+            outcome
+        };
+        Some(NormalizedAgentEvent::ToolSettled {
+            call_id,
+            outcome: normalized_outcome,
+        })
     }
 
     fn on_step_ended(&mut self, payload: &Value, failed: bool) -> Option<NormalizedAgentEvent> {
@@ -512,6 +535,45 @@ mod opencode_event_normalizer_tests {
             Some(NormalizedAgentEvent::ToolSettled {
                 call_id: "call_1".to_owned(),
                 outcome: ToolOutcome::Succeeded
+            })
+        );
+    }
+
+    #[test]
+    fn opencode_code_mode_throwing_script_normalizes_to_failed() {
+        let mut norm = normalizer();
+        let raw_output_err = event(
+            "session.tool.success",
+            json!({
+                "sessionID": SESSION,
+                "assistantMessageID": "msg_1",
+                "id": "call_code_1",
+                "status": "completed",
+                "rawOutput": { "metadata": { "error": true }, "stdout": "ReferenceError" }
+            }),
+        );
+        assert_eq!(
+            norm.normalize(None, &raw_output_err),
+            Some(NormalizedAgentEvent::ToolSettled {
+                call_id: "call_code_1".to_owned(),
+                outcome: ToolOutcome::Failed
+            })
+        );
+
+        let top_meta_err = event(
+            "session.tool.success",
+            json!({
+                "sessionID": SESSION,
+                "assistantMessageID": "msg_1",
+                "id": "call_code_2",
+                "metadata": { "error": true }
+            }),
+        );
+        assert_eq!(
+            norm.normalize(None, &top_meta_err),
+            Some(NormalizedAgentEvent::ToolSettled {
+                call_id: "call_code_2".to_owned(),
+                outcome: ToolOutcome::Failed
             })
         );
     }

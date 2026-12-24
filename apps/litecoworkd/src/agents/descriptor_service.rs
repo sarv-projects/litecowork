@@ -120,6 +120,12 @@ impl AgentDescriptorService {
             NativeProviderKey::Codex => self
                 .registry
                 .get(super::modules::acp_providers::CODEX_ACP_MODULE_ID),
+            NativeProviderKey::Devin => self
+                .registry
+                .get(super::modules::acp_providers::DEVIN_ACP_MODULE_ID),
+            NativeProviderKey::Antigravity => self
+                .registry
+                .get(super::modules::acp_providers::ANTIGRAVITY_ACP_MODULE_ID),
         }
     }
 

@@ -47,7 +47,6 @@ mod idempotency_key_tests {
 /// revisions. It has fixed routes and methods; the WebView cannot choose a URL,
 /// arbitrary headers, a model override, or an enabled state outside the declared
 /// status operation. The daemon remains responsible for rejecting unsafe enablement.
-#[tauri::command]
 pub(crate) async fn delegation_profile_request(
     app: AppHandle,
     workspace_id: String,

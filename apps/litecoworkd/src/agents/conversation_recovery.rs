@@ -16,6 +16,11 @@ use super::supervisor::settle_attempt_failed;
 /// Typed reason recorded on every turn settled by the sweep.
 pub(crate) const RECOVERY_REASON_CODE: &str = "RUNTIME_RESTARTED";
 
+/// Recovered user prompts from interrupted turns are held for explicit human
+/// review/retry rather than auto-replayed after an unclean crash.
+#[allow(dead_code)]
+pub(crate) const RECOVERED_PROMPT_HOLD_STATE: &str = "HELD";
+
 const PAGE_SIZE: usize = 100;
 
 /// Counts reported as startup recovery facts.

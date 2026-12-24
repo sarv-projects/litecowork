@@ -308,3 +308,14 @@ A qualified, owner-confirmed LIVE Computer session may select its real Computer 
 ## Personal work review (2026-12-12)
 
 Surface the active sources, waiting reason, next check and verified outputs. Preserve focus on review and expose sensitive payloads only inside authenticated views. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.
+
+## IPC Parity, Needs-You Triage, Privacy Curtain & Brief-on-Return (2026-12-18 — P0/P1 TARGET)
+
+All desktop shell upgrades below are 100% BYOA-compatible:
+
+- **Compile-Time Tauri IPC Manifest & Pre-Decode Origin Auth (P0):** Replace ad-hoc `generate_handler![]` registrations with a single compile-time IPC manifest + modular `command_group!` routing and pre-decode origin authentication, verified by a 3-way IPC parity script (eliminating dead Tauri commands).
+- **5s Renderer-Ack Quit Watchdog (P0):** Enforce `APP_QUITTING` + 5-second flush ACK watchdog so a wedged renderer never blocks OS quit.
+- **Canonical Needs You Triage (`Ctrl+Tab`):** Global shortcut cycling pending items in strict priority order: `plan_review > permission > choice > question`, with focus-aware OS notification suppression when the user is already viewing the active conversation.
+- **Zero-LLM Brief-on-Return:** Deterministic SQLite/event summary banner generated with **zero LLM tokens** when the user returns after inactivity, showing completed tasks, pending approvals, and blocked items.
+- **Windows Privacy Curtain (`WDA_EXCLUDEFROMCAPTURE`):** Toggleable capture-exclusion flag on sensitive windows and overlays alongside `<PrivacyMask>` text masking.
+- **Transparent MCP Apps Inline-View Gateway:** Inject `io.modelcontextprotocol/ui` capability on stdio MCP servers so interactive MCP App views render inline inside the pre-warmed sandboxed iframe host (`BYOA-NEXT-GEN-UI-AND-MOTION.md`).

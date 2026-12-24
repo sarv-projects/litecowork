@@ -939,15 +939,18 @@ pub fn materialize_routine_inputs(
             template_values.insert(variable.to_owned(), String::new());
             continue;
         }
+        let Some(value) = value else {
+            return Err(RoutineError::InvalidDefinition);
+        };
         match kind {
             "TEXT" => {
                 if !supported_keys(schema_obj, &["type", "maxLength", "minLength", "enum"])
-                    || !schema_type_matches(field_schema, value.unwrap(), "string")
+                    || !schema_type_matches(field_schema, value, "string")
                 {
                     return Err(RoutineError::InvalidDefinition);
                 }
                 let text = value
-                    .and_then(Value::as_str)
+                    .as_str()
                     .ok_or(RoutineError::InvalidDefinition)?;
                 let max = max_bytes.unwrap_or(MAX_TEXT_BYTES);
                 if text.len() > max
@@ -967,7 +970,7 @@ pub fn materialize_routine_inputs(
                     || schema_obj
                         .get("enum")
                         .and_then(Value::as_array)
-                        .is_some_and(|items| !items.contains(value.unwrap()))
+                        .is_some_and(|items| !items.contains(value))
                 {
                     return Err(RoutineError::InvalidDefinition);
                 }
@@ -977,12 +980,12 @@ pub fn materialize_routine_inputs(
                 if !supported_keys(
                     schema_obj,
                     &["type", "properties", "required", "additionalProperties"],
-                ) || !schema_type_matches(field_schema, value.unwrap(), "object")
+                ) || !schema_type_matches(field_schema, value, "object")
                 {
                     return Err(RoutineError::InvalidDefinition);
                 }
                 let resource = value
-                    .and_then(Value::as_object)
+                    .as_object()
                     .ok_or(RoutineError::InvalidDefinition)?;
                 if resource.len() != 3
                     || resource.get("workspace_id").and_then(Value::as_str) != Some(workspace_id)
@@ -1002,7 +1005,7 @@ pub fn materialize_routine_inputs(
                 if !seen_resources.insert((resource_id.to_owned(), revision_id.to_owned())) {
                     return Err(RoutineError::InvalidDefinition);
                 }
-                input_refs.push(value.unwrap().clone());
+                input_refs.push(value.clone());
                 template_values.insert(variable.to_owned(), "[attached Resource]".to_owned());
             }
             _ => return Err(RoutineError::InvalidDefinition),

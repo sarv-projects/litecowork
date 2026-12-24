@@ -10,21 +10,23 @@ No structural mismatch detected by this audit.
 
 ## Source observations
 
+- Served outside OpenAPI: DELETE /v1/conversations/{conversation_id}
+- Served outside OpenAPI: GET /v1/discover/agents/onboarding
 - Served outside OpenAPI: PATCH /v1/conversations/{conversation_id}
 - Served outside OpenAPI: POST /v1/conversations/{conversation_id}/archive
 - Served outside OpenAPI: POST /v1/conversations/{conversation_id}/unarchive
-- OpenAPI operations: 236
-- Composed Operator OpenAPI registrations: 184
-- Authenticated local-only registrations: 4
-- OpenAPI target-only operations: 52
+- OpenAPI operations: 254
+- Composed Operator OpenAPI registrations: 211
+- Authenticated local-only registrations: 6
+- OpenAPI target-only operations: 43
 - Route registration is not handler integration or release qualification.
 
 ## Route-state counts
 
 | Class | Count |
 |---|---:|
-| Registered OpenAPI operations | 184 |
-| Authenticated local-only operations | 4 |
-| OpenAPI target-only operations | 52 |
+| Registered OpenAPI operations | 211 |
+| Authenticated local-only operations | 6 |
+| OpenAPI target-only operations | 43 |
 
 See docs/IMPLEMENTATION-STATUS.md and docs/SEMANTIC-SERVED-UI-MAP.md for handler and UI behavior. A mounted route may be read-only, fail-closed, pre-execution or provider-unavailable.

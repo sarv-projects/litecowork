@@ -318,15 +318,32 @@ impl AcpSubprocessHost {
         profile: &windows_local_security::AppContainerProfile,
         grant_dirs: &[PathBuf],
     ) -> Result<Self, AcpClientFault> {
+        Self::spawn_contained_with_access(config, profile, grant_dirs, &[])
+    }
+
+    /// Spawn inside a zero-capability AppContainer + Job Object with separate
+    /// read-write (`grant_rw_dirs`) and read-execute-only (`grant_rx_dirs`) grants.
+    #[cfg(windows)]
+    pub(crate) fn spawn_contained_with_access(
+        config: AcpSubprocessConfig,
+        profile: &windows_local_security::AppContainerProfile,
+        grant_rw_dirs: &[PathBuf],
+        grant_rx_dirs: &[PathBuf],
+    ) -> Result<Self, AcpClientFault> {
         if !config.is_valid() {
             return Err(AcpClientFault::Malformed);
         }
         if config.args.iter().any(|arg| arg.contains('"')) {
             return Err(AcpClientFault::Malformed);
         }
-        for dir in grant_dirs {
+        for dir in grant_rw_dirs {
             profile
                 .grant_directory_read_write(dir)
+                .map_err(|_| AcpClientFault::Io)?;
+        }
+        for dir in grant_rx_dirs {
+            profile
+                .grant_directory_read_execute(dir)
                 .map_err(|_| AcpClientFault::Io)?;
         }
         profile
@@ -420,11 +437,28 @@ impl AcpSubprocessHost {
             .prompt(session_id, text, handler, cancel)
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn process_identity_ref(&self) -> Option<String> {
+        match &self.child {
+            HostChild::Agent(_) => None,
+            #[cfg(windows)]
+            HostChild::Contained { process, .. } => {
+                Some(format!("windows-appcontainer-job:pid:{}", process.id()))
+            }
+        }
+    }
+
     pub(crate) fn stop(&mut self) -> bool {
         // Drop stdin/stdout handles first so well-behaved ACP servers observe EOF,
         // then ensure the owned process tree terminates cleanly.
         self.client = None;
         self.child.stop()
+    }
+}
+
+impl Drop for AcpSubprocessHost {
+    fn drop(&mut self) {
+        let _ = self.stop();
     }
 }
 
@@ -722,40 +756,20 @@ for raw in sys.stdin:
     #[cfg(windows)]
     #[test]
     fn contained_acp_host_round_trips_mock_planning_turn_inside_container() {
-        use std::io::Write as _;
-        let Some(python) = which_python() else {
-            eprintln!("skipping contained ACP test: no python on PATH");
-            return;
-        };
         let dir = tempfile::tempdir().expect("tempdir");
-        let script_path = dir.path().join("mock_plan_peer.py");
-        std::fs::write(
-            &script_path,
-            r#"
-import sys, json
-PLAN = '{"steps":[{"logical_key":"draft","title":"Draft","objective":"Write draft","depends_on_logical_keys":[],"required_capabilities":[{"semantic_requirement":"Read source","operation_ids":["read"]}],"acceptance_criteria":[{"criterion_id":"proof","description":"Check output","mandatory":true,"required_evidence":"VERIFIED"}]}]}'
-for raw in sys.stdin:
-    msg = json.loads(raw)
-    mid = msg.get("id")
-    method = msg.get("method")
-    params = msg.get("params", {})
-    if method == "initialize":
-        out = {"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {}}}
-    elif method == "session/new":
-        out = {"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "ses-contained-1"}}
-    elif method == "session/prompt":
-        sid = params.get("sessionId")
-        upd = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": PLAN}}}}
-        sys.stdout.write(json.dumps(upd) + "\n")
-        out = {"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}}
-    else:
-        continue
-    sys.stdout.write(json.dumps(out) + "\n")
-    sys.stdout.flush()
-"#,
-        )
-        .expect("write mock peer");
-        let _ = std::io::stdout().flush();
+        let script_path = dir.path().join("mock_plan_peer.cmd");
+        let plan_json_escaped = r#"{\"steps\":[{\"logical_key\":\"draft\",\"title\":\"Draft\",\"objective\":\"Write draft\",\"depends_on_logical_keys\":[],\"required_capabilities\":[{\"semantic_requirement\":\"Read source\",\"operation_ids\":[\"read\"]}],\"acceptance_criteria\":[{\"criterion_id\":\"proof\",\"description\":\"Check output\",\"mandatory\":true,\"required_evidence\":\"VERIFIED\"}]}]}"#;
+        let cmd_script = format!(
+            "@echo off\r\n\
+             set /p _r1=\r\n\
+             echo {{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"protocolVersion\":1,\"agentCapabilities\":{{}}}}}}\r\n\
+             set /p _r2=\r\n\
+             echo {{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{{\"sessionId\":\"ses-contained-1\"}}}}\r\n\
+             set /p _r3=\r\n\
+             echo {{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"ses-contained-1\",\"update\":{{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{{\"type\":\"text\",\"text\":\"{plan_json_escaped}\"}}}}}}}}\r\n\
+             echo {{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{{\"stopReason\":\"end_turn\"}}}}\r\n"
+        );
+        std::fs::write(&script_path, cmd_script).expect("write mock peer");
 
         let profile_name = format!(
             "LiteCowork.Test.AcpContained.{}.{}",
@@ -771,15 +785,19 @@ for raw in sys.stdin:
             "Contained ACP host test profile",
         )
         .expect("create AppContainer profile");
-        let python_dir = python.parent().expect("python parent").to_path_buf();
-        let config = AcpSubprocessConfig::bounded(python.clone(), dir.path().to_path_buf())
-            .with_args(vec!["-u".to_owned(), script_path.to_string_lossy().into_owned()]);
-        let mut host = AcpSubprocessHost::spawn_contained(
-            config,
-            &profile,
-            &[python_dir],
-        )
-        .expect("spawn contained ACP host");
+        let system_root =
+            std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let cmd_exe = PathBuf::from(system_root).join("System32").join("cmd.exe");
+        let config = AcpSubprocessConfig::bounded(cmd_exe, dir.path().to_path_buf()).with_args(
+            vec![
+                "/d".to_owned(),
+                "/c".to_owned(),
+                script_path.to_string_lossy().into_owned(),
+            ],
+        );
+        let mut host =
+            AcpSubprocessHost::spawn_contained(config, &profile, &[])
+                .expect("spawn contained ACP host");
         let init = host.initialize().expect("initialize ACP v1 inside container");
         assert_eq!(init["protocolVersion"], serde_json::json!(1));
         let session_id = host.create_session_with_mcp(&[]).expect("session/new inside container");

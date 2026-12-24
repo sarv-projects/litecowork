@@ -7,13 +7,17 @@ import type {
 } from "./desktop-task-execution-api.ts";
 import {
   attemptStateView,
+  decodeIsolationAttestation,
   effectOutcomeNote,
   effectStateView,
   executionActionAvailability,
   executionSummaryLabel,
   isolationEnforcementView,
+  normalizePlanProposalLookup,
+  proposedPlanStatus,
   verificationRunView,
-  type PlanProposal,
+  type IsolationAttestationProjection,
+  type PlanProposalLookupResult,
 } from "./task-execution-state.ts";
 
 import { ProposedPlanReview } from "./ProposedPlanReview.tsx";
@@ -44,7 +48,7 @@ type LoadState =
       attempts: TaskAttemptListItem[];
       effects: TaskEffectListItem[];
       verificationRuns: TaskVerificationRunListItem[];
-      proposal: PlanProposal | null | "unavailable";
+      proposal: PlanProposalLookupResult;
     }
   | { kind: "error"; message: string };
 
@@ -62,6 +66,11 @@ export function TaskExecutionPanel({
   onOpenNeedsYou,
 }: Props) {
   const [snapshot, setLoad] = useState<LoadState>({ kind: "loading" });
+  const [isolationAttestation, setIsolationAttestation] = useState<{
+    source: TaskExecutionApi;
+    taskVersion: number;
+    attestation: IsolationAttestationProjection;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -72,7 +81,14 @@ export function TaskExecutionPanel({
     snapshot.taskSpecRevision !== taskSpecRevision || snapshot.retryNonce !== retryNonce
   ) ? { kind: "loading" } : snapshot;
 
-  const startAttemptRequestRef = useRef<{ scope: string; requestId: string } | null>(null);
+  const pendingActionRequestRef = useRef<Record<string, { scope: string; requestId: string }>>({});
+  function requestIdFor(action: string, scope: string): string {
+    const existing = pendingActionRequestRef.current[action];
+    if (existing && existing.scope === scope) return existing.requestId;
+    const requestId = crypto.randomUUID();
+    pendingActionRequestRef.current[action] = { scope, requestId };
+    return requestId;
+  }
 
   useEffect(() => {
     if (!operatorReady) {
@@ -85,7 +101,25 @@ export function TaskExecutionPanel({
       api.listAttempts(controller.signal),
       api.listEffects(controller.signal),
       api.listVerificationRuns(controller.signal),
-      api.getProposedPlan(controller.signal).catch(() => "unavailable" as const),
+      api.getProposedPlan(controller.signal).then(
+        normalizePlanProposalLookup,
+        (error: unknown): PlanProposalLookupResult => {
+          if (error instanceof DOMException && error.name === "AbortError") {
+            throw error;
+          }
+          const detail = error instanceof Error && error.message.trim() ? error.message.trim() : "";
+          if (/\b503\b|unavailable|offline/i.test(detail)) {
+            return {
+              kind: "unavailable",
+              message: detail || "Proposed plan storage is unavailable on the local Runtime.",
+            };
+          }
+          return {
+            kind: "read_failed",
+            message: detail || "The staged plan proposal could not be read from local storage.",
+          };
+        },
+      ),
     ])
       .then(([attempts, effects, verificationRuns, loadedProposed]) => {
         if (!controller.signal.aborted) {
@@ -123,11 +157,12 @@ export function TaskExecutionPanel({
       ?? plannedStepIds[0]
       ?? null
     : plannedStepIds[0] ?? null;
-  const proposal = load.kind === "ready" ? load.proposal : null;
-  const currentProposal = proposal && proposal !== "unavailable" && proposal.taskSpecRevision === taskSpecRevision
-    ? proposal : null;
-  const proposalError = proposal === "unavailable" ? "The proposed plan could not be read."
-    : proposal && !currentProposal ? "The proposed plan belongs to an earlier or different Task revision." : null;
+  const proposalLookup = load.kind === "ready" ? load.proposal : null;
+  const {
+    currentProposal,
+    message: proposalError,
+    retryable: proposalRetryable,
+  } = proposedPlanStatus(proposalLookup, taskSpecRevision);
 
   const actions = useMemo(
     () => executionActionAvailability({
@@ -152,10 +187,19 @@ export function TaskExecutionPanel({
     ],
   );
 
-  // IsolationAttestation stays Runtime-local; until a served projection exists, show UNKNOWN.
-  const enforcement = isolationEnforcementView(null);
+  const activeAttestation =
+    operatorReady &&
+    isolationAttestation?.source === api &&
+    isolationAttestation.taskVersion === taskVersion
+      ? isolationAttestation.attestation
+      : null;
+  const enforcement = isolationEnforcementView(activeAttestation);
 
-  async function runAction(label: string, work: () => Promise<Response>) {
+  async function runAction(
+    label: string,
+    work: () => Promise<Response>,
+    onSuccess?: (response: Response) => Promise<void> | void,
+  ) {
     if (busy) return;
     setBusy(true);
     setNotice(null);
@@ -168,8 +212,9 @@ export function TaskExecutionPanel({
       } else if (!response.ok) {
         setNotice(`${label} was refused (${response.status}).`);
       } else {
+        if (onSuccess) await onSuccess(response);
         setNotice(`${label} completed.`);
-        if (label === "Start Attempt") startAttemptRequestRef.current = null;
+        delete pendingActionRequestRef.current[label];
         setRetryNonce(current => current + 1);
         onTaskMutated();
       }
@@ -200,7 +245,7 @@ export function TaskExecutionPanel({
       <section aria-label="Environment enforcement">
         <h4>Environment enforcement</h4>
         <p className="task-detail-note">
-          IsolationAttestation is Runtime-local. Dimensions stay UNKNOWN until a served projection exists; never invent ENFORCED.
+          IsolationAttestation is Runtime-local. Dimensions stay UNKNOWN until Prepare isolation returns a verified attestation; never invent ENFORCED.
         </p>
         <ul className="task-execution-list">
           <li><strong>Filesystem</strong><small>{enforcement.filesystem}</small></li>
@@ -303,24 +348,35 @@ export function TaskExecutionPanel({
           type="button"
           className="quiet-button"
           disabled={busy || !operatorReady || !!currentProposal || currentPlanRevision !== null || windowsProviderUnavailable}
-          aria-describedby="task-exec-accept-reason"
+          aria-describedby="task-exec-plan-reason"
           onClick={() => void runAction("Start planning", () =>
-            api.startPlanning(taskVersion, crypto.randomUUID()))}
+            api.startPlanning(taskVersion, requestIdFor("Start planning", `${taskVersion}:${taskSpecRevision}`)))}
         >
           Plan with agent
         </button>
+        <small id="task-exec-plan-reason" className="visually-hidden">
+          {windowsProviderUnavailable
+            ? "Windows Environment provider is unavailable."
+            : !operatorReady
+              ? "Local Runtime is offline."
+              : currentPlanRevision !== null
+                ? "A plan is already accepted."
+                : currentProposal
+                  ? "Review or accept the current proposed plan first."
+                  : "Starts a bounded planning session for this Task."}
+        </small>
         <button
           type="button"
           className="quiet-button"
           disabled={!currentProposal || !actions.acceptPlan.allowed || busy}
           aria-describedby="task-exec-accept-reason"
           onClick={() => currentProposal && void runAction("Accept plan", () =>
-            api.acceptPlan(taskVersion, currentProposal.taskSpecRevision, currentProposal.proposalDigest, currentProposal.steps, crypto.randomUUID()))}
+            api.acceptPlan(taskVersion, currentProposal.taskSpecRevision, currentProposal.proposalDigest, currentProposal.steps, requestIdFor("Accept plan", `${taskVersion}:${currentProposal.proposalDigest}`)))}
         >
           Accept plan
         </button>
         <small id="task-exec-accept-reason">{proposalError ?? actions.acceptPlan.reason}</small>
-        {proposalError && (
+        {proposalRetryable && (
           <button type="button" disabled={busy || !operatorReady} onClick={() => setRetryNonce(current => current + 1)}>
             Retry plan lookup
           </button>
@@ -331,7 +387,21 @@ export function TaskExecutionPanel({
           className="quiet-button"
           disabled={!actions.prepareIsolation.allowed || busy}
           aria-describedby="task-exec-prepare-reason"
-          onClick={() => void runAction("Prepare isolation", () => api.prepareIsolation(crypto.randomUUID()))}
+          onClick={() =>
+            void runAction(
+              "Prepare isolation",
+              () => api.prepareIsolation(requestIdFor("Prepare isolation", `${taskVersion}:${currentPlanRevision ?? "none"}`)),
+              async (response) => {
+                try {
+                  const decoded = decodeIsolationAttestation(await response.clone().json());
+                  if (decoded) {
+                    setIsolationAttestation({ source: api, taskVersion, attestation: decoded });
+                  }
+                } catch {
+                  // Malformed or non-JSON payload leaves enforcement dimensions UNKNOWN.
+                }
+              },
+            )}
         >
           Prepare isolation
         </button>
@@ -345,11 +415,7 @@ export function TaskExecutionPanel({
           onClick={() => {
             const stepId = plannedStepIds[0];
             if (currentPlanRevision === null || !stepId) return;
-            const scope = `${taskVersion}:${currentPlanRevision}:${stepId}`;
-            if (startAttemptRequestRef.current?.scope !== scope) {
-              startAttemptRequestRef.current = { scope, requestId: crypto.randomUUID() };
-            }
-            const requestId = startAttemptRequestRef.current.requestId;
+            const requestId = requestIdFor("Start Attempt", `${taskVersion}:${currentPlanRevision}:${stepId}`);
             void runAction("Start Attempt", () =>
               api.startAttempt(taskVersion, currentPlanRevision, stepId, requestId));
           }}
@@ -366,7 +432,7 @@ export function TaskExecutionPanel({
           aria-describedby="task-exec-recover-reason"
           onClick={() => {
             if (!recoverStepId) return;
-            void runAction("Recover step", () => api.recover(recoverStepId, taskVersion, crypto.randomUUID()));
+            void runAction("Recover step", () => api.recover(recoverStepId, taskVersion, requestIdFor("Recover step", `${taskVersion}:${recoverStepId}`)));
           }}
         >
           Recover

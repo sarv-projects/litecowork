@@ -40,3 +40,13 @@ Use nearest-rank p95 over raw input-to-paint durations and retain trace evidence
 ### Acceptance case
 
 Reject undersized samples. Preserve valid over-budget results as failing evidence. Do not discard slow runs or confuse schema validity with benchmark success.
+
+## React 19 Streaming Optimizations & CI Ratchet (2026-12-18 — P0/P1 TARGET)
+
+100% BYOA-compatible frontend performance and CI hygiene targets:
+
+- **Rust 50 ms Delta Coalescer:** Coalesce `TextDelta` / `ThinkingDelta` frames in Rust on a 50 ms window before emitting to Tauri (`app.emit`).
+- **React 19 Stream Batching & `useDeferredValue`:** Batch stream dispatches before React state updates (preventing React 19's 50-nested-update crash) and isolate the transcript behind `useDeferredValue` to keep composer typing `< 20 ms` under heavy streaming.
+- **Measured-Height Semantic Windowing:** Virtualize long sessions (~19,000 → ~435 live DOM nodes) with preserved scroll anchors and text selection.
+- **Shared `IntersectionObserver` Animation Pause & Spinner Fix:** Pause off-screen and hidden-tab transitions via a single shared `IntersectionObserver`; eliminate the two remaining infinite-spinner CSS violations (`suggestions-page.css`, `automations-page.css`) in favor of static accessible busy labels.
+- **CI Complexity Ratchet & Clean-Room Gate:** Enforce merge-base-to-HEAD complexity ratchet (`ratchet.json`), a canonical **1,500-line file ceiling** for Phase 5 monolith splits (`App.tsx`, `storage-sqlite/src/lib.rs`, `operator.rs`, `supervisor.rs`), and a zero-exception clean-room keyword leak gate (`scripts/v1_clean_room_gate.py`).

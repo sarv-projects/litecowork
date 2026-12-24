@@ -4901,7 +4901,6 @@ fn conversation_routes_project_the_operators_single_native_session_supervisor() 
         connection_service,
         isolation_store: None,
         preparation_journal: None,
-        plan_proposal_store: None,
         file_write_handoff_park: None,
     };
 
@@ -5449,5 +5448,72 @@ async fn conversation_delete_route_tombstones_and_fences_reads() {
     let (status, error) = read_operator_error(read_response).await;
     assert_eq!(status, StatusCode::GONE);
     assert_eq!(error["code"], "CONVERSATION_DELETED");
+
+#[tokio::test]
+async fn conversation_search_route_returns_hits_and_rejects_overlong_query() {
+    let directory = tempfile::tempdir().expect("temporary Conversation search directory");
+    #[cfg(unix)]
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("private Conversation search directory");
+    let database = directory.path().join("state.sqlite3");
+    let store = SqliteWorkspaceStore::open(
+        &database,
+        Arc::new(FileBlobStore::new(
+            directory.path().join("blobs"),
+            PaginationTestKeys,
+        )),
+        SqliteConfig {
+            writer_queue_capacity: 8,
+            busy_timeout: Duration::from_secs(2),
+        },
+    )
+    .expect("real temporary SQLite store opens");
+    create_workspace(&store, WORKSPACE_A, "search-a");
+    seed_conversation(
+        &store,
+        WORKSPACE_A,
+        "conversation-search-route",
+        "Lighthouse quarterly plan",
+        "2026-10-15T12:00:00.000000000Z",
+    );
+    store
+        .list_workspaces()
+        .expect("list workspaces for backfill check");
+    storage_core::ConversationSearchStore::backfill_conversation_search_index(
+        &storage_sqlite::SqliteConversationStore::new(store.clone()),
+        WORKSPACE_A,
+        "2026-10-15T12:00:00.000000000Z",
+    )
+    .expect("backfill title index");
+    let router = test_router(store.clone(), OWNER.to_owned(), RUNTIME.to_owned());
+
+    let mut request = Request::get("/v1/conversations/search?q=lighthouse")
+        .header("x-workspace-id", WORKSPACE_A)
+        .body(Body::empty())
+        .expect("Conversation search request is valid");
+    request.extensions_mut().insert(AuthenticatedLocalPeer);
+    let response = router.clone().oneshot(request).await.expect("search responds");
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 16384).await.expect("search body"))
+            .expect("search json");
+    assert_eq!(body["items"].as_array().expect("items array").len(), 1);
+    assert_eq!(
+        body["items"][0]["conversation"]["conversation_id"],
+        "conversation-search-route"
+    );
+    assert!(body["items"][0]["snippet"].as_str().expect("snippet").contains("Lighthouse"));
+    assert_eq!(body["index_state"], "READY");
+
+    let long_query = "x".repeat(257);
+    let mut long_request = Request::get(format!("/v1/conversations/search?q={long_query}"))
+        .header("x-workspace-id", WORKSPACE_A)
+        .body(Body::empty())
+        .expect("Conversation search request is valid");
+    long_request.extensions_mut().insert(AuthenticatedLocalPeer);
+    let long_response = router.oneshot(long_request).await.expect("long search responds");
+    assert_eq!(long_response.status(), StatusCode::BAD_REQUEST);
+}
+
 }
 

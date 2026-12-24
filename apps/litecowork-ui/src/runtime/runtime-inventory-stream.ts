@@ -144,9 +144,14 @@ export class RuntimeInventoryStreamController {
           if (value.kind === "frame") {
             try {
               if (value.workspaceId === this.workspaceId && value.runtimeId === this.runtimeId) {
-                if (validReady(value.frame, this.workspaceId)) return;
+                if (validReady(value.frame, this.workspaceId)) {
+                  retry = 0;
+                  this.setStatus("LIVE");
+                  return;
+                }
                 if (validResync(value.frame, this.workspaceId)) {
                   this.cursor = null;
+                  this.onInvalidation();
                   return;
                 }
                 if (validNotification(value.frame, this.workspaceId, this.runtimeId)) {

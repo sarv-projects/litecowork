@@ -184,6 +184,8 @@ conversation.agent_binding.changed.v1
 conversation.renamed.v1
 conversation.archived.v1
 conversation.unarchived.v1
+conversation.deletion_requested.v1
+conversation.deleted.v1
 conversation.message.added.v1
 conversation.turn.created.v1
 conversation.turn.created.v2 # includes immutable PresentationPreference
@@ -202,6 +204,7 @@ task.status.changed.v1
 task.pause.requested.v1
 task.paused.v1
 task.resumed.v1
+task.cancelled.v1
 task.steering.recorded.v1
 task.child_attempt.admitted.v1
 task.child_result.fenced.v1
@@ -400,6 +403,8 @@ must not be copied into domain events, ordinary logs, or aggregate snapshots.
 | `conversation.renamed` | `workspace_id`, `conversation_id`, `title_digest` (nullable only when the title is cleared), `changed_by`, `aggregate_version`; never the title text |
 | `conversation.archived` | `workspace_id`, `conversation_id`, `changed_by`, `aggregate_version` |
 | `conversation.unarchived` | `workspace_id`, `conversation_id`, `changed_by`, `aggregate_version` |
+| `conversation.deletion_requested` | `workspace_id`, `conversation_id`, `plan_id`, `target_count`, `aggregate_version` |
+| `conversation.deleted` | `workspace_id`, `conversation_id`, `plan_id`, `target_count`, `aggregate_version` |
 | `conversation.message.added` | `message_id`, `conversation_id`, `author`, `content_digest`, `resource_refs` |
 | `conversation.turn.created` | `turn_id`, `conversation_id`, `user_message_id`, `agent_binding_id`, `aggregate_version` |
 | `rich.presentation.published` | `presentation_id`, `conversation_id`, `message_id`, `schema_version`, `renderer_contract_version`, `semantic_content_digest`, `document_digest`, `document_size_bytes`, `producer_agent_session_id?`, `host_instruction_digest?`, `host_skill_refs[]`, `aggregate_version` |
@@ -413,6 +418,7 @@ must not be copied into domain events, ordinary logs, or aggregate snapshots.
 | `task.status.changed` | `task_id`, `from`, `to`, `reason_code`, `actor`, `blocking_conditions[]`, `aggregate_version` |
 | `task.pause.requested` | `task_id`, `resume_status`, `request_id`, `requested_by`, `aggregate_version` |
 | `task.paused` | `task_id`, `resume_packet_ref`, `resume_packet_digest`, `settled_attempt_ids[]`, `released_lease_ids[]`, `aggregate_version` |
+| `task.cancelled` | `task_id`, `settled_attempt_ids[]`, `released_lease_ids[]`, `aggregate_version` |
 | `task.steering.recorded` | `task_id`, `classification`, `request_id`, `task_spec_revision?`, `aggregate_version` |
 | `task.child_attempt.admitted` | `task_id`, `child_attempt_id`, `parent_attempt_id`, `step_id`, `aggregate_version` |
 | `task.child_result.fenced` | `task_id`, `child_attempt_id`, `reason_code`, `aggregate_version` |
@@ -950,3 +956,7 @@ link; it does not rewrite the source Task or occurrence.
 ## V1 detailed design integration — 2026-10-12
 
 New proposed browser.session/control/action, agent descriptor, Conversation stream and UI activity event families in V1-WORKFLOW-EVENT-LLD.md are design candidates, not registry entries. When implemented, define precise stable event name, producer, immutable envelope, versioned schema, authorized consumer, secret redaction, replay behavior and migration. UI focus/animation/reducer actions must not be misrepresented as domain Events.
+
+## BYOA Next-Gen draft events (2026-12-18)
+
+Proposed additive durable events and transient/payload-free stream frames for BYOA next-gen features (`NG-P1-*` through `NG-P4-*`) are drafted in [schemas/drafts/byoa-next-gen-events.md](schemas/drafts/byoa-next-gen-events.md). They are not promoted to the canonical registry until implementation ships with its paired `sqlite-v46` migration and redaction tests.

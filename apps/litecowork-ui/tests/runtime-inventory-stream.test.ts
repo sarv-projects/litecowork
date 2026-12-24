@@ -66,6 +66,7 @@ test("inventory stream invalidations trigger an authorized reread and resume fro
   assert.equal(statuses[0], "CONNECTING");
   const firstSession = driver.starts[0]!.sessionId;
   driver.emit(envelope(firstSession, ready()));
+  await waitFor(() => controller.status === "LIVE");
   driver.emit(envelope(firstSession, notification()));
   await waitFor(() => refreshes === 1);
   assert.equal(controller.status, "LIVE");

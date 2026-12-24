@@ -34,8 +34,9 @@ pub(crate) enum LaunchError {
     Failed,
 }
 
-/// Production launcher: V1 ships no module with a qualified native login launch, so
-/// every launch is refused rather than guessed.
+/// Fail-closed launcher used when no native login flow is permitted (e.g. unit tests
+/// or restricted runtimes).
+#[allow(dead_code)]
 pub(crate) struct UnqualifiedLauncher;
 
 impl NativeLoginLauncher for UnqualifiedLauncher {
@@ -45,6 +46,108 @@ impl NativeLoginLauncher for UnqualifiedLauncher {
 
     fn launch(&self, _module_id: &str, _auth_method_id: &str) -> Result<(), LaunchError> {
         Err(LaunchError::Unsupported)
+    }
+}
+
+/// Qualified command specification for a provider's own native sign-in flow.
+/// Executed directly via `std::process::Command` (never via `cmd.exe /C` or
+/// `sh -c`) and never captures credential bytes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct NativeLoginCommand {
+    pub executable: &'static str,
+    pub args: &'static [&'static str],
+}
+
+/// Resolves the direct non-shell CLI invocation for a qualified V1 module +
+/// auth method pair (`NativeFlow`, `ExternalHandoff`, or `DeviceCode`).
+pub(crate) fn resolve_qualified_native_login(
+    module_id: &str,
+    auth_method_id: &str,
+) -> Option<NativeLoginCommand> {
+    match (module_id, auth_method_id) {
+        ("opencode", "native-login" | "opencode-auth-login" | "external-handoff") => {
+            Some(NativeLoginCommand {
+                executable: "opencode",
+                args: &["auth", "login"],
+            })
+        }
+        ("opencode", "acp-login") => Some(NativeLoginCommand {
+            executable: "opencode",
+            args: &["acp", "--login"],
+        }),
+        ("codex" | "codex-app-server", "device-code" | "codex-device-auth") => {
+            Some(NativeLoginCommand {
+                executable: "codex",
+                args: &["login", "--device-auth"],
+            })
+        }
+        ("codex" | "codex-app-server", "native-login" | "external-handoff") => {
+            Some(NativeLoginCommand {
+                executable: "codex",
+                args: &["login"],
+            })
+        }
+        ("devin" | "devin-acp", "native-login" | "external-handoff" | "devin-auth-login") => {
+            Some(NativeLoginCommand {
+                executable: "devin",
+                args: &["auth", "login"],
+            })
+        }
+        ("devin" | "devin-acp", "device-code" | "manual-token-flow") => {
+            Some(NativeLoginCommand {
+                executable: "devin",
+                args: &["auth", "login", "--force-manual-token-flow"],
+            })
+        }
+        ("antigravity", "native-login" | "external-handoff" | "acp-login") => {
+            Some(NativeLoginCommand {
+                executable: "agy",
+                args: &["acp", "--login"],
+            })
+        }
+        ("cline", "native-login" | "external-handoff" | "cline-auth") => {
+            Some(NativeLoginCommand {
+                executable: "cline",
+                args: &["auth"],
+            })
+        }
+        ("kimi_code", "native-login" | "device-code" | "kimi-login") => {
+            Some(NativeLoginCommand {
+                executable: "kimi",
+                args: &["login"],
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Production launcher for qualified V1 BYOA providers (OpenCode, Codex CLI,
+/// Devin CLI). Spawns the provider's own native login CLI directly without
+/// shell interpolation or credential capture.
+pub(crate) struct QualifiedNativeLoginLauncher;
+
+impl NativeLoginLauncher for QualifiedNativeLoginLauncher {
+    fn supports(&self, module_id: &str, auth_method_id: &str) -> bool {
+        resolve_qualified_native_login(module_id, auth_method_id).is_some()
+    }
+
+    fn launch(&self, module_id: &str, auth_method_id: &str) -> Result<(), LaunchError> {
+        let Some(spec) = resolve_qualified_native_login(module_id, auth_method_id) else {
+            return Err(LaunchError::Unsupported);
+        };
+        let mut command = std::process::Command::new(spec.executable);
+        command
+            .args(spec.args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        command.spawn().map(|_| ()).map_err(|_| LaunchError::Failed)
     }
 }
 
@@ -86,7 +189,7 @@ impl AgentAuthService {
     pub(crate) fn shared() -> Arc<Self> {
         static SERVICE: OnceLock<Arc<AgentAuthService>> = OnceLock::new();
         SERVICE
-            .get_or_init(|| Arc::new(Self::new(Arc::new(UnqualifiedLauncher))))
+            .get_or_init(|| Arc::new(Self::new(Arc::new(QualifiedNativeLoginLauncher))))
             .clone()
     }
 
@@ -111,10 +214,9 @@ impl AgentAuthService {
             AgentAuthMethodKind::NativeConfigOnly => {
                 return Ok(BeginOutcome::NativeConfigRequired);
             }
-            AgentAuthMethodKind::ExternalHandoff | AgentAuthMethodKind::DeviceCode => {
-                return Err(BeginError::Unsupported);
-            }
-            AgentAuthMethodKind::NativeFlow => {}
+            AgentAuthMethodKind::NativeFlow
+            | AgentAuthMethodKind::ExternalHandoff
+            | AgentAuthMethodKind::DeviceCode => {}
         }
         if !self
             .launcher
@@ -586,7 +688,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn agent_auth_non_native_kinds_never_launch() {
+    fn agent_auth_secret_and_native_config_kinds_never_launch_while_handoff_and_device_code_do() {
         let (service, launcher) = service(Ok(()));
         let store = MemoryAuthStore::default();
         assert_eq!(
@@ -603,14 +705,57 @@ pub(crate) mod tests {
             service.begin(
                 &store,
                 "profile-a",
-                &descriptor(Some(AgentAuthMethodKind::DeviceCode)),
+                &descriptor(Some(AgentAuthMethodKind::NativeConfigOnly)),
                 "native-login",
                 1
             ),
-            Err(BeginError::Unsupported)
+            Ok(BeginOutcome::NativeConfigRequired)
         );
         assert_eq!(launcher.0.load(Ordering::SeqCst), 0);
-        assert!(store.rows.lock().unwrap().is_empty());
+
+        assert_eq!(
+            service.begin(
+                &store,
+                "profile-a",
+                &descriptor(Some(AgentAuthMethodKind::DeviceCode)),
+                "native-login",
+                100
+            ),
+            Ok(BeginOutcome::Started {
+                generation: 1,
+                expires_at: 400
+            })
+        );
+        assert_eq!(
+            service.begin(
+                &store,
+                "profile-b",
+                &descriptor(Some(AgentAuthMethodKind::ExternalHandoff)),
+                "native-login",
+                100
+            ),
+            Ok(BeginOutcome::Started {
+                generation: 1,
+                expires_at: 400
+            })
+        );
+        assert_eq!(launcher.0.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn qualified_native_login_launcher_maps_v1_provider_trio_and_rejects_unknown() {
+        let launcher = QualifiedNativeLoginLauncher;
+        assert!(launcher.supports("opencode", "native-login"));
+        assert!(launcher.supports("opencode", "acp-login"));
+        assert!(launcher.supports("codex", "device-code"));
+        assert!(launcher.supports("codex-app-server", "external-handoff"));
+        assert!(launcher.supports("devin", "native-login"));
+        assert!(launcher.supports("devin-acp", "manual-token-flow"));
+        assert!(!launcher.supports("unknown-provider", "native-login"));
+        assert_eq!(
+            launcher.launch("unknown-provider", "native-login"),
+            Err(LaunchError::Unsupported)
+        );
     }
 
     #[test]

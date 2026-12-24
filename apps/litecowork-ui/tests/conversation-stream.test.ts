@@ -297,3 +297,141 @@ test("an event from an obsolete session cannot change the current state", async 
   });
   assert.equal(controller.state, emptyPresentationStream);
 });
+
+test("P0-04: delta -> committed settlement -> delayed STOP_UNCONFIRMED, duplicates, reconnect hydration, and genuine unconfirmed stop", async () => {
+  const driver = new FakeDriver();
+  const controller = new ConversationStreamController(
+    workspaceId,
+    conversationId,
+    driver,
+    () => {},
+    () => {},
+    async () => {},
+  );
+  controller.start();
+  await new Promise(resolve => setImmediate(resolve));
+  const session1 = driver.starts[0]!.sessionId;
+  const emit = (sessionId: string, frameId: string, frame: unknown) =>
+    driver.emit({ sessionId, workspaceId, conversationId, kind: "frame", frameId, frame });
+
+  emit(session1, "f-ready", { type: "stream.ready", workspace_id: workspaceId, projection_version: 1, cursor: "c-1", max_frame_bytes: 1024 });
+  emit(session1, "f-proj-1", projection("c-2", ["message-1"], 1));
+
+  // Turn 1: stream delta -> committed settlement -> duplicate settlement -> delayed STOP_UNCONFIRMED.
+  emit(session1, "f-d1", {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-1", sequence: 1, text_delta: "Verified reply",
+  });
+  const key1 = JSON.stringify([conversationId, "turn-1", 0]);
+  assert.equal(controller.state.turns[key1]?.text, "Verified reply");
+
+  emit(session1, "f-settle-commit", {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-1", committed_message_id: "message-2",
+  });
+  assert.equal(controller.state.turns[key1], undefined, "committed settlement clears transient turn");
+
+  // Duplicate committed settlement + delayed STOP_UNCONFIRMED on the same attempt.
+  emit(session1, "f-settle-dup", {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-1", committed_message_id: "message-2",
+  });
+  emit(session1, "f-stop-late", {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-1", recovery_state: "STOP_UNCONFIRMED",
+  });
+  assert.equal(controller.state.turns[key1], undefined, "delayed STOP_UNCONFIRMED cannot resurrect a committed turn");
+
+  // History hydration commits message-2 exactly once.
+  emit(session1, "f-proj-2", projection("c-3", ["message-1", "message-2"], 2));
+  assert.deepEqual(
+    controller.state.conversationSnapshot?.messages.map(m => m.message_id),
+    ["message-1", "message-2"],
+  );
+
+  // Reconnect and replay delayed STOP_UNCONFIRMED after history hydration.
+  driver.emit({ sessionId: session1, workspaceId, conversationId, kind: "error", message: "connection closed" });
+  for (let attempts = 0; attempts < 20 && driver.starts.length < 2; attempts++) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const session2 = driver.starts[1]!.sessionId;
+  emit(session2, "f-ready-2", { type: "stream.ready", workspace_id: workspaceId, projection_version: 1, cursor: "c-3", max_frame_bytes: 1024 });
+  emit(session2, "f-proj-3", projection("c-4", ["message-1", "message-2"], 3));
+  emit(session2, "f-stop-after-reconnect", {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-1", recovery_state: "STOP_UNCONFIRMED",
+  });
+  assert.equal(controller.state.turns[key1], undefined, "late STOP_UNCONFIRMED after reconnect stays ignored");
+
+  // Turn 2: genuine unconfirmed stop (no committed_message_id) surfaces STOP_UNCONFIRMED.
+  emit(session2, "f-t2-d1", {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-2", retry_ordinal: 0, agent_session_id: "agent-sess-2", sequence: 1, text_delta: "Partial output",
+  });
+  emit(session2, "f-t2-stop", {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-2", retry_ordinal: 0, agent_session_id: "agent-sess-2", recovery_state: "STOP_UNCONFIRMED",
+  });
+  const key2 = JSON.stringify([conversationId, "turn-2", 0]);
+  assert.equal(controller.state.turns[key2]?.state, "INCOMPLETE");
+  assert.equal(controller.state.turns[key2]?.recoveryState, "STOP_UNCONFIRMED");
+  assert.equal(controller.state.turns[key2]?.text, "Partial output");
+  await controller.dispose();
+});
+
+test("P0-05: foreign-session settlement before first delta cannot block legitimate delta, agent switch, or retry", async () => {
+  const driver = new FakeDriver();
+  const controller = new ConversationStreamController(workspaceId, conversationId, driver, () => {}, () => {}, async () => new Promise<void>(() => {}));
+  controller.start();
+  await new Promise(resolve => setImmediate(resolve));
+  const sessionId = driver.starts[0]!.sessionId;
+  const emit = (frameId: string, frame: unknown) =>
+    driver.emit({ sessionId, workspaceId, conversationId, kind: "frame", frameId, frame });
+
+  emit("f-ready", { type: "stream.ready", workspace_id: workspaceId, projection_version: 1, cursor: "c-1", max_frame_bytes: 1024 });
+  emit("f-proj", projection("c-2", ["message-1"], 1));
+
+  // Foreign session settles retry_ordinal 0 BEFORE legitimate agent-sess-real sends delta 1.
+  emit("f-foreign-settle", {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-foreign", recovery_state: "STOP_UNCONFIRMED",
+  });
+  // Legitimate session delta 1 must still render and replace the unbound foreign notice.
+  emit("f-real-d1", {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-real", sequence: 1, text_delta: "Real agent response",
+  });
+  const key0 = JSON.stringify([conversationId, "turn-1", 0]);
+  assert.equal(controller.state.turns[key0]?.state, "STREAMING");
+  assert.equal(controller.state.turns[key0]?.agentSessionId, "agent-sess-real");
+  assert.equal(controller.state.turns[key0]?.text, "Real agent response");
+
+  // Another foreign-session delta/settlement cannot corrupt the bound attempt.
+  emit("f-foreign-d2", {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-foreign", sequence: 2, text_delta: "CORRUPT",
+  });
+  emit("f-foreign-settle-2", {
+    type: "turn.settled", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-foreign", committed_message_id: "forged-msg",
+  });
+  assert.equal(controller.state.turns[key0]?.text, "Real agent response");
+  assert.equal(controller.state.turns[key0]?.state, "STREAMING");
+
+  // Retry (retry_ordinal 1) after switching to a new agent session renders cleanly and fences retry 0.
+  emit("f-retry-d1", {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 1, agent_session_id: "agent-sess-switched", sequence: 1, text_delta: "Switched agent retry",
+  });
+  const key1 = JSON.stringify([conversationId, "turn-1", 1]);
+  assert.equal(controller.state.turns[key1]?.agentSessionId, "agent-sess-switched");
+  assert.equal(controller.state.turns[key1]?.text, "Switched agent retry");
+
+  // Late frame from old retry 0 is fenced out once retry 1 is active.
+  emit("f-stale-retry0", {
+    type: "turn.delta", workspace_id: workspaceId, conversation_id: conversationId,
+    turn_id: "turn-1", retry_ordinal: 0, agent_session_id: "agent-sess-real", sequence: 2, text_delta: " late",
+  });
+  assert.equal(controller.state.turns[key0]?.text, "Real agent response");
+  await controller.dispose();
+});

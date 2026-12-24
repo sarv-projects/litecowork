@@ -48,6 +48,13 @@ export type PlanProposal = {
   steps: ProposedPlanStep[];
 };
 
+export type PlanProposalLookupResult =
+  | { kind: "present"; proposal: PlanProposal }
+  | { kind: "absent" }
+  | { kind: "expired" }
+  | { kind: "unavailable"; message: string }
+  | { kind: "read_failed"; message: string };
+
 export function decodePlanProposal(value: unknown): PlanProposal | null {
   const invalid = (): never => { throw new Error("Invalid planning session proposal."); };
   if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
@@ -82,6 +89,66 @@ export function decodePlanProposal(value: unknown): PlanProposal | null {
       requiredCapabilities: capabilities, acceptanceCriteria: criteria };
   });
   return { taskSpecRevision: revision, agentSessionId: session, proposalDigest: digest, steps };
+}
+
+export function decodePlanProposalLookup(
+  value: unknown,
+): { kind: "present"; proposal: PlanProposal } | { kind: "absent" } | { kind: "expired" } {
+  const proposal = decodePlanProposal(value);
+  const state = (value as Record<string, unknown>).proposal_state;
+  if (state === undefined) {
+    return proposal ? { kind: "present", proposal } : { kind: "absent" };
+  }
+  if (state === "PRESENT" && proposal !== null) return { kind: "present", proposal };
+  if (state === "ABSENT" && proposal === null) return { kind: "absent" };
+  if (state === "EXPIRED" && proposal === null) return { kind: "expired" };
+  throw new Error("Invalid planning session proposal state.");
+}
+
+export function normalizePlanProposalLookup(
+  value: PlanProposal | PlanProposalLookupResult | null,
+): PlanProposalLookupResult {
+  if (value === null) return { kind: "absent" };
+  if ("kind" in value) return value;
+  return { kind: "present", proposal: value };
+}
+
+export function proposedPlanStatus(
+  lookup: PlanProposalLookupResult | null,
+  taskSpecRevision: number,
+): { currentProposal: PlanProposal | null; message: string | null; retryable: boolean } {
+  if (!lookup || lookup.kind === "absent") {
+    return { currentProposal: null, message: null, retryable: false };
+  }
+  if (lookup.kind === "expired") {
+    return {
+      currentProposal: null,
+      message: "The staged plan proposal expired. Run Plan with agent to generate a new proposal.",
+      retryable: true,
+    };
+  }
+  if (lookup.kind === "unavailable") {
+    return {
+      currentProposal: null,
+      message: lookup.message || "Proposed plan storage is unavailable on the local Runtime.",
+      retryable: true,
+    };
+  }
+  if (lookup.kind === "read_failed") {
+    return {
+      currentProposal: null,
+      message: lookup.message || "The staged plan proposal could not be read from local storage.",
+      retryable: true,
+    };
+  }
+  if (lookup.proposal.taskSpecRevision !== taskSpecRevision) {
+    return {
+      currentProposal: null,
+      message: "The proposed plan belongs to an earlier or different Task revision.",
+      retryable: true,
+    };
+  }
+  return { currentProposal: lookup.proposal, message: null, retryable: false };
 }
 
 export type ProposedPlanStep = import("./plan-submission.ts").AcceptPlanStepInput;
@@ -234,8 +301,7 @@ export function executionActionAvailability(input: {
           reason: "No proposed plan from a planning session is available to accept.",
         };
       }
-      // submit_task_plan fails closed until the daemon admits planning isolation.
-      return { allowed: false, reason: "Planning isolation admission is unavailable." };
+      return { allowed: true, reason: "" };
     })(),
     prepareIsolation: {
       allowed: input.hasAcceptedPlan && !terminalTask && !attemptActive,
@@ -291,17 +357,49 @@ export type IsolationEnforcementView = {
   resourceLimit: EnforcementDimensionView;
 };
 
+export type IsolationAttestationProjection = {
+  filesystem_enforcement?: string | null;
+  process_tree_enforcement?: string | null;
+  network_enforcement?: string | null;
+  resource_limit_enforcement?: string | null;
+};
+
+/**
+ * Decode enforcement dimensions from a Runtime-local prepare-isolation response.
+ * Returns null if no enforcement fields are present; never invents ENFORCED.
+ */
+export function decodeIsolationAttestation(
+  value: unknown,
+): IsolationAttestationProjection | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const keys = [
+    "filesystem_enforcement",
+    "process_tree_enforcement",
+    "network_enforcement",
+    "resource_limit_enforcement",
+  ] as const;
+  let hasAny = false;
+  const projection: IsolationAttestationProjection = {};
+  for (const key of keys) {
+    const raw = record[key];
+    if (typeof raw === "string") {
+      projection[key] = raw;
+      hasAny = true;
+    } else if (raw === null) {
+      projection[key] = null;
+      hasAny = true;
+    }
+  }
+  return hasAny ? projection : null;
+}
+
 /**
  * Map Runtime-local IsolationAttestation enforcement fields. Absent attestation
  * never invents ENFORCED; unknown/missing values stay UNKNOWN.
  */
 export function isolationEnforcementView(
-  attestation: {
-    filesystem_enforcement?: string | null;
-    process_tree_enforcement?: string | null;
-    network_enforcement?: string | null;
-    resource_limit_enforcement?: string | null;
-  } | null | undefined,
+  attestation: IsolationAttestationProjection | null | undefined,
 ): IsolationEnforcementView {
   const map = (value: string | null | undefined): EnforcementDimensionView => {
     if (value === "ENFORCED" || value === "NOT_ENFORCED") return value;

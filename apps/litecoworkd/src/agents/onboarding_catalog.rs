@@ -44,18 +44,42 @@ pub(crate) struct DiscoveredAgentStatus {
 }
 
 pub(crate) const ONBOARDING_AGENT_CATALOG: &[OnboardingAgentEntry] = &[
-    // --- Recommended (4) ---
+    // --- Recommended (5): V1 First-Release Provider Roster (OpenCode, Codex, Devin, Claude Code, Antigravity) ---
     OnboardingAgentEntry {
         id: "opencode",
         display_name: "OpenCode",
         tier: OnboardingTier::Recommended,
-        summary: "Open-source multi-provider & local Ollama agent (75+ models, native ACP).",
+        summary: "Open-source multi-provider & local Ollama agent (75+ models, native HTTP/SSE + ACP).",
         binaries: &["opencode"],
         acp_command: "opencode",
         acp_args: &["acp"],
         install_windows: "npm install -g @opencode/cli@latest",
         install_unix: "curl -fsSL https://opencode.ai/v2/install | bash",
-        docs_url: "https://opencode.ai/docs",
+        docs_url: "https://opencode.ai/docs/cli/acp/",
+    },
+    OnboardingAgentEntry {
+        id: "codex",
+        display_name: "OpenAI Codex CLI",
+        tier: OnboardingTier::Recommended,
+        summary: "OpenAI's sandboxed coding agent (ChatGPT Plus/Pro OAuth, app-server & ACP).",
+        binaries: &["codex", "codex-acp"],
+        acp_command: "npx",
+        acp_args: &["-y", "@agentclientprotocol/codex-acp"],
+        install_windows: "npm install -g @openai/codex",
+        install_unix: "npm install -g @openai/codex",
+        docs_url: "https://developers.openai.com/codex/cli",
+    },
+    OnboardingAgentEntry {
+        id: "devin",
+        display_name: "Devin CLI",
+        tier: OnboardingTier::Recommended,
+        summary: "Cognition's autonomous software engineering agent (standalone binary, native devin acp).",
+        binaries: &["devin"],
+        acp_command: "devin",
+        acp_args: &["acp"],
+        install_windows: "irm https://cli.devin.ai/install.ps1 | iex",
+        install_unix: "curl -fsSL https://cli.devin.ai/install.sh | bash",
+        docs_url: "https://docs.devin.ai/cli/reference/commands",
     },
     OnboardingAgentEntry {
         id: "claude_code",
@@ -70,21 +94,58 @@ pub(crate) const ONBOARDING_AGENT_CATALOG: &[OnboardingAgentEntry] = &[
         docs_url: "https://docs.anthropic.com/en/docs/claude-code",
     },
     OnboardingAgentEntry {
-        id: "codex",
-        display_name: "OpenAI Codex CLI",
+        id: "antigravity",
+        display_name: "Antigravity CLI",
         tier: OnboardingTier::Recommended,
-        summary: "OpenAI's fast sandboxed coding & productivity agent (uses ChatGPT Plus/Pro sub).",
-        binaries: &["codex", "codex-acp"],
-        acp_command: "npx",
-        acp_args: &["-y", "@agentclientprotocol/codex-acp"],
-        install_windows: "npm install -g @openai/codex",
-        install_unix: "npm install -g @openai/codex",
-        docs_url: "https://github.com/openai/codex",
+        summary: "Google's terminal-first agentic CLI (agy) with built-in ACP server (agy acp).",
+        binaries: &["agy", "antigravity"],
+        acp_command: "agy",
+        acp_args: &["acp"],
+        install_windows: "npm install -g @google/antigravity-cli",
+        install_unix: "npm install -g @google/antigravity-cli",
+        docs_url: "https://antigravity.google/docs/cli/acp/",
+    },
+    // --- More... (9): Verified ACP & Coding CLIs ---
+    OnboardingAgentEntry {
+        id: "cline",
+        display_name: "Cline CLI",
+        tier: OnboardingTier::More,
+        summary: "Open-source Plan/Act coding agent with native ACP (cline --acp) & multi-provider auth.",
+        binaries: &["cline"],
+        acp_command: "cline",
+        acp_args: &["--acp"],
+        install_windows: "npm install -g cline",
+        install_unix: "npm install -g cline",
+        docs_url: "https://docs.cline.bot/usage/acp",
+    },
+    OnboardingAgentEntry {
+        id: "kimi_code",
+        display_name: "Kimi Code CLI",
+        tier: OnboardingTier::More,
+        summary: "Moonshot AI's 1M-context coding agent (standalone binary / npm, native kimi acp).",
+        binaries: &["kimi"],
+        acp_command: "kimi",
+        acp_args: &["acp"],
+        install_windows: "irm https://code.kimi.com/kimi-code/install.ps1 | iex",
+        install_unix: "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash",
+        docs_url: "https://www.kimi.com/code/docs/en/",
+    },
+    OnboardingAgentEntry {
+        id: "muse_code",
+        display_name: "Muse Code",
+        tier: OnboardingTier::More,
+        summary: "Meta's coding agent built for Muse Spark (ACP Registry, native muse acp).",
+        binaries: &["muse"],
+        acp_command: "muse",
+        acp_args: &["acp"],
+        install_windows: "Install via ACP Registry (muse binary)",
+        install_unix: "Install via ACP Registry (./muse acp)",
+        docs_url: "https://zed.dev/acp/agent/muse-code",
     },
     OnboardingAgentEntry {
         id: "copilot",
         display_name: "GitHub Copilot CLI",
-        tier: OnboardingTier::Recommended,
+        tier: OnboardingTier::More,
         summary: "GitHub's native CLI agent with built-in ACP preview & PR workflows.",
         binaries: &["copilot", "github-copilot-cli"],
         acp_command: "copilot",
@@ -92,19 +153,6 @@ pub(crate) const ONBOARDING_AGENT_CATALOG: &[OnboardingAgentEntry] = &[
         install_windows: "winget install GitHub.CopilotCLI",
         install_unix: "npm install -g @github/copilot",
         docs_url: "https://docs.github.com/en/copilot",
-    },
-    // --- More... (7) ---
-    OnboardingAgentEntry {
-        id: "antigravity",
-        display_name: "Antigravity CLI",
-        tier: OnboardingTier::More,
-        summary: "Google's agentic CLI (agy) for documentation-driven & Workspace workflows.",
-        binaries: &["agy", "antigravity"],
-        acp_command: "agy",
-        acp_args: &["acp"],
-        install_windows: "npm install -g @google/antigravity-cli",
-        install_unix: "npm install -g @google/antigravity-cli",
-        docs_url: "https://antigravity.google/docs",
     },
     OnboardingAgentEntry {
         id: "grok_build",
@@ -141,18 +189,6 @@ pub(crate) const ONBOARDING_AGENT_CATALOG: &[OnboardingAgentEntry] = &[
         install_windows: "pip install hermes-agent",
         install_unix: "pip install hermes-agent",
         docs_url: "https://hermes-agent.org",
-    },
-    OnboardingAgentEntry {
-        id: "kimi_code",
-        display_name: "Kimi Code CLI",
-        tier: OnboardingTier::More,
-        summary: "Moonshot AI's 1M+ context CLI agent for deep research & large repos.",
-        binaries: &["kimi"],
-        acp_command: "kimi",
-        acp_args: &["acp"],
-        install_windows: "pip install kimi-cli",
-        install_unix: "pip install kimi-cli",
-        docs_url: "https://kimi.com",
     },
     OnboardingAgentEntry {
         id: "qwen_code",
@@ -242,7 +278,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn onboarding_catalog_has_four_recommended_and_seven_more() {
+    fn onboarding_catalog_has_five_recommended_and_nine_more() {
         let recommended = ONBOARDING_AGENT_CATALOG
             .iter()
             .filter(|e| e.tier == OnboardingTier::Recommended)
@@ -251,8 +287,8 @@ mod tests {
             .iter()
             .filter(|e| e.tier == OnboardingTier::More)
             .count();
-        assert_eq!(recommended, 4);
-        assert_eq!(more, 7);
+        assert_eq!(recommended, 5);
+        assert_eq!(more, 9);
         for entry in ONBOARDING_AGENT_CATALOG {
             assert!(!entry.binaries.is_empty());
             assert!(!entry.install_windows.is_empty());

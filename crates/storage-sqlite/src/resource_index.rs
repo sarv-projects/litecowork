@@ -938,7 +938,7 @@ fn map_index_database_error(error: rusqlite::Error) -> StoreError {
     StoreError::Database(error.to_string())
 }
 
-fn unique_terms(text: &str, maximum: usize) -> BTreeSet<String> {
+pub(crate) fn unique_terms(text: &str, maximum: usize) -> BTreeSet<String> {
     let mut terms = BTreeSet::new();
     let mut current = String::new();
     let mut too_long = false;

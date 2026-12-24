@@ -215,3 +215,10 @@ The [Desktop Reference Implementation Audit](DESKTOP-REFERENCE-IMPLEMENTATION-AU
 ## Personal work review (2026-12-12)
 
 Bind decisions to the exact reviewed payload and recheck before dispatch. Reconcile unknown outcomes before retries. Notification delivery never grants authority. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.
+
+## Crash-Recovery Journal, Cancel-Before-Replace & Rollback (2026-12-18 — P0/P1 TARGET)
+
+- **Crash-Recovered Prompt Hold (`effect_journal`):** On daemon restart, any in-flight `effect_journal` row in `RUNNING` transitions deterministically to `UNCERTAIN`, and recovered uncompleted user prompts enter `HELD` (`restart_held_turns`) for explicit human review rather than blind auto-replay.
+- **Cancel-Before-Replace & `AbortCause`:** `turn_cancelled` commits durably before pipe closure and process-tree kill. First-initiator-wins `AbortCause` prevents a subsequent transport EOF or timeout from overwriting a user-initiated cancel.
+- **Atomic Self-Update Rollback:** Before applying a binary update, `litecoworkd` takes an atomic SQLite snapshot; a crash or failed readiness probe on first boot restores both binary and database state automatically.
+- **Zero-Touch Checkpoint Pre-Restore Backup:** Rewinding a Git checkpoint (`refs/litecowork/checkpoints/<task_id>/<seq>`) first captures an automatic pre-restore backup ref and refuses destructive overwrite if disk digests diverged from `post_digest` (`ERR_EXTERNAL_EDIT_CONFLICT`).

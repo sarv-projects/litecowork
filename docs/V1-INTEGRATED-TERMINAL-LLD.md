@@ -179,3 +179,12 @@ Return requires explicit confirmation, new epoch, current admitted Attempt/grant
 ### Verification and open gates
 
 Add default-resolution fixtures for missing/replaced profiles and distinct Runtime/OS; shell-specific no-startup probes; same-key and conflicting replay; two windows racing stdin; takeover before/after write; input sequence duplication; partial-line Return; foreground-process ambiguity; OS process crash; output backpressure independent of takeover; Unicode/IME/paste/focus escape; hide/tab/Canvas switch; and stop/restart. Run real packaged PTY/ConPTY and admitted provider tests per native OS. No new source behavior or qualification is claimed here. Feature 008 tasks T22/T23/T26/T27 own review, promotion, implementation and evidence.
+
+## Detached Rust PTY-Holder, Modern ConPTY & OSC 7501 Status (2026-12-18 — P1 TARGET)
+
+100% BYOA-compatible host terminal upgrades:
+
+- **Detached PTY-Holder Process:** Re-parented Rust PTY worker that survives `litecoworkd` restarts, communicating over binary framed IPC (`[4-byte LE len][1-byte tag]`) with DEC private mode replay (`?2026` synchronized output frame-hold) and cloned master fd to avoid `portable-pty` Drop-EOF.
+- **Bundled Modern Windows ConPTY:** Ship modern `conpty.dll` + `OpenConsole.exe` alongside the Windows package, paired with `StartupVtScanner` (`100 ms` settle window so `pwsh` Ctrl+C and initial VT queries never corrupt startup output).
+- **`xterm.js` Reply-Storm Protection:** Enforce a single `queryResponseOwner` per PTY session plus 1-frame ACK flow control so multiple mounted panes or reconnected windows never trigger duplicate terminal query replies.
+- **OSC 7501 Structured PTY Status:** Streaming `ESC ] 7501 ; key=value ST` parser surfacing structured terminal/agent status hints as display metadata (never bypassing authoritative Task/Attempt status arbitration).

@@ -173,8 +173,26 @@ def router_function_names(source: str) -> set[str]:
     return names
 
 
-def router_closure(path: Path, start_functions: list[str]) -> list[dict[str, str]]:
+def read_rust_with_includes(path: Path, seen: set[Path] | None = None) -> str:
+    resolved = path.resolve()
+    visited = set() if seen is None else seen
+    if resolved in visited:
+        return ""
+    visited.add(resolved)
     source = path.read_text(encoding="utf-8")
+
+    def _replace(match: re.Match[str]) -> str:
+        rel = match.group(1)
+        inc = path.parent / rel
+        if inc.is_file():
+            return read_rust_with_includes(inc, visited)
+        return match.group(0)
+
+    return re.sub(r'\binclude!\(\s*"([^"]+)"\s*\)\s*;?', _replace, source)
+
+
+def router_closure(path: Path, start_functions: list[str]) -> list[dict[str, str]]:
+    source = read_rust_with_includes(path)
     router_names = router_function_names(source)
     pending = list(start_functions)
     visited: set[str] = set()
@@ -199,7 +217,7 @@ def router_closure(path: Path, start_functions: list[str]) -> list[dict[str, str
 
 def composed_route_builders() -> list[tuple[Path, list[str]]]:
     operator_path = DAEMON / "operator.rs"
-    operator_source = operator_path.read_text(encoding="utf-8")
+    operator_source = read_rust_with_includes(operator_path)
     root_body = function_body(operator_source, "build_operator_router")
     builders: list[tuple[Path, list[str]]] = [(operator_path, ["build_operator_router"])]
 

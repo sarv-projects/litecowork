@@ -1,7 +1,9 @@
 {
   "documents_read": 416,
-  "lines_read": 91878,
-  "sha256_document_index": "9b77c234befebe2067e28fd653ea4ae7f1aaafd11c9002de8b86c0f09848398e",
+  "lines_read": 92122,
+  "sha256_document_index": "07345132c174a21c8c53f8eff00f05d262292bd165be3a496471a7ddd934554f",
   "contract_assertions": 36,
-  "issues": []
+  "issues": [
+    "SERVED INVENTORY count drift: (211, 6, 43), expected (206, 5, 43)"
+  ]
 }

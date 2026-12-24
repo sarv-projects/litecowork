@@ -19,6 +19,40 @@ mod task_attempt_service;
 mod conversation_purge_worker;
 mod task_control_service;
 mod task_effect_reconciler;
+#[allow(dead_code)]
+mod pty_holder;
+#[allow(dead_code)]
+mod redaction;
+#[allow(dead_code)]
+mod resource_lock_pool;
+#[allow(dead_code)]
+mod sealed_secrets;
+#[allow(dead_code)]
+mod secret_exec;
+#[allow(dead_code)]
+mod security_hardening;
+#[allow(dead_code)]
+mod shell_ast_guard;
+#[allow(dead_code)]
+mod skill_trust_gate;
+#[allow(dead_code)]
+mod watch_brief;
+#[allow(dead_code)]
+mod wave5_controls;
+#[allow(dead_code)]
+mod autopilot_eval;
+#[allow(dead_code)]
+mod mcp_ui_gateway;
+#[allow(dead_code)]
+mod platform_mesh;
+#[allow(dead_code)]
+mod quota_model_ladder;
+#[allow(dead_code)]
+mod relay_handoff;
+#[allow(dead_code)]
+mod review_checkpoints;
+#[allow(dead_code)]
+mod worktree_checkpoint;
 // Browser input control and profile/consent policy. Compiled but not wired: no
 // Operator route, provider, or Chrome process is connected yet.
 #[allow(dead_code)]
@@ -77,8 +111,59 @@ use std::{path::PathBuf, process::ExitCode};
 
 const HELP: &str = "litecoworkd — LiteCowork local Runtime\n\nUSAGE:\n    litecoworkd [--help | --version]\n    litecoworkd run --data-dir <private-directory>\n    litecoworkd status --data-dir <private-directory>\n    litecoworkd self-test-state-directory\n    litecoworkd backup <create|verify|restore|upgrade-check> [options]\n\n`run` starts the local daemon, acquires the single-instance lock, opens durable storage,\nand serves the local Operator API over OS-authenticated local IPC on supported platforms.\nWorkspace creation is idempotent per local Principal and request key. A configured native Conversation adapter may dispatch a normal Conversation turn; this is separate from managed Task execution. Runtime READY reports startup and recovery health only. Task planning, Attempt admission, mediated Effect execution and completion verification are not available in this build, so a READY Runtime does not imply that Tasks can execute. The Runtime is DEGRADED only when a startup or recovery blocker is present. SIGINT/SIGTERM are process-supervisor shutdown signals; the authenticated Operator stop route (POST /v1/runtime-lifecycle/stop) enters the same bounded drain after its preview gate passes.\n\n`self-test-state-directory` creates a temporary directory and file, checks their local privacy controls, removes them, and prints only boolean results. It never reads or changes the configured Runtime data directory.\n\n`backup` is the local recovery surface. Run `litecoworkd backup --help` for its options. A backup\ncontainer is encrypted with an operator supplied passphrase; the passphrase is never written to the\narchive, to the archive name, or to a log line.\n";
 
+/// Installs a dual-write synchronous panic hook (Phase A4) that flushes crash
+/// diagnostics to both stderr and a synchronous on-disk panic log before exit,
+/// preventing silent `0xc0000409` / abort log drops on Windows.
+fn install_dual_write_panic_hook(panic_log_path: Option<PathBuf>) {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write as _;
+        let location = info
+            .location()
+            .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+            .unwrap_or_else(|| "<unknown>".to_owned());
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<non-string panic payload>".to_owned()
+        };
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let report = format!(
+            "[litecoworkd panic] pid={} location={} message={}\n{}\n",
+            std::process::id(),
+            location,
+            payload,
+            backtrace
+        );
+        let _ = std::io::stderr().write_all(report.as_bytes());
+        let _ = std::io::stderr().flush();
+        let target_path = panic_log_path
+            .clone()
+            .unwrap_or_else(|| std::env::temp_dir().join("litecoworkd-panic.log"));
+        if let Some(parent) = target_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&target_path)
+        {
+            let _ = file.write_all(report.as_bytes());
+            let _ = file.sync_all();
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let panic_log_path = args
+        .windows(2)
+        .find(|w| w[0] == "--data-dir")
+        .map(|w| PathBuf::from(&w[1]).join("logs").join("litecoworkd-panic.log"));
+    install_dual_write_panic_hook(panic_log_path);
 
     if args.is_empty() || args.as_slice() == ["--help"] || args.as_slice() == ["-h"] {
         print!("{HELP}");

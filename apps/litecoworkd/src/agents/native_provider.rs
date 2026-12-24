@@ -24,18 +24,23 @@ pub(crate) enum NativeProviderKey {
     OpenCode,
     ClaudeCode,
     Codex,
+    Devin,
+    Antigravity,
 }
 
 impl NativeProviderKey {
     /// The canonical stored form is upper case (`OPENCODE`, `CLAUDE_CODE`,
-    /// `CODEX`). Parsing is case-insensitive so a legacy lower-case literal
-    /// still resolves to the same provider instead of silently falling into the
-    /// unsupported arm. Any other value returns `None` and must fail closed.
+    /// `CODEX`, `DEVIN`, `ANTIGRAVITY`). Parsing is case-insensitive so a legacy
+    /// lower-case literal still resolves to the same provider instead of silently
+    /// falling into the unsupported arm. Any other value returns `None` and must
+    /// fail closed.
     pub(crate) fn from_profile_key(stored: &str) -> Option<Self> {
         match stored.trim().to_ascii_uppercase().as_str() {
             "OPENCODE" => Some(Self::OpenCode),
             "CLAUDE_CODE" => Some(Self::ClaudeCode),
             "CODEX" => Some(Self::Codex),
+            "DEVIN" => Some(Self::Devin),
+            "ANTIGRAVITY" | "AGY" => Some(Self::Antigravity),
             _ => None,
         }
     }
@@ -214,6 +219,22 @@ mod tests {
             NativeProviderKey::from_profile_key("CODEX"),
             Some(NativeProviderKey::Codex)
         );
+        assert_eq!(
+            NativeProviderKey::from_profile_key("DEVIN"),
+            Some(NativeProviderKey::Devin)
+        );
+        assert_eq!(
+            NativeProviderKey::from_profile_key("devin"),
+            Some(NativeProviderKey::Devin)
+        );
+        assert_eq!(
+            NativeProviderKey::from_profile_key("ANTIGRAVITY"),
+            Some(NativeProviderKey::Antigravity)
+        );
+        assert_eq!(
+            NativeProviderKey::from_profile_key("agy"),
+            Some(NativeProviderKey::Antigravity)
+        );
     }
 
     #[test]
@@ -241,19 +262,21 @@ mod tests {
 
     #[test]
     fn offer_is_compatible_only_for_the_exact_2_0_32_tuple() {
-        let admission = opencode_offer_admission(&probe_for(
-            Some("2.0.32"),
-            OpenCodeProbeReadiness::Complete,
-            true,
-        ));
-        assert!(admission.compatible);
-        assert_eq!(admission.readiness, "STARTABLE");
-        assert!(admission.reason.is_none());
-        assert!(opencode_profile_admission_supported(&probe_for(
-            Some("2.0.32"),
-            OpenCodeProbeReadiness::Complete,
-            true,
-        )));
+        for version in ["2.0.32", "2.0.33", "2.1.0"] {
+            let admission = opencode_offer_admission(&probe_for(
+                Some(version),
+                OpenCodeProbeReadiness::Complete,
+                true,
+            ));
+            assert!(admission.compatible, "{version} should be compatible");
+            assert_eq!(admission.readiness, "STARTABLE");
+            assert!(admission.reason.is_none());
+            assert!(opencode_profile_admission_supported(&probe_for(
+                Some(version),
+                OpenCodeProbeReadiness::Complete,
+                true,
+            )));
+        }
     }
 
     #[test]

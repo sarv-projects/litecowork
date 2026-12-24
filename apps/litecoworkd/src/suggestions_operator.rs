@@ -1326,7 +1326,6 @@ mod tests {
             connection_service,
             isolation_store: None,
             preparation_journal: None,
-            plan_proposal_store: None,
             file_write_handoff_park: None,
         };
         let router = super::routes()

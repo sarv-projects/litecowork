@@ -186,3 +186,63 @@ fn stage_rejects_invalid_digest_empty_steps_and_wrong_workspace_task() {
     );
     tx.rollback().expect("rollback");
 }
+
+#[test]
+fn p1_02_inspect_distinguishes_present_absent_expired_and_corrupt() {
+    use super::pending_plan_proposals::{PendingPlanProposalLookup, inspect_pending_plan_proposal_tx};
+    let mut conn = migrated_connection();
+
+    // Absent when no proposal staged
+    let tx = conn.transaction().expect("tx");
+    assert_eq!(
+        inspect_pending_plan_proposal_tx(&tx, WS, TASK, 1_500).expect("absent"),
+        PendingPlanProposalLookup::Absent
+    );
+    tx.commit().expect("commit");
+
+    // Present when staged and unexpired; Expired once past expires_at_ms
+    let tx = conn.transaction().expect("tx");
+    let staged = sample();
+    super::pending_plan_proposals::stage_pending_plan_proposal_tx(&tx, &staged).expect("stage");
+    match inspect_pending_plan_proposal_tx(&tx, WS, TASK, 1_500).expect("present") {
+        PendingPlanProposalLookup::Present(record) => {
+            assert_eq!(record.proposal_digest, staged.proposal_digest);
+        }
+        other => panic!("expected Present, got {other:?}"),
+    }
+    assert_eq!(
+        inspect_pending_plan_proposal_tx(&tx, WS, TASK, staged.expires_at_ms + 1)
+            .expect("expired"),
+        PendingPlanProposalLookup::Expired
+    );
+    tx.commit().expect("commit");
+
+    // Corrupt JSON payload surfaces StoreError::Integrity rather than Absent
+    // (drop immutability trigger on the test DB to simulate on-disk corruption)
+    let triggers: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'pending_plan_proposals'")
+            .expect("list triggers");
+        stmt.query_map([], |row| row.get::<_, String>(0))
+            .expect("query triggers")
+            .map(|r| r.expect("trigger name"))
+            .collect()
+    };
+    for trigger in triggers {
+        conn.execute(&format!("DROP TRIGGER \"{trigger}\""), [])
+            .expect("drop trigger");
+    }
+    conn.execute(
+        "UPDATE pending_plan_proposals SET steps_json = '{not-json' WHERE workspace_id = ?1 AND task_id = ?2",
+        rusqlite::params![WS, TASK],
+    )
+    .expect("corrupt row");
+    let tx = conn.transaction().expect("tx");
+    let err = inspect_pending_plan_proposal_tx(&tx, WS, TASK, 1_500)
+        .expect_err("corrupt payload must fail");
+    assert!(
+        matches!(err, storage_core::StoreError::Integrity(_) | storage_core::StoreError::Invalid(_)),
+        "expected Integrity/Invalid error, got {err:?}"
+    );
+    tx.rollback().expect("rollback");
+}

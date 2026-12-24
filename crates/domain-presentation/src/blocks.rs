@@ -303,7 +303,10 @@ fn validate_metric(block: &Value, semantic_text: &str) -> Result<(), ValidationE
             "metric summary must repeat a safe semantic line",
         ));
     }
-    let binding = bound_table(block.get("binding").unwrap(), semantic_text, "table_slice")?;
+    let binding_value = block
+        .get("binding")
+        .ok_or(ValidationError::Invalid("metric binding required"))?;
+    let binding = bound_table(binding_value, semantic_text, "table_slice")?;
     let table = parse_exact_table(binding)?;
     let row_index = index(&block["binding"]["row_index"], table.rows.len())?;
     let column_index = index(&block["binding"]["column_index"], table.headers.len())?;
@@ -346,7 +349,9 @@ fn validate_chart(block: &Value, semantic_text: &str) -> Result<(), ValidationEr
             "chart summary must repeat a semantic line",
         ));
     }
-    let binding = block.get("binding").unwrap();
+    let binding = block
+        .get("binding")
+        .ok_or(ValidationError::Invalid("chart binding required"))?;
     let table_text = bound_table_slice(binding, semantic_text, "semantic_table_slice")?;
     let table = parse_exact_table(table_text)?;
     if table.rows.len() < 2 || table.rows.len() > 60 {
@@ -522,7 +527,10 @@ fn validate_calculator(block: &Value, semantic_text: &str) -> Result<(), Validat
                 "calculator label must repeat a semantic table label or line",
             ));
         }
-        let initial = bound_finite_cell(input.get("binding").unwrap(), semantic_text)?;
+        let input_binding = input
+            .get("binding")
+            .ok_or(ValidationError::Invalid("calculator input binding required"))?;
+        let initial = bound_finite_cell(input_binding, semantic_text)?;
         let minimum = finite_number(&input["min_value"])?;
         let maximum = finite_number(&input["max_value"])?;
         let step = finite_number(&input["step"])?;

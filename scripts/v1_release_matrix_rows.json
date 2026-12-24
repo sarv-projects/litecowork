@@ -34,7 +34,11 @@
   ],
   "later_rows": [
     {"row_id": "windows-x64-claude-code", "state": "NOT_RUN", "reason": "Claude Code row is declared after the first two rows qualify"},
-    {"row_id": "linux-x64-claude-code", "state": "NOT_RUN", "reason": "Claude Code row is declared after the first two rows qualify"}
+    {"row_id": "linux-x64-claude-code", "state": "NOT_RUN", "reason": "Claude Code row is declared after the first two rows qualify"},
+    {"row_id": "windows-x64-codex", "state": "NOT_RUN", "reason": "Codex ACP/App-Server row is declared after the first two rows qualify"},
+    {"row_id": "linux-x64-codex", "state": "NOT_RUN", "reason": "Codex ACP/App-Server row is declared after the first two rows qualify"},
+    {"row_id": "windows-x64-antigravity", "state": "NOT_RUN", "reason": "Antigravity CLI (agy acp) row is declared after the first two rows qualify"},
+    {"row_id": "linux-x64-antigravity", "state": "NOT_RUN", "reason": "Antigravity CLI (agy acp) row is declared after the first two rows qualify"}
   ],
   "unavailable_cells": {
     "windows-x64-opencode-v2.0.32": {

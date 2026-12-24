@@ -1117,7 +1117,7 @@ async function runConversationChecks() {
   await typeInputValue(".composer-textarea", "Explain the project plan in plain language");
   assert.equal(await evaluate("document.querySelector('.conversation-empty-state button') === null"), true, "the ready empty state does not route a user into an unrelated setup action");
   await clickButtonContaining(["settings"]);
-  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'Settings'"), "normal navigation opens Settings");
+  await waitFor(() => evaluate("document.querySelector('.breadcrumbs strong')?.textContent === 'Settings' && document.querySelector('.composer-textarea') === null"), "normal navigation opens Settings and unmounts the composer");
   assert.equal(await evaluate("document.querySelector('.composer-textarea') === null"), true, "the composer unmounts while Settings is open");
   await clickButtonContaining(["new chat"]);
   await waitFor(() => evaluate("document.querySelector('.composer-textarea')?.value === 'Explain the project plan in plain language'"), "draft restored after Settings navigation");

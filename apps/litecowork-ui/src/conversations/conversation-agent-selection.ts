@@ -10,13 +10,28 @@ export type ConversationAgentProfileOption = {
   agentProfileId: string;
   displayName: string;
   providerKey: string;
+  /**
+   * Authoritative execution-eligibility projection when supplied by the
+   * Runtime/catalog. Falls back to the pinned OpenCode dispatch arm when omitted.
+   */
+  executionEligible?: boolean;
+  /** Optional explanation when this profile cannot execute Conversation turns. */
+  unavailableReason?: string | null;
 };
 
 export type ConversationAgentChoice = {
   agentBindingId: string;
   label: string;
   selectable: boolean;
+  unavailableReason?: string;
 };
+
+function isProfileExecutionEligible(profile: ConversationAgentProfileOption): boolean {
+  if (typeof profile.executionEligible === "boolean") {
+    return profile.executionEligible;
+  }
+  return profile.providerKey.trim().toUpperCase() === "OPENCODE";
+}
 
 /** Only current-workspace bindings that can lead a Conversation are selectable. */
 export function buildConversationAgentChoices(
@@ -25,15 +40,13 @@ export function buildConversationAgentChoices(
   profiles: readonly ConversationAgentProfileOption[],
   currentBindingId: string | null,
 ): ConversationAgentChoice[] {
+  const profilesById = new Map(profiles.map(profile => [profile.agentProfileId, profile]));
   const profileNames = new Map(profiles.map(profile => [
     profile.agentProfileId,
     profile.displayName.trim(),
   ]));
-  // The current Conversation supervisor has a native dispatch arm only for
-  // OpenCode. Catalog presence or a lead-eligible binding alone is not proof
-  // that this Runtime can execute a turn.
   const dispatchableProfileIds = new Set(profiles
-    .filter(profile => profile.providerKey.trim().toUpperCase() === "OPENCODE")
+    .filter(isProfileExecutionEligible)
     .map(profile => profile.agentProfileId));
   const seenBindingIds = new Set<string>();
   const eligible = bindings.filter(binding => {
@@ -51,7 +64,7 @@ export function buildConversationAgentChoices(
   );
   const nameCounts = new Map<string, number>();
   for (const name of baseNames) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-  const choices = eligible.map((binding, index) => {
+  const choices: ConversationAgentChoice[] = eligible.map((binding, index) => {
     const name = baseNames[index]!;
     return {
       agentBindingId: binding.agentBindingId,
@@ -60,10 +73,14 @@ export function buildConversationAgentChoices(
     };
   });
   if (currentBindingId && !eligible.some(binding => binding.agentBindingId === currentBindingId)) {
+    const currentBinding = bindings.find(binding => binding.agentBindingId === currentBindingId);
+    const currentProfile = currentBinding ? profilesById.get(currentBinding.agentProfileId) : undefined;
+    const reason = currentProfile?.unavailableReason?.trim();
     choices.push({
       agentBindingId: currentBindingId,
       label: "Unavailable selected agent",
       selectable: false,
+      ...(reason ? { unavailableReason: reason } : {}),
     });
   }
   return choices.sort((left, right) => left.label.localeCompare(right.label));

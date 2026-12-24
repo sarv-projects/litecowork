@@ -8,9 +8,7 @@
 //! Started at Runtime startup; content never appears in logs (ids only).
 
 use std::time::Duration;
-use storage_core::{
-    ConversationPurgeStore, EventDraft, StoreError,
-};
+use storage_core::{ConversationPurgeStore, ConversationSearchStore, EventDraft, StoreError};
 use storage_sqlite::SqliteWorkspaceStore;
 
 const PURGE_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -37,6 +35,24 @@ pub(crate) fn run_conversation_purge_once(
     runtime_id: &str,
 ) -> Result<usize, StoreError> {
     let purge_store = storage_sqlite::SqliteConversationStore::new(store.clone());
+    // 014-T04: keep conversation search indexes backfilled across all workspaces.
+    match store.list_workspaces() {
+        Ok(workspaces) => {
+            for workspace in &workspaces {
+                if let Err(error) = purge_store
+                    .backfill_conversation_search_index(&workspace.workspace_id, &canonical_now())
+                {
+                    eprintln!(
+                        "conversation_purge_worker: search backfill failed for workspace_id={}: {error}",
+                        workspace.workspace_id
+                    );
+                }
+            }
+        }
+        Err(error) => {
+            eprintln!("conversation_purge_worker: failed to list workspaces for search backfill: {error}");
+        }
+    }
     let pending = purge_store.list_pending_conversation_purges(PURGE_BATCH_LIMIT)?;
     let mut completed = 0usize;
     for purge in pending {

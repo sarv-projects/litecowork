@@ -19,9 +19,12 @@ impl axum::extract::FromRef<ApiState> for TaskControlApiState {
             store: state.store.clone(),
             principal_id: state.principal_id.clone(),
             runtime_id: state.runtime_id.clone(),
-            service: std::sync::Arc::new(crate::task_control_service::TaskControlService::new(
-                state.store.clone(),
-            )),
+            service: std::sync::Arc::new(
+                crate::task_control_service::TaskControlService::with_stop_registry(
+                    state.store.clone(),
+                    state.supervisor.attempt_stop_registry(),
+                ),
+            ),
         }
     }
 }
@@ -86,6 +89,21 @@ fn control_error(error: StoreError) -> Response {
         }
         StoreError::Invalid(message) if message == "TASK_PAUSE_UNSAFE" => {
             operator_error(StatusCode::CONFLICT, "TASK_PAUSE_UNSAFE", "Task pause is unsafe at the current boundary")
+        }
+        StoreError::Invalid(message) if message == "WORKSPACE_ARCHIVED" => {
+            operator_error(StatusCode::CONFLICT, "WORKSPACE_ARCHIVED", "Workspace is not active and cannot resume Tasks")
+        }
+        StoreError::Invalid(message) if message == "COWORKER_PAUSED" => {
+            operator_error(StatusCode::CONFLICT, "COWORKER_PAUSED", "Origin Coworker is paused and cannot resume this Task")
+        }
+        StoreError::Invalid(message) if message == "COWORKER_ARCHIVED" => {
+            operator_error(StatusCode::CONFLICT, "COWORKER_ARCHIVED", "Origin Coworker is archived and cannot resume this Task")
+        }
+        StoreError::Invalid(message) if message == "RESUME_CONTEXT_DRIFT" => {
+            operator_error(StatusCode::CONFLICT, "RESUME_CONTEXT_DRIFT", "Task context changed while paused and must be reconciled before resuming")
+        }
+        StoreError::Invalid(message) if message == "RESUME_POSTURE_UNAVAILABLE" => {
+            operator_error(StatusCode::CONFLICT, "RESUME_POSTURE_UNAVAILABLE", "Task lead agent binding or effective posture is unavailable")
         }
         StoreError::Conflict { .. } => operator_error(
             StatusCode::PRECONDITION_FAILED,
@@ -404,7 +422,6 @@ mod tests {
                 connection_service: crate::operator::connection_service_for_store(&store),
                 isolation_store: None,
                 preparation_journal: None,
-                plan_proposal_store: None,
                 file_write_handoff_park: None,
                 store,
                 principal_id: OWNER.to_owned(),
@@ -607,6 +624,93 @@ mod tests {
             .expect("cancel settlement row exists");
         assert_eq!(settled.kind, storage_core::TaskControlKind::Cancel);
         assert_eq!(settled.status, storage_core::TaskControlRequestStatus::Settled);
+    }
+
+    #[tokio::test]
+    async fn resume_blocks_when_lead_binding_disabled_or_workspace_archived() {
+        let (state, directory, _shutdown) = test_state();
+        let app = routes().with_state(state.clone());
+        let (status, _) = call(app.clone(), "/v1/tasks/task-ctl-route/pause", 1, "pause-d28-1").await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(task_status_version(&state.store), ("PAUSED".to_owned(), 3));
+
+        // Disable the pinned lead AgentBinding while paused -> Delta28 must fail closed.
+        let database = directory.path().join("state.sqlite3");
+        {
+            let connection = Connection::open(&database).expect("open sqlite");
+            connection
+                .execute(
+                    "UPDATE agent_bindings SET enabled = 0 WHERE agent_binding_id = ?1",
+                    [BINDING],
+                )
+                .expect("disable lead binding");
+        }
+        let (status, body) = call(app.clone(), "/v1/tasks/task-ctl-route/resume", 3, "resume-d28-disabled").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "RESUME_POSTURE_UNAVAILABLE");
+        assert_eq!(task_status_version(&state.store), ("PAUSED".to_owned(), 3));
+
+        // Re-enable binding, then archive the Workspace -> Delta28 must fail closed.
+        {
+            let connection = Connection::open(&database).expect("open sqlite");
+            connection
+                .execute(
+                    "UPDATE agent_bindings SET enabled = 1 WHERE agent_binding_id = ?1",
+                    [BINDING],
+                )
+                .expect("re-enable lead binding");
+            connection
+                .execute(
+                    "UPDATE workspaces SET status = 'ARCHIVED' WHERE workspace_id = ?1",
+                    [WORKSPACE],
+                )
+                .expect("archive workspace");
+        }
+        let (status, body) = call(app.clone(), "/v1/tasks/task-ctl-route/resume", 3, "resume-d28-archived").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "WORKSPACE_ARCHIVED");
+        assert_eq!(task_status_version(&state.store), ("PAUSED".to_owned(), 3));
+
+        // Restore active Workspace -> resume succeeds cleanly.
+        {
+            let connection = Connection::open(&database).expect("open sqlite");
+            connection
+                .execute(
+                    "UPDATE workspaces SET status = 'ACTIVE' WHERE workspace_id = ?1",
+                    [WORKSPACE],
+                )
+                .expect("restore workspace");
+        }
+        let (status, body) = call(app, "/v1/tasks/task-ctl-route/resume", 3, "resume-d28-ok").await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(task_status_version(&state.store), ("READY".to_owned(), 4));
+    }
+
+    #[tokio::test]
+    async fn resume_blocks_when_task_spec_drifted_while_paused() {
+        let (state, _directory, _shutdown) = test_state();
+        let app = routes().with_state(state.clone());
+        let (status, _) = call(app.clone(), "/v1/tasks/task-ctl-route/pause", 1, "pause-d28-drift").await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(task_status_version(&state.store), ("PAUSED".to_owned(), 3));
+
+        // Steer a TaskSpec revision change while paused -> bumps spec_revision 1 -> 2 and version 3 -> 4.
+        let (status, body) = call_json(
+            app.clone(),
+            "/v1/tasks/task-ctl-route/steering",
+            3,
+            "steer-d28-while-paused",
+            "{\"message\":\"revise scope while paused\",\"classification\":\"TASK_SPEC_CHANGE\",\"expected_task_spec_revision\":1}",
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        assert_eq!(task_status_version(&state.store), ("PAUSED".to_owned(), 4));
+
+        // Attempting to resume against the pre-drift ResumePacket must fail closed with RESUME_CONTEXT_DRIFT.
+        let (status, body) = call(app, "/v1/tasks/task-ctl-route/resume", 4, "resume-d28-drift").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(body["code"], "RESUME_CONTEXT_DRIFT");
+        assert_eq!(task_status_version(&state.store), ("PAUSED".to_owned(), 4));
     }
 
 }

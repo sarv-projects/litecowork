@@ -88,7 +88,7 @@ export function RecentPreviewSidebar({
   const items = workspaceSelected && runtimeReady
     ? mergeRecentItems(states.flatMap(state => state.status === "READY" ? state.firstPageItems : []), workspaceId).slice(0, 10)
     : [];
-  const partialMessage = "Some recent-work sources are unavailable or still loading. Available items are shown below.";
+  const failedKeys = keys.filter(key => sources[key].status === "FAILED");
   return <section className="recents-sidebar" aria-label="Recents preview">
     <div className="recents-sidebar-heading">
       <button type="button" className="sidebar-section-label recents-view-all" aria-current={selected ? "page" : undefined} onClick={onViewAll}>Recents</button>
@@ -98,26 +98,19 @@ export function RecentPreviewSidebar({
     {!workspaceSelected ? <p className="recents-sidebar-note" role="status">Select a Workspace to view recent work.</p>
       : !runtimeReady ? <p className="recents-sidebar-note" role="status">Start the local Runtime to load recent work.</p>
       : items.length === 0 && (status === "LOADING" || status === "IDLE") ? <p className="recents-sidebar-note" role="status">Loading recent work…</p>
-      : items.length === 0 && status === "EMPTY" ? <p className="recents-sidebar-note" role="status">No recent work yet.</p>
+      : items.length === 0 && (status === "EMPTY" || status === "PARTIAL") ? <p className="recents-sidebar-note" role="status">No recent work yet.</p>
       : items.length === 0 && status === "FAILED" ? <p className="recents-sidebar-note" role="alert">Recent work could not be loaded.</p>
-      : status === "PARTIAL" ? <>
-        <p className="recents-sidebar-note" role="status">{partialMessage}</p>
-        {items.length === 0
-          ? <p className="recents-sidebar-note" role="status">No available recent items yet. Retry an unavailable source below.</p>
-          : <ul className="recents-sidebar-list" aria-live="polite">{items.map(item => <li key={`${item.kind}:${item.id}`}>
-            <button type="button" className="recents-sidebar-item" title={item.label} disabled={openingKey === `${item.kind}:${item.id}`} onClick={() => onOpen(item)}>
-              <span className="recents-sidebar-kind" aria-hidden="true">{kindLabel(item.kind).slice(0, 1)}</span>
-              <span>{item.label}</span>
-            </button>
-          </li>)}</ul>}
-      </>
       : <ul className="recents-sidebar-list" aria-live="polite">{items.map(item => <li key={`${item.kind}:${item.id}`}>
         <button type="button" className="recents-sidebar-item" title={item.label} disabled={openingKey === `${item.kind}:${item.id}`} onClick={() => onOpen(item)}>
           <span className="recents-sidebar-kind" aria-hidden="true">{kindLabel(item.kind).slice(0, 1)}</span>
           <span>{item.label}</span>
         </button>
       </li>)}</ul>}
-    {workspaceSelected && runtimeReady && keys.filter(key => sources[key].status === "FAILED").map(key => <button key={key} className="recents-source-retry" type="button" onClick={() => onRetry(key)}>Retry {SOURCE_LABELS[key]}</button>)}
+    {workspaceSelected && runtimeReady && failedKeys.length > 0 && failedKeys.length < keys.length && (
+      <div className="recents-sidebar-retry-row">
+        {failedKeys.map(key => <button key={key} className="recents-source-retry" type="button" onClick={() => onRetry(key)}>Retry {SOURCE_LABELS[key]}</button>)}
+      </div>
+    )}
   </section>;
 }
 

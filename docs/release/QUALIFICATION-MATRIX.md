@@ -84,3 +84,7 @@ linux Ubuntu 24.04 x86_64, WebKitGTK, opencode 2.0.32, auth user-configured, pro
 - macos/aarch64: UNSUPPORTED. No macOS row in V1.
 - windows-x64-claude-code: NOT_RUN. Claude Code row is declared after the first two rows qualify.
 - linux-x64-claude-code: NOT_RUN. Claude Code row is declared after the first two rows qualify.
+- windows-x64-codex: NOT_RUN. Codex ACP/App-Server row is declared after the first two rows qualify.
+- linux-x64-codex: NOT_RUN. Codex ACP/App-Server row is declared after the first two rows qualify.
+- windows-x64-antigravity: NOT_RUN. Antigravity CLI (agy acp) row is declared after the first two rows qualify.
+- linux-x64-antigravity: NOT_RUN. Antigravity CLI (agy acp) row is declared after the first two rows qualify.

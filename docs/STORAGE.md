@@ -1521,3 +1521,14 @@ daemon restart.
 ## V1 detailed design integration — 2026-10-12
 
 For newly promoted V1 browser/agent/composer/automation operations, use current transaction/outbox/version guarantees. In-flight UI draft or cached browser frame cannot authorize effects. Store only opaque browser profile refs, not passwords/cookies/raw sensitive CDP data. Persist requestId/receipt and exact source revisions for ambiguity reconciliation. Existing migration order/record semantics remain authoritative.
+
+## SQLite v45 Backfill Livelock Fix, Sidecar Search & Schema Guards (2026-12-18 — P0 TARGET)
+
+All storage optimizations below are 100% BYOA-compatible and preserve V1 durability invariants:
+
+- **Isolated Rebuildable Search Sidecars (`search-<workspace_id>.db` / `semantic.db`):** Replace application-level synchronous FTS backfill in `crates/storage-sqlite/src/conversations.rs` (`0..512` loop) with external-content FTS5 tables maintained by SQL `AFTER INSERT` / `AFTER DELETE` / `AFTER UPDATE` triggers inside disposable, rebuildable sidecar databases.
+- **Cooperative Post-Paint Maintenance:** Run backfill and index maintenance strictly *after* first-usable UI paint in **20 ms cooperative slices** outside long-lived SQLite write transactions.
+- **Connection & WAL Discipline:** Set `PRAGMA busy_timeout = 5000` *before* `PRAGMA journal_mode = WAL`; use `PRAGMA query_only = ON` on the read pool (never `?mode=ro` on WAL).
+- **Downgrade Guard (`refuse_newer_schema()`):** Fail closed on startup if the on-disk `user_version` / schema version is newer than the running binary's `SCHEMA_VERSION`, preventing silent corruption after a rollback.
+- **Bounded In-Memory Live Command Stdout Hub:** Keep live PTY/command stdout in a bounded ring-buffer hub in memory instead of thrashing SQLite per output chunk; persist only bounded summaries or explicit `FileBlobStore` captures on completion.
+- **Draft Additive Schema (`v46+`):** Next-gen BYOA tables are staged in [schemas/drafts/sqlite-v46-byoa-next-gen.sql](schemas/drafts/sqlite-v46-byoa-next-gen.sql) until owner ratification.

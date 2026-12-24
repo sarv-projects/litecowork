@@ -32,7 +32,7 @@ export type TaskPlanningReadinessView = {
   taskSpecRevision: number;
   taskStatus: TaskStatus;
   observedAt: string;
-  dispatchAvailable: false;
+  dispatchAvailable: boolean;
   planningStarted: false;
   agentSessionStarted: false;
   planCreated: false;
@@ -98,7 +98,7 @@ export function isTaskPlanningReadinessFor(
     && value.taskSpecRevision === expected.taskSpecRevision
     && value.taskStatus === expected.taskStatus
     && typeof value.observedAt === "string"
-    && value.dispatchAvailable === false
+    && typeof value.dispatchAvailable === "boolean"
     && value.planningStarted === false
     && value.agentSessionStarted === false
     && value.planCreated === false
@@ -106,11 +106,13 @@ export function isTaskPlanningReadinessFor(
     && value.blockers.every(isPlanningBlocker);
 }
 
-/** Returns the diagnostic's empty-blocker message without implying readiness. */
+/** Returns the diagnostic's empty-blocker message without implying work has started. */
 export function planningReadinessNoBlockersMessage(
   blockers: readonly PlanningBlocker[],
+  dispatchAvailable = false,
 ): string | null {
-  return blockers.length === 0
-    ? "No local preflight blocker was observed. Planning dispatch is unavailable; this result does not authorize or start work."
-    : null;
+  if (blockers.length > 0) return null;
+  return dispatchAvailable
+    ? "No local preflight blocker was observed. Planning dispatch is available; this read-only check did not start work."
+    : "No local preflight blocker was observed. Planning dispatch is unavailable; this result does not authorize or start work.";
 }

@@ -290,7 +290,7 @@ Full matrix in [contracts/errors-recovery.md](contracts/errors-recovery.md). Key
 ## 12. Configuration and compatibility
 
 - V1 delegation bounds per B-39: `max_host_delegation_depth = 1`, `max_concurrency <= 2`; platform limits stay depth 2 and 8 children.
-- Release rows: Linux x86_64 first; Windows UNAVAILABLE until Feature 005 B-35; the UI shows the typed reason "Task execution is not available on Windows yet: no qualified Windows Environment provider."
+- Release rows: Linux x86_64 first; Windows UNAVAILABLE until Feature 005 B-35; the UI shows the typed reason "Task execution is not available on Windows yet: no qualified Windows Environment provider." *(2026-12-24 status note: Windows B-35 AppContainer provider is implemented and CODE/NATIVE-WINDOWS verified `17/17` + `1/1` `--ignored` round-trip; Delta28 resume context/posture revalidation is implemented and verified `13/13`; packaged desktop live-provider qualification remains open.)*
 - Harness versions: OpenCode v2.0.32 lead; Claude Code CLI version pinned by Feature 002 at qualification time.
 - Backward compatibility: stored delegation packets without `on_exhaustion` stay valid and are read as `NEEDS_YOU` (B-39 item 4).
 

@@ -136,6 +136,8 @@ export function AutomationsPage({ api, workspaceId, resources, resourcesNextCurs
   const [health, setHealth] = useState<AutomationHealth | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [occurrences, setOccurrences] = useState<AutomationOccurrence[]>([]);
+  const [occurrencesNextCursor, setOccurrencesNextCursor] = useState<string | null>(null);
+  const [occurrencesLoadingMore, setOccurrencesLoadingMore] = useState(false);
   const [occurrencesError, setOccurrencesError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   const [detailReload, setDetailReload] = useState(0);
@@ -166,11 +168,11 @@ export function AutomationsPage({ api, workspaceId, resources, resourcesNextCurs
   }, [api, workspaceId, reload]);
 
   useEffect(() => {
-    if (!selectedId) { setSelected(null); setSelectedRevision(null); setPinnedRoutine(null); setPinnedRoutineRevision(null); setHealth(null); setHealthError(null); setOccurrences([]); setOccurrencesError(null); setDetailLoading(false); return; }
+    if (!selectedId) { setSelected(null); setSelectedRevision(null); setPinnedRoutine(null); setPinnedRoutineRevision(null); setHealth(null); setHealthError(null); setOccurrences([]); setOccurrencesNextCursor(null); setOccurrencesLoadingMore(false); setOccurrencesError(null); setDetailLoading(false); return; }
     const controller = new AbortController();
     const generation = ++detailGeneration.current;
     setSelected(null); setSelectedRevision(null); setPinnedRoutine(null); setPinnedRoutineRevision(null); setRunInputs({}); setRunResult(null); setTestResult(null); setDetailError(null); setConfirmDisable(false); setDetailLoading(true);
-    setHealth(null); setHealthError(null); setOccurrences([]); setOccurrencesError(null);
+    setHealth(null); setHealthError(null); setOccurrences([]); setOccurrencesNextCursor(null); setOccurrencesLoadingMore(false); setOccurrencesError(null);
     void (async () => {
       const found = await api.get(selectedId, controller.signal);
       if (found.automation_id !== selectedId || found.workspace_id !== workspaceId) throw new Error("Automation detail identity or Workspace does not match the selection.");
@@ -198,14 +200,34 @@ export function AutomationsPage({ api, workspaceId, resources, resourcesNextCurs
     }).catch(error => {
       if (!controller.signal.aborted && generation === detailGeneration.current) setHealthError(errorText(error));
     });
-    void api.listOccurrences(selectedId, controller.signal).then(page => {
+    void api.listOccurrences(selectedId, undefined, controller.signal).then(page => {
       if (controller.signal.aborted || generation !== detailGeneration.current) return;
       setOccurrences(page.items);
+      setOccurrencesNextCursor(page.next_cursor);
     }).catch(error => {
       if (!controller.signal.aborted && generation === detailGeneration.current) setOccurrencesError(errorText(error));
     });
     return () => controller.abort();
   }, [api, selectedId, workspaceId, detailReload]);
+
+  const loadMoreOccurrences = async () => {
+    if (!selectedId || !occurrencesNextCursor || occurrencesLoadingMore) return;
+    const generation = detailGeneration.current;
+    setOccurrencesLoadingMore(true); setOccurrencesError(null);
+    try {
+      const page = await api.listOccurrences(selectedId, occurrencesNextCursor);
+      if (generation !== detailGeneration.current) return;
+      setOccurrences(current => {
+        const known = new Set(current.map(item => item.occurrence_id));
+        return [...current, ...page.items.filter(item => !known.has(item.occurrence_id))];
+      });
+      setOccurrencesNextCursor(page.next_cursor);
+    } catch (error) {
+      if (generation === detailGeneration.current) setOccurrencesError(errorText(error));
+    } finally {
+      if (generation === detailGeneration.current) setOccurrencesLoadingMore(false);
+    }
+  };
 
   const loadMore = async () => {
     if (!nextCursor || loadingMore) return;
@@ -570,6 +592,7 @@ export function AutomationsPage({ api, workspaceId, resources, resourcesNextCurs
                   <span>{occurrence.scheduled_for ? dateText(occurrence.scheduled_for) : dateText(occurrence.created_at)}</span>
                   <small>{occurrence.task_id ? `Task ${occurrence.task_id}` : "No Task linked"}</small>
                 </li>)}</ul>}
+                {occurrencesNextCursor && <button type="button" className="quiet-button automation-load-more" disabled={occurrencesLoadingMore} onClick={() => void loadMoreOccurrences()}>{occurrencesLoadingMore ? "Loading runs…" : "Load more runs"}</button>}
                 <p className="automation-state-note">A completed schedule is not evidence that its Tasks succeeded. Each run keeps its own Task outcome.</p>
               </section>
               <p className="automation-provenance">Created {dateText(selected.created_at)} · {selected.automation_id}</p>

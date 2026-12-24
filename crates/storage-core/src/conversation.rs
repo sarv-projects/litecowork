@@ -224,7 +224,7 @@ impl PurgeTargetKind {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationPurgePlanRecord {
     pub plan_id: String,
@@ -301,6 +301,49 @@ pub trait ConversationPurgeStore: Send + Sync {
         plan_id: &str,
         event: EventDraft,
     ) -> Result<Option<CommittedConversation>, StoreError>;
+}
+
+
+/// Conversation full-text search over HMAC term tokens (014-T04, F-01 option a).
+/// Only opaque term tokens are stored; snippets are read from the committed
+/// message rows at query time under the same status fences as other readers.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationSearchHit {
+    pub conversation: ConversationRecord,
+    pub snippet: String,
+    pub matched_message_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationSearchPage {
+    pub items: Vec<ConversationSearchHit>,
+    pub next_cursor: Option<String>,
+    pub index_state: String,
+}
+
+pub trait ConversationSearchStore: Send + Sync {
+    fn search_conversations(
+        &self,
+        principal_id: &str,
+        workspace_id: &str,
+        query: &str,
+        archived_only: bool,
+        after_created_at: Option<&str>,
+        after_conversation_id: Option<&str>,
+        limit: usize,
+    ) -> Result<ConversationSearchPage, StoreError>;
+
+    /// Index any messages/titles not yet covered by term rows for this
+    /// Workspace, in bounded batches inside the call. Returns the number of
+    /// messages indexed. Sets index state BUILDING until a pass finds no
+    /// remaining work, then READY. Idempotent per message.
+    fn backfill_conversation_search_index(
+        &self,
+        workspace_id: &str,
+        now: &str,
+    ) -> Result<usize, StoreError>;
 }
 
 pub trait ConversationHistoryStore: Send + Sync {

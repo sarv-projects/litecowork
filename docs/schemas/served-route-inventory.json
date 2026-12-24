@@ -214,6 +214,13 @@
     },
     {
       "method": "GET",
+      "path": "/v1/conversations/search",
+      "openapi_path": "/conversations/search",
+      "operation_id": "searchConversations",
+      "source": "apps/litecoworkd/src/conversation_operator.rs"
+    },
+    {
+      "method": "GET",
       "path": "/v1/conversations/{conversation_id}",
       "openapi_path": "/conversations/{conversationId}",
       "operation_id": "getConversation",
@@ -1313,6 +1320,13 @@
     },
     {
       "method": "POST",
+      "path": "/v1/tasks/{task_id}/pause",
+      "openapi_path": "/tasks/{taskId}/pause",
+      "operation_id": "pauseTask",
+      "source": "apps/litecoworkd/src/task_control_operator.rs"
+    },
+    {
+      "method": "POST",
       "path": "/v1/tasks/{task_id}/plan-revisions",
       "openapi_path": "/tasks/{taskId}/plan-revisions",
       "operation_id": "submitTaskPlan",
@@ -1327,10 +1341,24 @@
     },
     {
       "method": "POST",
+      "path": "/v1/tasks/{task_id}/resume",
+      "openapi_path": "/tasks/{taskId}/resume",
+      "operation_id": "resumeTask",
+      "source": "apps/litecoworkd/src/task_control_operator.rs"
+    },
+    {
+      "method": "POST",
       "path": "/v1/tasks/{task_id}/spec-revisions",
       "openapi_path": "/tasks/{taskId}/spec-revisions",
       "operation_id": "reviseTaskSpec",
       "source": "apps/litecoworkd/src/operator.rs"
+    },
+    {
+      "method": "POST",
+      "path": "/v1/tasks/{task_id}/steering",
+      "openapi_path": "/tasks/{taskId}/steering",
+      "operation_id": "steerTask",
+      "source": "apps/litecoworkd/src/task_control_operator.rs"
     },
     {
       "method": "POST",
@@ -1454,6 +1482,11 @@
   ],
   "served_outside_openapi": [
     {
+      "method": "DELETE",
+      "path": "/v1/conversations/{conversation_id}",
+      "source": "apps/litecoworkd/src/conversation_operator.rs"
+    },
+    {
       "method": "GET",
       "path": "/v1/discover/agents/onboarding",
       "source": "apps/litecoworkd/src/discover_operator.rs"
@@ -1480,6 +1513,11 @@
     }
   ],
   "target_only": [
+    {
+      "method": "DELETE",
+      "path": "/conversations/{conversationId}/agent-binding",
+      "operation_id": "deleteConversation"
+    },
     {
       "method": "GET",
       "path": "/channel-bindings",
@@ -1627,23 +1665,8 @@
     },
     {
       "method": "POST",
-      "path": "/tasks/{taskId}/pause",
-      "operation_id": "pauseTask"
-    },
-    {
-      "method": "POST",
-      "path": "/tasks/{taskId}/resume",
-      "operation_id": "resumeTask"
-    },
-    {
-      "method": "POST",
       "path": "/tasks/{taskId}/steer",
-      "operation_id": "steerTask"
-    },
-    {
-      "method": "POST",
-      "path": "/tasks/{taskId}/steering",
-      "operation_id": "steerTask"
+      "operation_id": "steerTaskViaLegacySteerPath"
     },
     {
       "method": "POST",

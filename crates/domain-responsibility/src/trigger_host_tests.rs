@@ -253,6 +253,64 @@ fn slots_materialized_in_one_pass_count_towards_the_concurrency_limit() {
 }
 
 #[test]
+fn retry_policy_evaluates_backoff_allowlist_and_exhaustion() {
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        initial_backoff_ms: 1_000,
+        max_backoff_ms: 5_000,
+        multiplier: 2.0,
+        jitter: false,
+        retryable_error_codes: vec!["TASK_ADMISSION_FAILED".to_owned()],
+    };
+    assert_eq!(
+        evaluate_retry_policy(&policy, 1, "TASK_ADMISSION_FAILED", 10_000),
+        RetryPolicyDecision::RetryAfter {
+            delay_ms: 1_000,
+            next_attempt_epoch_ms: 11_000,
+        }
+    );
+    assert_eq!(
+        evaluate_retry_policy(&policy, 2, "TASK_ADMISSION_FAILED", 10_000),
+        RetryPolicyDecision::RetryAfter {
+            delay_ms: 2_000,
+            next_attempt_epoch_ms: 12_000,
+        }
+    );
+    assert_eq!(
+        evaluate_retry_policy(&policy, 3, "TASK_ADMISSION_FAILED", 10_000),
+        RetryPolicyDecision::GiveUp {
+            reason: "RETRY_ATTEMPTS_EXHAUSTED",
+        }
+    );
+    assert_eq!(
+        evaluate_retry_policy(&policy, 1, "PERMANENT_FAILURE", 10_000),
+        RetryPolicyDecision::GiveUp {
+            reason: "ERROR_CODE_NOT_RETRYABLE",
+        }
+    );
+}
+
+#[test]
+fn wake_policy_distinguishes_on_time_never_try_wake_and_require_awake() {
+    assert_eq!(
+        evaluate_wake_policy(WakePolicy::RequireRuntimeAwake, 10_000, 60_000),
+        WakePolicyDecision::RunNormally
+    );
+    assert_eq!(
+        evaluate_wake_policy(WakePolicy::Never, 120_000, 60_000),
+        WakePolicyDecision::SkipOverdueBecauseNeverWake
+    );
+    assert_eq!(
+        evaluate_wake_policy(WakePolicy::TryWake, 120_000, 60_000),
+        WakePolicyDecision::AllowWakeCatchUp
+    );
+    assert_eq!(
+        evaluate_wake_policy(WakePolicy::RequireRuntimeAwake, 120_000, 60_000),
+        WakePolicyDecision::SkipRuntimeWasAsleep
+    );
+}
+
+#[test]
 fn a_zero_concurrency_limit_is_rejected() {
     let schedule = daily_cron("0 9 * * *", MisfirePolicy::Skip);
     let result = plan_host_settlement(

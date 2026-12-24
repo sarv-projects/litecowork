@@ -906,7 +906,7 @@ export function SettingsView(props: SettingsViewProps) {
                           onClick={() => { setStopConfirm(false); void props.onStopRuntime?.(); }}>
                           Stop anyway
                         </button>
-                        <button className="settings-btn" type="button" onClick={() => setStopConfirm(false)}>
+                        <button data-control-id="runtime-stop-cancel" className="settings-btn" type="button" onClick={() => setStopConfirm(false)}>
                           Cancel
                         </button>
                       </div>

@@ -88,3 +88,15 @@ OpenBot's pinned source review is recorded in [OPENBOT-REFERENCE-IMPLEMENTATION-
 ## Personal work review (2026-12-12)
 
 Local Ask, Work and recurring watches share the existing owners. Device-off execution and inbound ChatGPT or Claude connectors remain deferred to 021/027. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.
+
+## BYOA Next-Gen Feature Backlog (2026-12-18 — PROPOSED / TARGET)
+
+Full HLD/LLD, SQLite draft DDL (`v46+`), events, UI, and `MOTION.md`-compliant animation specifications for **118 BYOA-compatible net-new capabilities** (`NG-P1-*` through `NG-P4-*`) are recorded in:
+
+- HLD / LLD / MCP & Error Contracts: [BYOA-NEXT-GEN-FEATURES-DESIGN.md](BYOA-NEXT-GEN-FEATURES-DESIGN.md)
+- SQLite Draft Migration (`v46+`): [sqlite-v46-byoa-next-gen.sql](schemas/drafts/sqlite-v46-byoa-next-gen.sql)
+- Domain Events & Stream Frames: [byoa-next-gen-events.md](schemas/drafts/byoa-next-gen-events.md)
+- UI Surfaces & Motion Specs: [BYOA-NEXT-GEN-UI-AND-MOTION.md](BYOA-NEXT-GEN-UI-AND-MOTION.md)
+- Reference Source-Clone Pointer Map (gitignored): local gitignored reference implementation map
+
+**Deferred / Removed BYOA-Friction Items (excluded from active implementation):** `NG-P1-06` (prompt-cache renewal/pre-expiry auto-compaction), `NG-P1-10` (A/B context compression lab — removed), `NG-P1-12` (local free-tier LLM router sidecar), `NG-P2-D6` (opaque mid-session media history pruning; outbound downscale/OCR retained as `NG-P2-D6a`), `NG-P2-E1` (full-duplex audio-native live voice; superseded by `NG-P1-02`).

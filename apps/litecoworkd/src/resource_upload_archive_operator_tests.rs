@@ -94,7 +94,6 @@ fn operator_router(store: &SqliteWorkspaceStore, owner_id: &str, runtime_id: &st
         connection_service: crate::operator::connection_service_for_store(store),
         isolation_store: None,
         preparation_journal: None,
-        plan_proposal_store: None,
         file_write_handoff_park: None,
         store: store.clone(),
         principal_id: owner_id.to_owned(),

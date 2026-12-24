@@ -462,7 +462,7 @@ One Environment provider. One file edit. LeadFailoverPolicy is pinned from an ex
 
 OS qualification is per native desktop. WSL2 does not qualify Windows or Linux GUI behavior.
 
-Release matrix for this package (B-17 rider): the Linux x86_64 desktop row (0600/0700 socket, B-28 second row) is the first row on which Task execution can qualify, with the native lead route that row declares. On the Windows 11/10 `x86_64-pc-windows-msvc` row with OpenCode v2.0.32, Task create, spec edit and read views remain available, while planning dispatch, plan acceptance that leads to execution, Attempt start and the file write render as visibly UNAVAILABLE with the reason "no qualified Windows Environment provider (B-35)". That row's state changes only when B-35 is accepted and its provider qualifies on the exact Windows build.
+Release matrix for this package (B-17 rider): the Linux x86_64 desktop row (0600/0700 socket, B-28 second row) is the first row on which Task execution can qualify, with the native lead route that row declares. On the Windows 11/10 `x86_64-pc-windows-msvc` row with OpenCode v2.0.32, Task create, spec edit and read views remain available, while planning dispatch, plan acceptance that leads to execution, Attempt start and the file write render as visibly UNAVAILABLE with the reason "no qualified Windows Environment provider (B-35)". That row's state changes only when B-35 is accepted and its provider qualifies on the exact Windows build. *(2026-12-24 status note: Windows B-35 AppContainer provider is now implemented and CODE/NATIVE-WINDOWS verified `17/17` + `1/1` `--ignored` round-trip in `windows_appcontainer_provider.rs`; packaged desktop UI live-provider qualification remains open.)*
 
 ## 14. Observability
 

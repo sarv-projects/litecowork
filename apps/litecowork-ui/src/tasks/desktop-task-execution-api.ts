@@ -1,5 +1,9 @@
 import { buildPlanSubmission, type AcceptPlanStepInput } from "./plan-submission.ts";
-import { decodePlanProposal, type PlanProposal } from "./task-execution-state.ts";
+import {
+  decodePlanProposalLookup,
+  type PlanProposal,
+  type PlanProposalLookupResult,
+} from "./task-execution-state.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { type OperatorBridgeResponse, operatorBridgeResponse } from "../api/operator-bridge.ts";
 
@@ -31,8 +35,8 @@ export type TaskExecutionApi = {
   listAttempts(signal?: AbortSignal): Promise<TaskAttemptListItem[]>;
   listEffects(signal?: AbortSignal): Promise<TaskEffectListItem[]>;
   listVerificationRuns(signal?: AbortSignal): Promise<TaskVerificationRunListItem[]>;
-  /** Pending planning-session proposal. Empty when none staged; never invents steps. */
-  getProposedPlan(signal?: AbortSignal): Promise<PlanProposal | null>;
+  /** Pending planning-session proposal. Distinguishes present, absent, expired, unavailable (503), and read failure (500). */
+  getProposedPlan(signal?: AbortSignal): Promise<PlanProposalLookupResult | PlanProposal | null>;
   acceptPlan(
     expectedTaskVersion: number,
     taskSpecRevision: number,
@@ -183,9 +187,27 @@ export function desktopTaskExecutionApi(workspaceId: string, taskId: string): Ta
         taskId,
       });
       const response = decodeBridge(bridge, signal);
-      if (!response.ok) throw new Error("Proposed plan could not be loaded from the local Runtime.");
-      const body = asRecord(await response.json());
-      return decodePlanProposal(body);
+      if (response.status === 503) {
+        return {
+          kind: "unavailable",
+          message: "Proposed plan storage is unavailable on the local Runtime (503).",
+        };
+      }
+      if (!response.ok) {
+        return {
+          kind: "read_failed",
+          message: `Proposed plan could not be read from the local Runtime (${response.status}).`,
+        };
+      }
+      try {
+        const body = asRecord(await response.json());
+        return decodePlanProposalLookup(body);
+      } catch {
+        return {
+          kind: "read_failed",
+          message: "Proposed plan payload from the local Runtime could not be decoded.",
+        };
+      }
     },
 
     async acceptPlan(expectedTaskVersion, taskSpecRevision, proposalDigest, steps, requestId, signal) {

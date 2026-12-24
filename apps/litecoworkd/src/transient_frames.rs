@@ -23,8 +23,8 @@ const BUS_CAPACITY: usize = 256;
 const MAX_DELTA_BYTES: usize = 8 * 1024;
 /// A pending delta is flushed once it reaches this size ...
 const FLUSH_BYTES: usize = 1024;
-/// ... or once this long has passed since the previous flush.
-const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+/// ... or once this long has passed since the previous flush (50 ms Rust delta coalescer).
+const FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 /// Total transient text published for one attempt. The UI retains at most 256 KiB per
 /// turn; past this the publisher stops and the committed message supersedes the text.
 const MAX_ATTEMPT_BYTES: usize = 256 * 1024;
@@ -654,5 +654,143 @@ mod tests {
         assert_eq!(frames[1]["kind"], "STEP");
         assert_eq!(frames[1]["status"], "FAILED");
         assert_eq!(stored.lock().unwrap().len(), 2);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_named_pipe_replays_stop_unconfirmed_and_foreign_session_fences() {
+        use operator_ipc::{
+            DEFAULT_MAX_IN_FLIGHT_BODY_BYTES, InFlightBodyBudget, LogicalHeader, PROTOCOL_VERSION,
+            RequestFrame, RequestHeader, ResponseFrame, ResponseHeader, windows::WindowsEndpoint,
+        };
+        use std::sync::Arc;
+
+        let temp_dir = tempfile::tempdir().expect("temp dir for named pipe");
+        let endpoint = WindowsEndpoint::derive(temp_dir.path()).expect("derive pipe endpoint");
+        let listener = endpoint.bind().expect("bind owner-only named pipe");
+        let budget =
+            InFlightBodyBudget::new(DEFAULT_MAX_IN_FLIGHT_BODY_BYTES).expect("valid body budget");
+
+        let bus = TransientFrameBus::new();
+        let mut rx = bus.subscribe();
+
+        // P0-04: delta -> committed settlement -> delayed STOP_UNCONFIRMED on retry 0.
+        let mut active = TurnFramePublisher::new(bus.clone(), "ws", "conv", "turn-1", "session-1", 0);
+        active.on_event(&NormalizedAgentEvent::TextDelta {
+            text: "verified answer".into(),
+        });
+        active.finish();
+        active.settle(Some("msg-1"), None);
+        active.settle(None, Some(STOP_UNCONFIRMED_RECOVERY_STATE));
+
+        // P0-05: foreign-session settlement followed by legitimate active retry 1 delta + settle.
+        let mut foreign =
+            TurnFramePublisher::new(bus.clone(), "ws", "conv", "turn-2", "session-foreign", 0);
+        foreign.settle(None, None);
+        let mut legit =
+            TurnFramePublisher::new(bus.clone(), "ws", "conv", "turn-2", "session-active", 1);
+        legit.on_event(&NormalizedAgentEvent::TextDelta {
+            text: "legit delta".into(),
+        });
+        legit.finish();
+        legit.settle(Some("msg-2"), None);
+
+        let mut raw_frames = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            raw_frames.push(frame.bytes);
+        }
+        assert_eq!(raw_frames.len(), 6);
+
+        let server_budget = Arc::clone(&budget);
+        let server_frames = raw_frames.clone();
+        let server_task = tokio::spawn(async move {
+            let mut conn = listener.accept().await.expect("accept named pipe client");
+            let req = conn
+                .read_request(&server_budget)
+                .await
+                .expect("read subscribe request");
+            let handshake = ResponseFrame::new(
+                ResponseHeader {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id: req.header.request_id,
+                    status: 200,
+                    headers: vec![LogicalHeader {
+                        name: "content-type".into(),
+                        value: "application/vnd.litecowork.operator-stream+json".into(),
+                    }],
+                    body_length: 0,
+                },
+                Vec::new(),
+                &server_budget,
+            )
+            .expect("valid stream handshake");
+            conn.write_stream_response(&handshake)
+                .await
+                .expect("write stream handshake");
+            for payload in server_frames {
+                conn.write_stream_message(&payload, &server_budget)
+                    .await
+                    .expect("write stream message over named pipe");
+            }
+        });
+
+        let mut client = endpoint.connect().await.expect("connect named pipe");
+        let request = RequestFrame::new(
+            RequestHeader {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: "req-p0-04-05".into(),
+                method: "POST".into(),
+                path_and_query: "/v1/presentation/stream".into(),
+                headers: vec![],
+                body_length: 0,
+            },
+            Vec::new(),
+            &budget,
+        )
+        .expect("valid request frame");
+        client
+            .write_request(&request)
+            .await
+            .expect("write subscribe request");
+        let resp = client
+            .read_stream_response(&budget)
+            .await
+            .expect("read stream handshake");
+        assert_eq!(resp.header.status, 200);
+
+        let mut received = Vec::new();
+        for _ in 0..6 {
+            let msg = client
+                .read_stream_message(&budget)
+                .await
+                .expect("read stream message")
+                .expect("expected 6 frames");
+            let parsed: serde_json::Value =
+                serde_json::from_slice(msg.body()).expect("valid json frame");
+            received.push(parsed);
+        }
+        server_task.await.expect("server task finished cleanly");
+
+        // Verify P0-04 sequence preserved over real Windows Named Pipe.
+        assert_eq!(received[0]["type"], "turn.delta");
+        assert_eq!(received[0]["text_delta"], "verified answer");
+        assert_eq!(received[1]["type"], "turn.settled");
+        assert_eq!(received[1]["committed_message_id"], "msg-1");
+        assert!(received[1].get("recovery_state").is_none());
+        assert_eq!(received[2]["type"], "turn.settled");
+        assert_eq!(received[2]["recovery_state"], "STOP_UNCONFIRMED");
+        assert!(received[2].get("committed_message_id").is_none());
+
+        // Verify P0-05 foreign-session fence preserved over real Windows Named Pipe.
+        assert_eq!(received[3]["type"], "turn.settled");
+        assert_eq!(received[3]["agent_session_id"], "session-foreign");
+        assert_eq!(received[3]["retry_ordinal"], 0);
+        assert_eq!(received[4]["type"], "turn.delta");
+        assert_eq!(received[4]["agent_session_id"], "session-active");
+        assert_eq!(received[4]["retry_ordinal"], 1);
+        assert_eq!(received[4]["text_delta"], "legit delta");
+        assert_eq!(received[5]["type"], "turn.settled");
+        assert_eq!(received[5]["agent_session_id"], "session-active");
+        assert_eq!(received[5]["committed_message_id"], "msg-2");
     }
 }

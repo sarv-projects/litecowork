@@ -23,6 +23,9 @@ pub(crate) enum TurnDispatchKind {
     OpenCodeHttpV2_0_32,
     AcpClaudeAgentSdk,
     AcpCodexAppServer,
+    CodexAppServerNative,
+    AcpDevin,
+    AcpAntigravity,
     #[cfg(test)]
     FixtureTurn,
 }
@@ -181,6 +184,8 @@ fn registry_agent_id_for_provider(provider_key: &str) -> Option<&'static str> {
         NativeProviderKey::OpenCode => Some(opencode::OPENCODE_REGISTRY_AGENT_ID),
         NativeProviderKey::ClaudeCode => Some(acp_providers::CLAUDE_AGENT_SDK_REGISTRY_AGENT_ID),
         NativeProviderKey::Codex => Some(acp_providers::CODEX_ACP_REGISTRY_AGENT_ID),
+        NativeProviderKey::Devin => Some(acp_providers::DEVIN_ACP_REGISTRY_AGENT_ID),
+        NativeProviderKey::Antigravity => Some(acp_providers::ANTIGRAVITY_ACP_REGISTRY_AGENT_ID),
     }
 }
 
@@ -193,6 +198,15 @@ fn dispatch_kind_for_module(module_id: &str) -> Option<TurnDispatchKind> {
     }
     if module_id == acp_providers::CODEX_ACP_MODULE_ID {
         return Some(TurnDispatchKind::AcpCodexAppServer);
+    }
+    if module_id == acp_providers::CODEX_APP_SERVER_MODULE_ID {
+        return Some(TurnDispatchKind::CodexAppServerNative);
+    }
+    if module_id == acp_providers::DEVIN_ACP_MODULE_ID {
+        return Some(TurnDispatchKind::AcpDevin);
+    }
+    if module_id == acp_providers::ANTIGRAVITY_ACP_MODULE_ID {
+        return Some(TurnDispatchKind::AcpAntigravity);
     }
     #[cfg(test)]
     if module_id == fixture_turn::FIXTURE_MODULE_ID {

@@ -434,7 +434,6 @@ fn native_root_state(store: SqliteWorkspaceStore) -> super::super::ApiState {
         connection_service: crate::operator::connection_service_for_store(&store),
         isolation_store: None,
         preparation_journal: None,
-        plan_proposal_store: None,
         file_write_handoff_park: None,
         store,
         principal_id: OWNER.to_owned(),

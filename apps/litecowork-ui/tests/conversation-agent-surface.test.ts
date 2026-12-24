@@ -3,6 +3,7 @@ import test from "node:test";
 import type { components } from "../src/api/operator-api.ts";
 import {
   deriveConversationAgentSurface,
+  extractConversationNativeTokens,
   switchConversationAgent,
   type ConversationComposerState,
   type ConversationNativeToken,
@@ -238,4 +239,22 @@ test("a selected native token must still match its exact draft range", () => {
   assert.equal(deriveConversationAgentSurface(current, Date.parse("2026-10-18T12:01:00Z")).status, "READY");
   const staleRange = { ...current, nativeTokens: [{ ...current.nativeTokens[0]!, range: [0, 7] }] };
   assert.equal(deriveConversationAgentSurface(staleRange, Date.parse("2026-10-18T12:01:00Z")).status, "INCOMPATIBLE_DRAFT");
+});
+
+test("extractConversationNativeTokens parses declared leading slash commands and reference triggers", () => {
+  const desc = descriptor();
+  const extracted = extractConversationNativeTokens("/review @notes.md", "binding-a", desc);
+  assert.equal(extracted.length, 2);
+  assert.equal(extracted[0]?.kind, "SLASH_COMMAND");
+  assert.equal(extracted[0]?.rawLiteral, "/review");
+  assert.deepEqual(extracted[0]?.range, [0, 7]);
+  assert.equal(extracted[1]?.kind, "REFERENCE");
+  assert.equal(extracted[1]?.rawLiteral, "@notes.md");
+  assert.deepEqual(extracted[1]?.range, [8, 17]);
+  const surface = deriveConversationAgentSurface(
+    state({ draft: "/review @notes.md", nativeTokens: extracted }),
+    Date.parse("2026-10-18T12:01:00Z"),
+  );
+  assert.equal(surface.status, "READY");
+  assert.deepEqual(extractConversationNativeTokens("/unknown arg", "binding-a", desc), []);
 });

@@ -644,3 +644,23 @@ The [Desktop Reference Implementation Audit](DESKTOP-REFERENCE-IMPLEMENTATION-AU
 ## Personal work review (2026-12-12)
 
 Exclusive input ownership and redacted takeover require a live authorized host. Remote continuity and inbound assistant access remain deferred. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.
+
+## Supervision, Windows Containment & Self-Updater Hardening (2026-12-18 — P0/P1 TARGET)
+
+All items below are 100% BYOA-compatible (host-daemon owned, zero provider lock-in):
+
+1. **Attempt Cancellation & Supervision (`apps/litecoworkd/src/agents/supervisor.rs`):**
+   - Separate durable cancel acceptance (`CancelRequested`) from terminal settlement (`CANCELLED` / `STOP_UNCONFIRMED`).
+   - Enforce **cancel-before-replace**: commit `turn_cancelled` in SQLite *before* closing stdio pipes or killing the child process tree so late frames cannot race into a committed reply.
+   - Guard turn slots with an atomic `TurnSlotRegistry`, `RevocationGate`, and SQLite `BEGIN IMMEDIATE` write-authority check (`assert_run_write_allowed`).
+   - Enforce first-initiator-wins `AbortCause` and monotonic call high-water marks to fence late subagent/tool callbacks.
+2. **Windows Process-Tree, ConPTY & IPC Hardening (`crates/windows-local-security`, `crates/operator-ipc`):**
+   - Spawn every child process `CREATE_SUSPENDED` → `AssignProcessToJobObject(KILL_ON_JOB_CLOSE)` → `ResumeThread` with `STARTUPINFOEXW` `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` explicit handle allowlisting (**only the 3 explicitly created child stdio handles**: pipe handles for stdio-piped transports like `devin acp`, `opencode acp`, `codex app-server`, `claude stream-json`, and stdio MCP servers; `NUL` strictly for unused/detached streams).
+   - Pin `(pid, creation_time)` before any termination call to eliminate PID-reuse kills.
+   - Eliminate `shell: true` on `.cmd`/`.bat` shims (CVE-2024-24576 / CVE-2024-27980) and pass large/untrusted prompts via `stdin` rather than command-line argv.
+   - Install a **dual-write synchronous Rust panic hook** (stderr + crash log file) to prevent silent `0xc0000409` log drops.
+   - Lock Windows Named Pipes with owner-only Win32 SDDL DACLs (`FILE_FLAG_FIRST_PIPE_INSTANCE`).
+3. **5s Renderer-Ack Quit Watchdog (`apps/litecowork-ui/src-tauri`):**
+   - On quit, set `APP_QUITTING` and await renderer flush ACK with a hard **5-second watchdog** so a wedged WebView can never block application exit.
+4. **Pure-Rust Transactional Self-Updater:**
+   - Stage verified binary + atomic pre-upgrade SQLite snapshot; automatically roll back to prior binary + snapshot if the first post-upgrade boot fails health/readiness checks.

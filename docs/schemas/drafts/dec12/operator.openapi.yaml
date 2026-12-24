@@ -1,0 +1,741 @@
+openapi: 3.1.0
+info:
+  title: LiteCowork candidate Operator extensions, offline review only
+  version: 0.1.0-draft
+x-implementation-status: TARGET
+servers:
+- url: https://localhost/v1
+security:
+- operatorAuth: []
+  workspaceContext: []
+components:
+  securitySchemes:
+    workspaceContext:
+      type: apiKey
+      in: header
+      name: X-Workspace-ID
+      description: Required Workspace scope for all operations except Workspace list/create,
+        the local agent-installation inventory, Task planning-readiness, and the recovery
+        bootstrap; for path/body Workspace IDs, values must match.
+    operatorAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+paths:
+  /suggestions/{suggestionId}/ranking:
+    get:
+      operationId: getSuggestionRank
+      parameters:
+      - name: suggestionId
+        in: path
+        required: true
+        schema: &id001
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: ^[^\s/\\]+$
+      responses:
+        '200':
+          description: Current scoped projection
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/SuggestionRank
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+  /tasks/{taskId}/programs:
+    post:
+      operationId: startTaskProgram
+      parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema: *id001
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IdempotencyKey
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IfMatch
+      responses:
+        '202':
+          description: Accepted for processing
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/ProgramView
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./records.schema.json#/$defs/ProgramStart
+  /capability-invocations/{invocationId}/program:
+    get:
+      operationId: getInvocationProgram
+      parameters:
+      - name: invocationId
+        in: path
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Current scoped projection
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/ProgramView
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+  /capability-invocations/{invocationId}/program/control:
+    post:
+      operationId: controlInvocationProgram
+      parameters:
+      - name: invocationId
+        in: path
+        required: true
+        schema: *id001
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IdempotencyKey
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IfMatch
+      responses:
+        '202':
+          description: Accepted for processing
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/ProgramView
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./records.schema.json#/$defs/ProgramControl
+  /tasks/{taskId}/corpora:
+    post:
+      operationId: createResearchCorpus
+      parameters:
+      - name: taskId
+        in: path
+        required: true
+        schema: *id001
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IdempotencyKey
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IfMatch
+      responses:
+        '202':
+          description: Accepted for processing
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/Coverage
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./records.schema.json#/$defs/CorpusRequest
+  /research-corpora/{corpusId}/coverage:
+    get:
+      operationId: getResearchCoverage
+      parameters:
+      - name: corpusId
+        in: path
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Current scoped projection
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/Coverage
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+  /agent-bindings/{agentBindingId}/entitlement:
+    get:
+      operationId: getBindingEntitlement
+      parameters:
+      - name: agentBindingId
+        in: path
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Current scoped projection
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/EntitlementView
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+  /imports/previews:
+    post:
+      operationId: createImportPreview
+      parameters:
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IdempotencyKey
+      responses:
+        '202':
+          description: Accepted for processing
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/ImportView
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./records.schema.json#/$defs/ImportPreview
+  /imports/{importId}:
+    get:
+      operationId: getImportProgress
+      parameters:
+      - name: importId
+        in: path
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Current scoped projection
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/ImportView
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+  /imports/{importId}/control:
+    post:
+      operationId: controlImport
+      parameters:
+      - name: importId
+        in: path
+        required: true
+        schema: *id001
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IdempotencyKey
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IfMatch
+      responses:
+        '202':
+          description: Accepted for processing
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/ImportView
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./records.schema.json#/$defs/ImportControl
+  /artifacts/{artifactId}/versions/{version}/validation:
+    get:
+      operationId: getArtifactValidation
+      parameters:
+      - name: artifactId
+        in: path
+        required: true
+        schema: *id001
+      - name: version
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+      responses:
+        '200':
+          description: Current scoped projection
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/FormatReport
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+  /checkpoints/{checkpointId}/review:
+    get:
+      operationId: getCheckpointReview
+      parameters:
+      - name: checkpointId
+        in: path
+        required: true
+        schema: *id001
+      responses:
+        '200':
+          description: Current scoped projection
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/RestoreReview
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+  /checkpoints/{checkpointId}/restore:
+    post:
+      operationId: restoreCheckpoint
+      parameters:
+      - name: checkpointId
+        in: path
+        required: true
+        schema: *id001
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IdempotencyKey
+      - $ref: ../../operator-api.openapi.yaml#/components/parameters/IfMatch
+      responses:
+        '202':
+          description: Accepted for processing
+          content:
+            application/json:
+              schema:
+                $ref: ./records.schema.json#/$defs/RestoreReceipt
+        '400':
+          description: Malformed input
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '401':
+          description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '403':
+          description: Denied
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '404':
+          description: Unavailable in scope
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '409':
+          description: Conflict or stale review
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+        '503':
+          description: Dependency unavailable
+          content:
+            application/json:
+              schema:
+                $ref: ../../operator-api.openapi.yaml#/components/schemas/ApiError
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: ./records.schema.json#/$defs/RestoreCommand

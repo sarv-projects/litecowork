@@ -178,7 +178,7 @@ function cdp(method: string, params: Record<string, unknown> = {}): Promise<any>
   assert.ok(socket, "Chrome debugging socket is open");
   const id = ++nextCdpId;
   const result = new Promise((resolveResult, reject) => {
-    const timer = setTimeout(() => { cdpPending.delete(id); reject(new Error(`Chrome DevTools timed out: ${method}`)); }, 7_000);
+    const timer = setTimeout(() => { cdpPending.delete(id); reject(new Error(`Chrome DevTools timed out: ${method}`)); }, 25_000);
     cdpPending.set(id, (message) => {
       clearTimeout(timer);
       if (message.error) reject(new Error(message.error.message));

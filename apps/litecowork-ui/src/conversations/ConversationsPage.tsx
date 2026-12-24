@@ -1,529 +1,53 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { RichResponseView } from "../presentation/RichResponseView";
-import { parseRichPresentationResponse, type ValidatedRichPresentation } from "../presentation/rich-presentation";
 import type { PresentationStreamState, TransientTurn } from "../presentation/presentation-stream";
-import { activityTurnForRead, appendConversationListPage, appendConversationPage, conversationDraftScope, ConversationCreateRequestCache, ConversationRequestEpochs, ConversationWorkspaceSelectionEpochs, mergeConversationStreamSnapshot, parseConversationListPage, parseConversationList, parseConversationSnapshot, parseConversationSendOutcome, parsePendingConversationSends, pendingConversationSendText, retainPendingConversationSend, restorePendingConversationAttachmentChips, richPresentationCacheKey, type ConversationMessageView, type ConversationSnapshotView, type ConversationSummary, type PendingConversationCreate, type PendingConversationFirstTurn, type PendingConversationSend } from "./conversation-view";
+import { appendConversationListPage, appendConversationPage, conversationDraftScope, ConversationCreateRequestCache, ConversationRequestEpochs, ConversationWorkspaceSelectionEpochs, mergeConversationStreamSnapshot, parseConversationListPage, parseConversationList, parseConversationSnapshot, parseConversationSendOutcome, parsePendingConversationSends, pendingConversationSendText, retainPendingConversationSend, restorePendingConversationAttachmentChips, type ConversationMessageView, type ConversationSnapshotView, type ConversationSummary, type PendingConversationCreate, type PendingConversationFirstTurn, type PendingConversationSend } from "./conversation-view";
+import {
+  messageText,
+  semanticText,
+  type ConversationAgentBindingPage,
+  type ConversationAgentCatalogStatus,
+  type ConversationAgentMutationNotice,
+  type ConversationAgentProfilePage,
+} from "./ConversationMessageParts";
 import { ConversationStreamController, type ConversationStreamDriver, type StreamEnvelope } from "./conversation-stream";
 import { buildConversationAgentChoices, type ConversationAgentBindingOption, type ConversationAgentProfileOption } from "./conversation-agent-selection";
 import {
-  deriveConversationAgentSurface,
-  type AgentControlDescriptor,
-} from "./conversation-agent-surface";
-import {
-  buildModelSelection,
-  deriveModelPicker,
-  type ModelSelection,
-} from "./conversation-model-picker";
-import { desktopAgentControlDescriptorApi } from "../agents/desktop-agent-control-api";
-import {
-  COMPOSER_PLACEHOLDER,
-  canRetryTurn,
-  contentSignature,
-  conversationTitle,
-  defaultAgentOptionLabel,
-  isAtBottom,
   isSendEligible,
   isTurnOccupyingComposer,
-  retryReasonLabel,
   retryTarget,
-  scrollFollowDecision,
   stopTarget,
   turnStatusLabel,
 } from "./conversation-turn-state";
-import { addAttachment, attachmentChipLabel, attachmentRefusalNotice, classifyAttachmentCursor, mergeAttachmentCandidates, removeAttachment, toResourceRefs, type AttachmentCandidate, type AttachmentChip } from "./conversation-attachments";
-import { TurnActivityView } from "./TurnActivityView";
-import { parseContextUsed, contextUsedRows, contextUsedReceiptLabel, type ContextUsedView } from "./context-used";
+import { attachmentRefusalNotice, toResourceRefs, type AttachmentChip } from "./conversation-attachments";
 import { shouldAutoSelectFirstConversation } from "./conversation-selection";
-import { mergeActivity, parseActivityPage, type ActivityEntry } from "./turn-activity";
-import { NativePermissionCard } from "../needs-you/NativePermissionCard";
 import type { ConversationListDisplayStatus } from "../shell/RecentChatsSidebar";
-import { ConversationTaskPromotionCache, findTaskPromotionSource, isKnownNoWriteTaskError, taskPromotionKey, taskPromotionLeads, type PinnedConversationResourceRef, type TaskPromotionDraft, type TaskPromotionRequest, type TaskPromotionSource } from "./task-promotion";
+import type { TaskPromotionSource } from "./task-promotion";
+import { ConversationTaskPromotionDialog } from "./ConversationTaskPromotionDialog";
 import {
-  applyNativePermissionReceipt,
   emptyNativePermissionState,
   endLiveNativePermissions,
-  markNativePermissionOutcomeUnknown,
-  parseConversationPermissionSnapshot,
-  reconcileConversationPermissionSnapshot,
   requireNativePermissionSnapshot,
   reduceNativePermissionFrame,
   type NativePermissionDecision,
   type NativePermissionScope,
   type NativePermissionState,
 } from "../needs-you/native-permission";
+import { useConversationAgentSurface } from "./useConversationAgentSurface";
+import { useConversationAttachmentPicker } from "./useConversationAttachmentPicker";
+import { useConversationNativePermissions } from "./useConversationNativePermissions";
+import { useConversationTurnProjections } from "./useConversationTurnProjections";
+import { useConversationScroll } from "./useConversationScroll";
+import { ConversationHeaderAndBanners } from "./ConversationHeaderAndBanners";
+import { ConversationStreamView } from "./ConversationStreamView";
+import { ConversationComposerCard } from "./ConversationComposerCard";
 import "./conversations-page.css";
 
 // Keep ambiguous create receipts across keyed Workspace page remounts for this app session.
 const pendingCreates = new ConversationCreateRequestCache();
 const conversationWorkspaceSelections = new ConversationWorkspaceSelectionEpochs();
-const taskPromotionRequests = new ConversationTaskPromotionCache();
-const EMPTY_ACTIVITY_ENTRIES: ActivityEntry[] = [];
 
-type ConversationStarterCard = {
-  readonly id: string;
-  readonly title: string;
-  readonly description: string;
-  readonly prompt: string;
-  readonly icon: "research" | "create" | "learn" | "build" | "tasks" | "assistant";
-};
-
-const CONVERSATION_STARTER_CARDS: readonly ConversationStarterCard[] = [
-  {
-    id: "research",
-    title: "Research",
-    description: "Compare options, summarize sources, or unpack a topic",
-    prompt: "Help me research and compare the key options for ",
-    icon: "research",
-  },
-  {
-    id: "create",
-    title: "Create",
-    description: "Draft writing, outlines, messages, or fresh ideas",
-    prompt: "Help me draft a clear, concise ",
-    icon: "create",
-  },
-  {
-    id: "learn",
-    title: "Learn",
-    description: "Break down a concept step by step with examples",
-    prompt: "Explain the core concepts and practical examples of ",
-    icon: "learn",
-  },
-  {
-    id: "build",
-    title: "Build",
-    description: "Plan a feature, review code, or troubleshoot an issue",
-    prompt: "Help me design and structure ",
-    icon: "build",
-  },
-  {
-    id: "get-things-done",
-    title: "Get things done",
-    description: "Turn notes into a prioritized plan or checklist",
-    prompt: "Turn these notes into a clear, prioritized action plan:\n",
-    icon: "tasks",
-  },
-  {
-    id: "personal-assistant",
-    title: "Daily coworker",
-    description: "Organize priorities, prep for meetings, or draft replies",
-    prompt: "Help me prepare and organize my next steps for ",
-    icon: "assistant",
-  },
-];
-
-function StarterCardIcon({ kind }: { kind: ConversationStarterCard["icon"] }) {
-  switch (kind) {
-    case "research":
-      return (
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <circle cx="11" cy="11" r="7" />
-          <path d="m20 20-3.5-3.5" />
-        </svg>
-      );
-    case "create":
-      return (
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 20h9" />
-          <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
-        </svg>
-      );
-    case "learn":
-      return (
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M2 6.5 12 3l10 3.5-10 3.5L2 6.5Z" />
-          <path d="M6 8.5v5.5c0 1.8 2.7 3 6 3s6-1.2 6-3V8.5" />
-        </svg>
-      );
-    case "build":
-      return (
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="m8 6-6 6 6 6" />
-          <path d="m16 6 6 6-6 6" />
-          <path d="m14 4-4 16" />
-        </svg>
-      );
-    case "tasks":
-      return (
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="m9 11 3 3L22 4" />
-          <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
-        </svg>
-      );
-    case "assistant":
-      return (
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M12 3 14.2 8.8 20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2L12 3Z" />
-        </svg>
-      );
-  }
-}
-
-function messageText(message: ConversationMessageView): string {
-  return message.content.map(block => block.kind === "TEXT" ? block.text : "Attachment").join("\n");
-}
-
-function semanticText(message: ConversationMessageView): string {
-  return message.content.filter((block): block is { kind: "TEXT"; text: string } => block.kind === "TEXT").map(block => block.text).join("\n");
-}
-
-function agentMonogram(label: string): string {
-  const words = label.trim().split(/[\s·\-_/]+/).filter(Boolean);
-  if (words.length === 0) return "?";
-  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
-  return `${words[0][0] ?? ""}${words[1][0] ?? ""}`.toUpperCase();
-}
-
-function shortTimeLabel(value: string): string | null {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-}
-
-function ConversationProducerLabel({
-  message,
-  bindings,
-  profiles,
-}: {
-  message: ConversationMessageView;
-  bindings: readonly ConversationAgentBindingOption[];
-  profiles: readonly ConversationAgentProfileOption[];
-}) {
-  if (message.role !== "AGENT") return null;
-  const binding = message.agent_binding_id
-    ? bindings.find(candidate => candidate.agentBindingId === message.agent_binding_id)
-    : undefined;
-  const profile = binding && profiles.find(candidate => candidate.agentProfileId === binding.agentProfileId);
-  const label = !message.agent_binding_id
-    ? "Unknown agent"
-    : profile?.displayName.trim() || `Unknown agent · ${message.agent_binding_id}`;
-  const isKnown = Boolean(profile?.displayName.trim());
-  const monogram = isKnown ? agentMonogram(label) : "?";
-  const timestamp = shortTimeLabel(message.created_at);
-  return (
-    <div className="conversation-producer-header">
-      <span className={`conversation-producer-monogram${isKnown ? "" : " is-unknown"}`} aria-hidden="true">
-        {monogram}
-      </span>
-      <span
-        className="conversation-producer-label"
-        aria-label={message.agent_binding_id ? `Response from ${label}` : undefined}
-      >
-        {label}
-      </span>
-      {timestamp && (
-        <time
-          className="conversation-producer-time"
-          dateTime={message.created_at}
-          title={timeLabel(message.created_at)}
-        >
-          {timestamp}
-        </time>
-      )}
-    </div>
-  );
-}
-
-type ConversationTaskCreateResult = {
-  taskId: string;
-  workspaceId: string;
-  conversationId: string | null;
-  sourceMessageRefs: string[];
-  currentSpecRevision: number;
-  status: string;
-  objective: string;
-  inputRefs: Array<{ workspaceId: string; resourceId: string; revisionId: string }>;
-};
-
-function ConversationTaskPromotionDialog({
-  workspaceId,
-  workspaceName,
-  operatorReady,
-  source,
-  preferredLeadId,
-  bindings,
-  profiles,
-  onClose,
-  onSaved,
-}: {
-  workspaceId: string;
-  workspaceName: string;
-  operatorReady: boolean;
-  source: TaskPromotionSource;
-  preferredLeadId: string | null;
-  bindings: readonly ConversationAgentBindingOption[];
-  profiles: readonly ConversationAgentProfileOption[];
-  onClose: () => void;
-  onSaved: (taskId: string) => void;
-}) {
-  const key = taskPromotionKey(workspaceId, source);
-  const existing = taskPromotionRequests.get(key);
-  const leads = taskPromotionLeads(workspaceId, bindings, profiles);
-  const [objective, setObjective] = useState(existing?.objective ?? source.objective);
-  const [leadAgentBindingId, setLeadAgentBindingId] = useState(existing?.preferredLeadAgentBindingId
-    ?? (preferredLeadId && leads.some(lead => lead.agentBindingId === preferredLeadId) ? preferredLeadId : leads[0]?.agentBindingId ?? ""));
-  const [selectedInputs, setSelectedInputs] = useState<PinnedConversationResourceRef[]>(() =>
-    existing ? existing.inputRefs.map(reference => ({ ...reference })) : [...source.pinnedInputs]);
-  const [pending, setPending] = useState<TaskPromotionRequest | null>(existing);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const dialog = useRef<HTMLDialogElement | null>(null);
-  const objectiveInput = useRef<HTMLTextAreaElement | null>(null);
-  const canEdit = pending === null;
-  const objectiveWithinLimit = new TextEncoder().encode(objective.trim()).byteLength <= 32 * 1024;
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    if (!element.open) element.showModal();
-    objectiveInput.current?.focus();
-    return () => { if (element.open) element.close(); };
-  }, []);
-
-  const save = async () => {
-    if (saving || !operatorReady || !leadAgentBindingId) return;
-    const draft: TaskPromotionDraft = {
-      workspaceId,
-      source,
-      objective: objective.trim(),
-      leadAgentBindingId,
-      inputRefs: selectedInputs,
-    };
-    const request = taskPromotionRequests.create(key, draft, () => crypto.randomUUID());
-    setPending(request);
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await invoke<ConversationTaskCreateResult>("create_task", {
-        workspaceId: request.workspaceId,
-        conversationId: request.conversationId,
-        sourceMessageRefs: [...request.sourceMessageRefs],
-        objective: request.objective,
-        preferredLeadAgentBindingId: request.preferredLeadAgentBindingId,
-        coworkerId: null,
-        expectedCoworkerVersion: null,
-        inputRefs: request.inputRefs.map(reference => ({
-          workspaceId: reference.workspace_id,
-          resourceId: reference.resource_id,
-          revisionId: reference.revision_id,
-        })),
-        requestId: request.requestId,
-      });
-      const expectedInputs = request.inputRefs.map(reference => ({
-        workspaceId: reference.workspace_id,
-        resourceId: reference.resource_id,
-        revisionId: reference.revision_id,
-      }));
-      if (result.workspaceId !== request.workspaceId
-        || result.conversationId !== request.conversationId
-        || JSON.stringify(result.sourceMessageRefs) !== JSON.stringify(request.sourceMessageRefs)
-        || result.currentSpecRevision !== 1
-        || result.status !== "READY"
-        || result.objective !== request.objective
-        || JSON.stringify(result.inputRefs) !== JSON.stringify(expectedInputs)) {
-        throw new Error("The saved Task did not match this Conversation promotion. Retry the same save to reconcile it.");
-      }
-      taskPromotionRequests.clear(key, request.requestId);
-      onSaved(result.taskId);
-    } catch (failure) {
-      const message = typeof failure === "string"
-        ? failure
-        : failure instanceof Error ? failure.message : "The Task save outcome is uncertain. Retry the exact same save.";
-      if (isKnownNoWriteTaskError(message)) {
-        taskPromotionRequests.clear(key, request.requestId);
-        setPending(null);
-        setError(`${message} No Task was saved. Keep the draft and choose an available lead.`);
-      } else {
-        setPending(request);
-        setError("The save outcome is uncertain. Retry this exact save to reconcile it; its objective, lead, inputs, and request identity are locked until then.");
-      }
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const toggleInput = (reference: TaskPromotionSource["pinnedInputs"][number]) => {
-    if (!canEdit) return;
-    const isSelected = selectedInputs.some(item =>
-      item.workspace_id === reference.workspace_id
-        && item.resource_id === reference.resource_id
-        && item.revision_id === reference.revision_id,
-    );
-    setSelectedInputs(current => isSelected
-      ? current.filter(item => !(item.workspace_id === reference.workspace_id
-        && item.resource_id === reference.resource_id
-        && item.revision_id === reference.revision_id))
-      : [...current, reference]);
-  };
-
-  return <dialog
-    className="task-promotion-dialog"
-    ref={dialog}
-    aria-labelledby="task-promotion-title"
-    onCancel={event => {
-      if (pending) event.preventDefault();
-      else onClose();
-    }}
-  >
-    <form className="task-promotion-form" onSubmit={event => { event.preventDefault(); void save(); }}>
-      <header className="task-promotion-heading">
-        <div><p className="eyebrow">CREATE TASK</p><h2 id="task-promotion-title">Continue this reply as a Task</h2></div>
-        {!pending && <button type="button" className="quiet-button" onClick={onClose} aria-label="Close Task promotion">Close</button>}
-      </header>
-      <p className="task-promotion-workspace">Workspace: <strong>{workspaceName}</strong></p>
-      <label className="task-promotion-field">Task objective
-        <textarea ref={objectiveInput} value={objective} onChange={event => setObjective(event.target.value)} disabled={!canEdit || saving} maxLength={32_768} rows={4} />
-      </label>
-      {!objectiveWithinLimit && <p className="task-promotion-error" role="alert">The Task objective must be 32 KiB or smaller.</p>}
-      <label className="task-promotion-field">Lead agent
-        <select value={leadAgentBindingId} onChange={event => setLeadAgentBindingId(event.target.value)} disabled={!canEdit || saving}>
-          <option value="">Choose an enabled lead agent</option>
-          {leads.map(lead => <option key={lead.agentBindingId} value={lead.agentBindingId}>{lead.label}</option>)}
-        </select>
-      </label>
-      <fieldset className="task-promotion-inputs" disabled={!canEdit || saving}>
-        <legend>Source inputs</legend>
-        {source.pinnedInputs.length === 0 && <p>No exact pinned inputs were attached to the source prompt.</p>}
-        {source.pinnedInputs.map(reference => <label key={`${reference.resource_id}:${reference.revision_id}`}>
-          <input type="checkbox" checked={selectedInputs.some(item => item.resource_id === reference.resource_id && item.revision_id === reference.revision_id)} onChange={() => toggleInput(reference)} />
-          <span>{reference.resource_id} · pinned revision</span>
-        </label>)}
-        {source.unresolvedInputs.map(reference => <p className="task-promotion-unresolved" key={`${reference.resource_id}:unresolved`}>
-          {reference.resource_id} · revision unavailable; not included
-        </p>)}
-      </fieldset>
-      {error && <p className={pending ? "task-promotion-uncertain" : "task-promotion-error"} role={pending ? "status" : "alert"}>{error}</p>}
-      <footer className="task-promotion-actions">
-        {!pending && <button type="button" className="quiet-button" onClick={onClose} disabled={saving}>Cancel</button>}
-        <button type="submit" className="primary-button" disabled={saving || !operatorReady || !objective.trim() || !objectiveWithinLimit || !leadAgentBindingId}>
-          {saving ? "Saving…" : pending ? "Retry same save" : "Create Task"}
-        </button>
-      </footer>
-    </form>
-  </dialog>;
-}
-
-function ConversationMessageContent({ workspaceId, conversationId, message, autoLoadRich, presentationEpoch, richPresentationEnabled }: {
-  workspaceId: string;
-  conversationId: string;
-  message: ConversationMessageView;
-  autoLoadRich: boolean;
-  presentationEpoch: number;
-  richPresentationEnabled: boolean;
-}) {
-  const element = useRef<HTMLDivElement | null>(null);
-  const [requestedKey, setRequestedKey] = useState<string | null>(null);
-  const [retry, setRetry] = useState(0);
-  const [loadState, setLoadState] = useState<{ key: string; status: "LOADING" | "READY" | "FAILED" } | null>(null);
-  const [loadedPresentation, setLoadedPresentation] = useState<{ key: string; presentation: ValidatedRichPresentation } | null>(null);
-  const reference = message.rich_presentation;
-  const presentationId = reference?.presentation_id ?? null;
-  const semanticContentDigest = reference?.semantic_content_digest ?? null;
-  const text = semanticText(message);
-  const immutableCacheKey = richPresentationCacheKey(workspaceId, conversationId, message.message_id, reference);
-  const cacheKey = immutableCacheKey === null ? null : `${immutableCacheKey}\u0000${presentationEpoch}`;
-  const requested = cacheKey !== null && requestedKey === cacheKey;
-  const status = cacheKey === null || loadState?.key !== cacheKey ? "IDLE" : loadState.status;
-  const presentation = cacheKey !== null && loadedPresentation?.key === cacheKey ? loadedPresentation.presentation : null;
-
-  useEffect(() => {
-    if (!richPresentationEnabled || !autoLoadRich || cacheKey === null || !element.current || typeof IntersectionObserver === "undefined") return;
-    const observer = new IntersectionObserver(entries => {
-      if (entries.some(entry => entry.isIntersecting)) {
-        setRequestedKey(current => current === cacheKey ? current : cacheKey);
-        observer.disconnect();
-      }
-    }, { rootMargin: "320px" });
-    observer.observe(element.current);
-    return () => observer.disconnect();
-  }, [autoLoadRich, cacheKey, richPresentationEnabled]);
-
-  const shouldLoad = Boolean(richPresentationEnabled && cacheKey && requested);
-  useEffect(() => {
-    if (!richPresentationEnabled || !shouldLoad || !reference || !presentationId || !semanticContentDigest || cacheKey === null || status !== "IDLE") return;
-    let current = true;
-    setLoadState({ key: cacheKey, status: "LOADING" });
-    void invoke<unknown>("get_rich_presentation", {
-      workspaceId,
-      conversationId,
-      messageId: message.message_id,
-      presentationId,
-      semanticContentDigest,
-    }).then(async value => {
-      const parsed = await parseRichPresentationResponse(value, {
-        workspaceId,
-        conversationId,
-        messageId: message.message_id,
-        presentationId: reference.presentation_id,
-        schemaVersion: reference.schema_version,
-        rendererContractVersion: reference.renderer_contract_version,
-        semanticContentDigest,
-        documentDigest: reference.document_digest,
-        documentSizeBytes: reference.document_size_bytes,
-      }, text);
-      if (!current) return;
-      const boundPresentation = parsed?.presentationId === presentationId ? parsed : null;
-      if (boundPresentation) setLoadedPresentation({ key: cacheKey, presentation: boundPresentation });
-      else setLoadedPresentation(currentValue => currentValue?.key === cacheKey ? null : currentValue);
-      setLoadState({ key: cacheKey, status: boundPresentation ? "READY" : "FAILED" });
-    }).catch(() => {
-      if (current) setLoadState({ key: cacheKey, status: "FAILED" });
-    });
-    return () => { current = false; };
-  // The key contains stable immutable bindings instead of the ref object or current
-  // viewport eligibility. Live projection merges allocate fresh objects, and an
-  // auto-load message may move out of the recent viewport set while its fetch is in
-  // flight; neither event should strand its state at LOADING.
-  // `status` is intentionally omitted: IDLE -> LOADING must not cancel itself.
-  }, [cacheKey, conversationId, message.message_id, presentationId, requestedKey, retry, richPresentationEnabled, semanticContentDigest, text, workspaceId]);
-
-  useEffect(() => {
-    if (!richPresentationEnabled) {
-      setLoadedPresentation(null);
-      setLoadState(null);
-      setRequestedKey(null);
-      return;
-    }
-    setLoadedPresentation(current => current?.key === cacheKey ? current : null);
-    setLoadState(current => current?.key === cacheKey ? current : null);
-    setRequestedKey(current => current === cacheKey ? current : null);
-  }, [cacheKey, richPresentationEnabled]);
-
-  if (!reference || message.role !== "AGENT") return <div className="conversation-message-body">{messageText(message)}</div>;
-  const availability = reference.availability;
-  const canFetch = richPresentationEnabled && availability === "AVAILABLE";
-  return <div className="conversation-message-body" ref={element}>
-    <RichResponseView semanticText={text || messageText(message)} presentation={presentation} richPresentationEnabled={richPresentationEnabled} />
-    {richPresentationEnabled && !presentation && canFetch && status === "IDLE" && !shouldLoad && <button type="button" className="conversation-rich-load" onClick={() => cacheKey && setRequestedKey(cacheKey)}>Show formatted response</button>}
-    {richPresentationEnabled && status === "LOADING" && <p className="conversation-rich-status" role="status">Loading formatted response…</p>}
-    {richPresentationEnabled && status === "FAILED" && <p className="conversation-rich-status" role="note">Formatted view unavailable; the complete text response is still shown. <button type="button" onClick={() => { if (!cacheKey) return; setLoadState(null); setRequestedKey(cacheKey); setRetry(value => value + 1); }}>Retry</button></p>}
-    {richPresentationEnabled && !canFetch && <p className="conversation-rich-status" role="note">Formatted view unavailable; the complete text response is still shown.</p>}
-  </div>;
-}
-
-function timeLabel(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Saved conversation" : date.toLocaleString();
-}
-
-type ConversationAgentBindingPage = {
-  items: ConversationAgentBindingOption[];
-  nextCursor: string | null;
-};
-
-type ConversationAgentProfilePage = {
-  items: ConversationAgentProfileOption[];
-  nextCursor: string | null;
-};
-
-type ConversationAgentCatalogStatus = "LOADING" | "READY" | "FAILED" | "OFFLINE";
-type ConversationAgentMutationNotice = {
-  conversationId: string;
-  status: "SAVING" | "SAVED" | "FAILED";
-  message: string;
-};
 
 export function ConversationsPage({
   workspaceId,
@@ -1366,97 +890,23 @@ export function ConversationsPage({
     ? JSON.stringify([livePermissionScope.workspaceId, livePermissionScope.conversationId, livePermissionScope.turnId, livePermissionScope.retryOrdinal])
     : null;
   nativePermissionScopeRef.current = livePermissionScope;
-  const currentNativePermissionState = livePermissionKey && nativePermissionRecord?.key === livePermissionKey
-    ? nativePermissionRecord.state
-    : emptyNativePermissionState;
-  const refreshNativePermissionSnapshot = useCallback(async (scope: NativePermissionScope, key: string) => {
-    if (!operatorReady) throw new Error("Local Runtime is unavailable");
-    const value = await invoke<unknown>("list_conversation_turn_permissions", {
-      workspaceId: scope.workspaceId,
-      conversationId: scope.conversationId,
-      turnId: scope.turnId,
-    });
-    const parsed = parseConversationPermissionSnapshot(value, scope);
-    if (!parsed) throw new Error("Live permission snapshot did not match the active attempt");
-    const currentScope = nativePermissionScopeRef.current;
-    const currentKey = currentScope ? JSON.stringify([currentScope.workspaceId, currentScope.conversationId, currentScope.turnId, currentScope.retryOrdinal]) : null;
-    if (currentKey === key) {
-      setNativePermissionRecord(current => {
-        const base = current?.key === key ? current.state : emptyNativePermissionState;
-        return { key, state: reconcileConversationPermissionSnapshot(base, parsed) };
-      });
-      setNativePermissionSnapshotError(false);
-    }
-    return parsed;
-  }, [operatorReady]);
-
-  useEffect(() => {
-    if (!livePermissionScope || !livePermissionKey || !operatorReady) return;
-    const scope = livePermissionScope;
-    const key = livePermissionKey;
-    let active = true;
-    lastPermissionAutoRefreshKey.current = null;
-    setNativePermissionSnapshotError(false);
-    setNativePermissionActions({});
-    setNativePermissionRecord(current => current?.key === key ? current : { key, state: emptyNativePermissionState });
-    void refreshNativePermissionSnapshot(scope, key).catch(() => {
-      if (active) setNativePermissionSnapshotError(true);
-    });
-    return () => { active = false; };
-  }, [livePermissionKey, operatorReady, refreshNativePermissionSnapshot]);
-
-  useEffect(() => {
-    if (!livePermissionScope || !livePermissionKey || !currentNativePermissionState.needsRefresh
-      || lastPermissionAutoRefreshKey.current === livePermissionKey) return;
-    lastPermissionAutoRefreshKey.current = livePermissionKey;
-    void refreshNativePermissionSnapshot(livePermissionScope, livePermissionKey).catch(() => setNativePermissionSnapshotError(true));
-  }, [currentNativePermissionState, livePermissionKey, livePermissionScope, refreshNativePermissionSnapshot]);
-
-  const sendNativePermissionDecision = useCallback(async (promptToken: string, decision: NativePermissionDecision) => {
-    const scope = nativePermissionScopeRef.current;
-    const stateKey = scope ? JSON.stringify([scope.workspaceId, scope.conversationId, scope.turnId, scope.retryOrdinal]) : null;
-    const prompt = stateKey && nativePermissionRecord?.key === stateKey
-      ? nativePermissionRecord.state.prompts[promptToken]
-      : null;
-    if (!scope || !stateKey || !operatorReady || prompt?.state !== "PENDING"
-      || nativePermissionActions[promptToken] || permissionActionLock.current.has(promptToken)) return;
-    permissionActionLock.current.add(promptToken);
-    setNativePermissionActions(current => ({ ...current, [promptToken]: decision }));
-    try {
-      const receipt = await invoke<unknown>("reply_conversation_permission", {
-        workspaceId: scope.workspaceId,
-        conversationId: scope.conversationId,
-        turnId: scope.turnId,
-        promptToken,
-        decision,
-        idempotencyKey: crypto.randomUUID(),
-      });
-      setNativePermissionRecord(current => current?.key === stateKey
-        ? { key: stateKey, state: applyNativePermissionReceipt(current.state, receipt) }
-        : current);
-    } catch {
-      try {
-        const snapshot = await refreshNativePermissionSnapshot(scope, stateKey);
-        if (!snapshot.items.some(item => item.promptToken === promptToken)) {
-          setNativePermissionRecord(current => current?.key === stateKey
-            ? { key: stateKey, state: markNativePermissionOutcomeUnknown(current.state, promptToken, decision) }
-            : current);
-        }
-      } catch {
-        setNativePermissionRecord(current => current?.key === stateKey
-          ? { key: stateKey, state: markNativePermissionOutcomeUnknown(current.state, promptToken, decision) }
-          : current);
-        setNativePermissionSnapshotError(true);
-      }
-    } finally {
-      permissionActionLock.current.delete(promptToken);
-      setNativePermissionActions(current => {
-        const next = { ...current };
-        delete next[promptToken];
-        return next;
-      });
-    }
-  }, [nativePermissionActions, nativePermissionRecord, operatorReady, refreshNativePermissionSnapshot]);
+  const {
+    currentNativePermissionState,
+    refreshNativePermissionSnapshot,
+    sendNativePermissionDecision,
+  } = useConversationNativePermissions({
+    operatorReady,
+    livePermissionScope,
+    livePermissionKey,
+    nativePermissionScopeRef,
+    nativePermissionRecord,
+    setNativePermissionRecord,
+    setNativePermissionSnapshotError,
+    nativePermissionActions,
+    setNativePermissionActions,
+    permissionActionLock,
+    lastPermissionAutoRefreshKey,
+  });
   const transientTurns = Object.values(currentPresentationStream?.turns ?? {})
     .filter((turn): turn is TransientTurn => turn.conversationId === selectedId)
     .sort((a, b) => a.turnId.localeCompare(b.turnId) || a.retryOrdinal - b.retryOrdinal);
@@ -1467,59 +917,22 @@ export function ConversationsPage({
   const [retryPending, setRetryPending] = useState(false);
   const [stopPending, setStopPending] = useState(false);
 
-  // REPORTED activity (T25): reload the latest exact turn/retry tuple, including completed
-  // turns, after restart. The activity projection is read-only and never supplies Stop/Retry authority.
-  const activityTurn = currentSnapshot ? activityTurnForRead(currentSnapshot) : null;
-  const activityTurnId = activityTurn?.turn_id ?? null;
-  const activityRetry = activityTurn?.retry_ordinal ?? 0;
-  const activityStatus = activityTurn?.status ?? null;
-  const [storedActivity, setStoredActivity] = useState<{ key: string; entries: ActivityEntry[] } | null>(null);
-  useEffect(() => {
-    if (!workspaceId || !selectedId || !activityTurnId) return;
-    const key = JSON.stringify([workspaceId, selectedId, activityTurnId, activityRetry]);
-    let current = true;
-    invoke<unknown>("list_conversation_turn_activity", {
-      workspaceId, conversationId: selectedId, turnId: activityTurnId, retryOrdinal: activityRetry,
-    }).then(page => {
-      const entries = parseActivityPage(page, activityTurnId, activityRetry);
-      if (current && entries) setStoredActivity({ key, entries });
-    }).catch(() => { /* activity is an aid; the transcript and turn state stay authoritative */ });
-    return () => { current = false; };
-  }, [workspaceId, selectedId, activityTurnId, activityRetry, activityStatus]);
-  const activityKey = activityTurnId && selectedId ? JSON.stringify([workspaceId, selectedId, activityTurnId, activityRetry]) : null;
-  const liveActivity = activityTurnId && selectedId
-    ? currentPresentationStream?.activities[JSON.stringify([selectedId, activityTurnId, activityRetry])]?.entries ?? EMPTY_ACTIVITY_ENTRIES
-    : EMPTY_ACTIVITY_ENTRIES;
-  const activityEntries = useMemo(
-    () => mergeActivity(storedActivity && storedActivity.key === activityKey ? storedActivity.entries : [], liveActivity),
-    [activityKey, storedActivity?.entries, storedActivity?.key, liveActivity],
-  );
-
-  // Context Used (003-T12): lazy read-only projection for the latest turn,
-  // loaded only when the disclosure opens. Committed receipts/attachments
-  // only; a failed read shows a retry, never an invented empty list.
-  const [contextUsedOpen, setContextUsedOpen] = useState(false);
-  const [contextUsedReload, setContextUsedReload] = useState(0);
-  const [storedContextUsed, setStoredContextUsed] = useState<{ key: string; view: ContextUsedView } | null>(null);
-  const [contextUsedError, setContextUsedError] = useState(false);
-  const contextUsedKey = activityTurnId && selectedId ? JSON.stringify([workspaceId, selectedId, activityTurnId]) : null;
-  useEffect(() => {
-    if (!contextUsedOpen || !workspaceId || !selectedId || !activityTurnId || !contextUsedKey) return;
-    if (storedContextUsed?.key === contextUsedKey && !contextUsedError) return;
-    let current = true;
-    invoke<unknown>("get_conversation_turn_context_used", {
-      workspaceId, conversationId: selectedId, turnId: activityTurnId,
-    }).then(value => {
-      const view = parseContextUsed(value, selectedId, activityTurnId);
-      if (!current) return;
-      if (view) { setStoredContextUsed({ key: contextUsedKey, view }); setContextUsedError(false); }
-      else setContextUsedError(true);
-    }).catch(() => { if (current) setContextUsedError(true); });
-    return () => { current = false; };
-  }, [workspaceId, selectedId, activityTurnId, contextUsedKey, contextUsedOpen, contextUsedReload]); // eslint-disable-line react-hooks/exhaustive-deps
-  const contextUsedView = storedContextUsed && storedContextUsed.key === contextUsedKey ? storedContextUsed.view : null;
-  const contextUsedRowsForTurn = contextUsedView ? contextUsedRows(contextUsedView) : [];
-  const contextUsedReceipt = contextUsedView ? contextUsedReceiptLabel(contextUsedView) : null;
+  const {
+    activityTurnId,
+    activityEntries,
+    setContextUsedOpen,
+    setContextUsedError,
+    setContextUsedReload,
+    contextUsedError,
+    contextUsedView,
+    contextUsedRowsForTurn,
+    contextUsedReceipt,
+  } = useConversationTurnProjections({
+    workspaceId,
+    selectedId,
+    currentSnapshot,
+    currentPresentationStream,
+  });
 
   const transientStreaming = transientTurns.some(t => t.state === "STREAMING" || t.state === "RECONNECTING");
   // Every nonterminal status, a visible streamed turn and an in-flight submit (including the gap
@@ -1547,186 +960,27 @@ export function ConversationsPage({
   const selectedBinding = selectedAgentBindingId
     ? agentBindings.find(binding => binding.agentBindingId === selectedAgentBindingId) ?? null
     : null;
-  const [agentDescriptorLoad, setAgentDescriptorLoad] = useState<{
-    bindingId: string | null;
-    status: "LOADING" | "READY" | "FAILED";
-    descriptor: AgentControlDescriptor | null;
-    observedAt: string | null;
-    reason: string | null;
-  }>({ bindingId: null, status: "LOADING", descriptor: null, observedAt: null, reason: null });
-  useEffect(() => {
-    if (!workspaceId || !selectedBinding || !selectedBindingEligible) {
-      setAgentDescriptorLoad({
-        bindingId: selectedAgentBindingId,
-        status: "FAILED",
-        descriptor: null,
-        observedAt: null,
-        reason: "Select an available agent to send",
-      });
-      return;
-    }
-    const bindingId = selectedBinding.agentBindingId;
-    const profileId = selectedBinding.agentProfileId;
-    let cancelled = false;
-    setAgentDescriptorLoad({
-      bindingId,
-      status: "LOADING",
-      descriptor: null,
-      observedAt: null,
-      reason: "Checking agent controls…",
-    });
-    const observedAt = new Date().toISOString();
-    void desktopAgentControlDescriptorApi.get(workspaceId, profileId)
-      .catch(() => desktopAgentControlDescriptorApi.refresh(workspaceId, profileId))
-      .then((descriptor: AgentControlDescriptor) => {
-        if (cancelled) return;
-        setAgentDescriptorLoad({
-          bindingId,
-          status: "READY",
-          descriptor,
-          observedAt,
-          reason: null,
-        });
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setAgentDescriptorLoad({
-          bindingId,
-          status: "FAILED",
-          descriptor: null,
-          observedAt: null,
-          reason: "Refresh this agent’s current controls before sending.",
-        });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    workspaceId,
-    selectedAgentBindingId,
-    selectedBindingEligible,
-    selectedBinding?.agentBindingId,
-    selectedBinding?.agentProfileId,
-  ]);
   // Composer attachments (T14): chips are kept per selected Conversation and survive a refused send.
   const [attachmentChips, setAttachmentChips] = useState<Record<string, AttachmentChip[]>>({});
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const [pickerState, setPickerState] = useState<{
-    status: "LOADING" | "READY" | "FAILED";
-    items: AttachmentCandidate[];
-    nextCursor: string | null;
-    loadingMore: boolean;
-    moreFailed: boolean;
-    cursorStalled: boolean;
-  }>({ status: "LOADING", items: [], nextCursor: null, loadingMore: false, moreFailed: false, cursorStalled: false });
-  const pickerGeneration = useRef(0);
-  const pickerMoreRequest = useRef<{ generation: number; cursor: string } | null>(null);
-  const consumedPickerCursors = useRef(new Set<string>());
-  const pickerScopeKey = JSON.stringify([workspaceId, selectedId ?? "__new_chat_draft__"]);
-  const pickerScopeRef = useRef(pickerScopeKey);
-  pickerScopeRef.current = pickerScopeKey;
-
-  useEffect(() => {
-    pickerGeneration.current += 1;
-    pickerMoreRequest.current = null;
-    consumedPickerCursors.current.clear();
-    setPickerOpen(false);
-    setPickerState({ status: "LOADING", items: [], nextCursor: null, loadingMore: false, moreFailed: false, cursorStalled: false });
-  }, [pickerScopeKey]);
-
   const chips = attachmentDraftKey ? attachmentChips[attachmentDraftKey] ?? [] : [];
-  const composerAttachments = chips.map(chip => ({
-    id: chip.resourceId,
-    kind: "RESOURCE" as const,
-    name: chip.displayName,
-  }));
-  const [selectedModelOptions, setSelectedModelOptions] = useState<{
-    scopeKey: string;
-    model: string | null;
-    effort: string | null;
-    modelSelection: ModelSelection | null;
-  }>({ scopeKey: "", model: null, effort: null, modelSelection: null });
-  const modelOptionScopeKey = selectedBinding && agentDescriptorLoad.bindingId === selectedBinding.agentBindingId && agentDescriptorLoad.descriptor
-    ? JSON.stringify([workspaceId, selectedBinding.agentBindingId, agentDescriptorLoad.descriptor.descriptor_digest])
-    : "";
-  const activeModelChoice = modelOptionScopeKey && selectedModelOptions.scopeKey === modelOptionScopeKey
-    ? { model: selectedModelOptions.model, effort: selectedModelOptions.effort, modelSelection: selectedModelOptions.modelSelection }
-    : { model: null, effort: null, modelSelection: null };
-  const selectedDescriptorOptions = useMemo<Record<string, unknown>>(() => {
-    const descriptor = agentDescriptorLoad.descriptor;
-    if (!descriptor || !modelOptionScopeKey) return {};
-    const declaredOptions = descriptor.session_options?.options ?? [];
-    const next: Record<string, unknown> = {};
-    if (activeModelChoice.modelSelection && activeModelChoice.modelSelection.descriptorRevision === descriptor.descriptor_digest) {
-      next[activeModelChoice.modelSelection.optionId] = activeModelChoice.modelSelection.providerModelId;
-    }
-    if (activeModelChoice.effort) {
-      const effortOpt = declaredOptions.find(opt => opt.semantic_hint === "EFFORT");
-      if (effortOpt) next[effortOpt.option_id] = activeModelChoice.effort;
-    }
-    return next;
-  }, [agentDescriptorLoad.descriptor, modelOptionScopeKey, activeModelChoice.modelSelection, activeModelChoice.effort]);
-  const agentSurface = (() => {
-    if (!workspaceId || !selectedBinding || !selectedBindingEligible) {
-      return { status: "BLOCKED" as const, reason: "Select an available agent to send", resourcesSupported: false, surface: null };
-    }
-    if (agentDescriptorLoad.bindingId !== selectedBinding.agentBindingId) {
-      return { status: "BLOCKED" as const, reason: "Checking agent controls…", resourcesSupported: false, surface: null };
-    }
-    if (agentDescriptorLoad.status === "LOADING") {
-      return { status: "BLOCKED" as const, reason: agentDescriptorLoad.reason ?? "Checking agent controls…", resourcesSupported: false, surface: null };
-    }
-    if (agentDescriptorLoad.status !== "READY" || !agentDescriptorLoad.descriptor || !agentDescriptorLoad.observedAt) {
-      return {
-        status: "BLOCKED" as const,
-        reason: agentDescriptorLoad.reason ?? "Refresh this agent’s current controls before sending.",
-        resourcesSupported: false,
-        surface: null,
-      };
-    }
-    const resourcesSupported = agentDescriptorLoad.descriptor.input_surface.resources;
-    const surface = deriveConversationAgentSurface({
-      workspaceId,
-      conversationId: selectedId ?? "__new_chat__",
-      agentBindingId: selectedBinding.agentBindingId,
-      descriptor: agentDescriptorLoad.descriptor,
-      descriptorObservedAt: agentDescriptorLoad.observedAt,
-      enabled: selectedBinding.enabled,
-      leadEligible: selectedBinding.leadEligible,
-      draft: composerDraft,
-      attachments: composerAttachments,
-      nativeTokens: [],
-      selectedOptions: selectedDescriptorOptions,
-    }, Date.now());
-    return {
-      status: surface.status === "READY" ? "READY" as const : "BLOCKED" as const,
-      reason: surface.status === "READY" ? null : (surface.blockers[0] ?? "Agent controls are not ready"),
-      resourcesSupported,
-      surface,
-    };
-  })();
-  const modelPickerView = agentSurface.surface
-    ? deriveModelPicker(
-        agentSurface.surface,
-        agentDescriptorLoad.descriptor,
-        { model: activeModelChoice.model, effort: activeModelChoice.effort },
-        !operatorReady ? "OFFLINE" : agentDescriptorLoad.status === "LOADING" ? "LOADING" : agentDescriptorLoad.status === "FAILED" ? "ERROR" : "READY",
-      )
-    : null;
-  const effortControl = (() => {
-    if (modelPickerView?.state === "READY" && modelPickerView.effort) return modelPickerView.effort;
-    const effortOption = agentSurface.surface?.controls?.options.find(option => option.semantic_hint === "EFFORT");
-    const schema = effortOption?.value_schema as { enum?: unknown } | null | undefined;
-    const values = schema && Array.isArray(schema.enum)
-      ? schema.enum.filter((value): value is string => typeof value === "string" && value.length > 0)
-      : [];
-    if (!effortOption || values.length === 0) return null;
-    return {
-      optionId: effortOption.option_id,
-      values,
-      selected: values.includes(activeModelChoice.effort ?? "") ? activeModelChoice.effort : null,
-    };
-  })();
+  const {
+    agentDescriptorLoad,
+    setSelectedModelOptions,
+    modelOptionScopeKey,
+    activeModelChoice,
+    agentSurface,
+    modelPickerView,
+    effortControl,
+  } = useConversationAgentSurface({
+    workspaceId,
+    selectedId,
+    selectedAgentBindingId,
+    selectedBinding,
+    selectedBindingEligible,
+    operatorReady,
+    composerDraft,
+    chips,
+  });
   const agentSurfaceReady = agentSurface.status === "READY";
   const attachmentPickerEnabled = agentSurface.resourcesSupported;
   const sendEligible = isSendEligible({
@@ -1744,110 +998,19 @@ export function ConversationsPage({
   const pendingSendForSelection = selectedId
     ? pendingSendsInWorkspace.find(send => send.conversationId === selectedId) ?? null
     : null;
-  const attachmentPickerTriggerRef = useRef<HTMLButtonElement>(null);
-  const attachmentPickerRef = useRef<HTMLDivElement>(null);
-
-  const openPicker = () => {
-    if (!workspaceId || !attachmentPickerEnabled) return;
-    const generation = pickerGeneration.current + 1;
-    pickerGeneration.current = generation;
-    pickerMoreRequest.current = null;
-    consumedPickerCursors.current.clear();
-    const scopeKey = pickerScopeKey;
-    setPickerOpen(true);
-    setPickerState({ status: "LOADING", items: [], nextCursor: null, loadingMore: false, moreFailed: false, cursorStalled: false });
-    invoke<{ items: AttachmentCandidate[]; nextCursor: string | null }>("list_resources", { workspaceId, cursor: null })
-      .then(page => {
-        if (generation !== pickerGeneration.current || scopeKey !== pickerScopeRef.current) return;
-        const cursorStatus = classifyAttachmentCursor(null, page.nextCursor, []);
-        setPickerState({
-          status: "READY",
-          items: mergeAttachmentCandidates([], page.items, workspaceId),
-          nextCursor: cursorStatus === "MORE" ? page.nextCursor : null,
-          loadingMore: false,
-          moreFailed: false,
-          cursorStalled: cursorStatus === "STALLED",
-        });
-      })
-      .catch(() => {
-        if (generation !== pickerGeneration.current || scopeKey !== pickerScopeRef.current) return;
-        setPickerState({ status: "FAILED", items: [], nextCursor: null, loadingMore: false, moreFailed: false, cursorStalled: false });
-      });
-  };
-
-  const closePicker = useCallback((restoreFocus = false) => {
-    pickerGeneration.current += 1;
-    pickerMoreRequest.current = null;
-    setPickerOpen(false);
-    if (restoreFocus) {
-      window.requestAnimationFrame(() => {
-        attachmentPickerTriggerRef.current?.focus();
-      });
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!pickerOpen) return;
-    const frame = window.requestAnimationFrame(() => {
-      const dialog = attachmentPickerRef.current;
-      if (!dialog) return;
-      const firstFocusable = dialog.querySelector<HTMLElement>("button:not(:disabled)");
-      (firstFocusable ?? dialog).focus();
-    });
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closePicker(true);
-      }
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
-      if (
-        target &&
-        !attachmentPickerRef.current?.contains(target) &&
-        !attachmentPickerTriggerRef.current?.contains(target)
-      ) {
-        closePicker(false);
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    document.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      document.removeEventListener("keydown", onKeyDown);
-      document.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [pickerOpen, closePicker]);
-
-  const loadMorePickerFiles = async () => {
-    const cursor = pickerState.nextCursor;
-    if (!workspaceId || !cursor || pickerMoreRequest.current) return;
-    const generation = pickerGeneration.current;
-    const scopeKey = pickerScopeKey;
-    const request = { generation, cursor };
-    pickerMoreRequest.current = request;
-    setPickerState(current => ({ ...current, loadingMore: true, moreFailed: false }));
-    try {
-      const page = await invoke<{ items: AttachmentCandidate[]; nextCursor: string | null }>("list_resources", { workspaceId, cursor });
-      if (generation !== pickerGeneration.current || scopeKey !== pickerScopeRef.current) return;
-      const cursorStatus = classifyAttachmentCursor(cursor, page.nextCursor, [...consumedPickerCursors.current, cursor]);
-      consumedPickerCursors.current.add(cursor);
-      setPickerState(current => ({
-        ...current,
-        status: "READY",
-        items: mergeAttachmentCandidates(current.items, page.items, workspaceId),
-        nextCursor: cursorStatus === "MORE" ? page.nextCursor : null,
-        loadingMore: false,
-        moreFailed: false,
-        cursorStalled: cursorStatus === "STALLED",
-      }));
-    } catch {
-      if (generation !== pickerGeneration.current || scopeKey !== pickerScopeRef.current) return;
-      setPickerState(current => ({ ...current, loadingMore: false, moreFailed: true }));
-    } finally {
-      if (pickerMoreRequest.current === request) pickerMoreRequest.current = null;
-    }
-  };
+  const {
+    pickerOpen,
+    pickerState,
+    attachmentPickerTriggerRef,
+    attachmentPickerRef,
+    openPicker,
+    closePicker,
+    loadMorePickerFiles,
+  } = useConversationAttachmentPicker({
+    workspaceId,
+    selectedId,
+    attachmentPickerEnabled,
+  });
 
   const retryPendingConversationSend = async (request: PendingConversationSend) => {
     if (!operatorReady || sendingTurn || request.workspaceId !== workspaceId) return;
@@ -2095,54 +1258,22 @@ export function ConversationsPage({
   // Stick-to-bottom autoscroll (001-T26, AC-030): follow new content only while the reader is
   // already at the bottom and not selecting text; otherwise keep the position and show an indicator.
   const [showNewMessages, setShowNewMessages] = useState(false);
-  const atBottomRef = useRef(true);
-  const lastContentSignatureRef = useRef<string | null>(null);
-  const followScrollSelectionKey = useRef<string | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const wasOccupyingRef = useRef(false);
-  const onStreamScroll = () => {
-    const element = streamContainerRef.current;
-    if (!element) return;
-    const atBottom = isAtBottom(element);
-    atBottomRef.current = atBottom;
-    if (atBottom) setShowNewMessages(false);
-  };
-  const scrollToBottom = (behavior: ScrollBehavior = "auto") => {
-    const element = streamContainerRef.current;
-    if (!element) return;
-    element.scrollTo({ top: element.scrollHeight, behavior });
-    atBottomRef.current = true;
-    setShowNewMessages(false);
-  };
-  const contentIds = (currentSnapshot?.messages ?? []).map(message => message.message_id);
-  const transientLength = transientTurns.reduce((total, turn) => total + turn.text.length, 0);
-  const signature = contentSignature(contentIds, transientLength);
-  useEffect(() => {
-    if (followScrollSelectionKey.current !== selectionKey) {
-      // A different Conversation starts at the bottom without an indicator.
-      followScrollSelectionKey.current = selectionKey;
-      lastContentSignatureRef.current = signature;
-      atBottomRef.current = true;
-      setShowNewMessages(false);
-      scrollToBottom();
-      return;
-    }
-    if (lastContentSignatureRef.current === signature) return;
-    lastContentSignatureRef.current = signature;
-    const selection = typeof window !== "undefined" ? window.getSelection?.() : null;
-    const decision = scrollFollowDecision({
-      wasAtBottom: atBottomRef.current,
-      hasNewContent: true,
-      selectionActive: Boolean(selection && !selection.isCollapsed && selection.toString().length > 0),
-    });
-    if (decision === "FOLLOW") scrollToBottom();
-    else if (decision === "INDICATE") setShowNewMessages(true);
-  }, [signature, selectionKey]);
-  // When a turn leaves the composer fence, return focus to the composer (Stop's accessibility contract).
-  useEffect(() => {
-    if (wasOccupyingRef.current && !isTurnRunning) composerTextareaRef.current?.focus();
-    wasOccupyingRef.current = isTurnRunning;
-  }, [isTurnRunning]);
+  const {
+    heightCacheRef,
+    deferredScrollTop,
+    streamViewportHeight,
+    onStreamScroll,
+    scrollToBottom,
+  } = useConversationScroll({
+    selectionKey,
+    currentSnapshot,
+    transientTurns,
+    isTurnRunning,
+    streamContainerRef,
+    composerTextareaRef,
+    setShowNewMessages,
+  });
 
     
   const applyStarterPrompt = (prompt: string) => {
@@ -2162,618 +1293,159 @@ export function ConversationsPage({
 
   return (
     <div className="conversations-page-modern">
-      {/* Top Breadcrumbs & Window Actions Bar */}
-      <header className="conversation-top-breadcrumbs">
-        <button
-          ref={navigationTriggerRef}
-          className="icon-button mobile-navigation-toggle conversation-navigation-toggle"
-          type="button"
-          aria-label="Open main navigation"
-          aria-controls="main-navigation"
-          aria-haspopup="dialog"
-          aria-expanded={navigationOpen}
-          onClick={onOpenNavigation}
-        >
-          <span aria-hidden="true">☰</span>
-          <span>Menu</span>
-        </button>
-        <span className="crumb-workspace">{workspaceName}</span>
-        <span className="crumb-sep">/</span>
-        <strong className="crumb-title">{conversationTitle(selected?.title)}</strong>
-        {statusLabel && <span className="conversation-header-badge">{statusLabel}</span>}
-        {streamStatusLabel && <span className="conversation-header-badge">{streamStatusLabel}</span>}
-        {(error || createReceiptError) && <span className="conversation-header-badge is-error">{error || createReceiptError?.message}</span>}
-        <div className="conversation-top-actions">
-          <button className="conversation-action-icon-btn" type="button" title="More options are unavailable" aria-label="More options (unavailable)" disabled>
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-              <circle cx="12" cy="5" r="2" />
-              <circle cx="12" cy="12" r="2" />
-              <circle cx="12" cy="19" r="2" />
-            </svg>
-          </button>
-          <button
-            ref={workbenchTriggerRef}
-            className="conversation-action-icon-btn"
-            type="button"
-            onClick={onToggleWorkbench}
-              aria-label={workbenchOpen ? "Close side panel" : "Open side panel"}
-            title={workbenchOpen ? "Close side pane" : "Open side pane"}
-          >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="2" />
-              <path d="M15 3v18" />
-            </svg>
-          </button>
-        </div>
-      </header>
+      <ConversationHeaderAndBanners
+        workspaceId={workspaceId}
+        workspaceName={workspaceName}
+        selected={selected}
+        selectedId={selectedId}
+        items={items}
+        statusLabel={statusLabel}
+        streamStatusLabel={streamStatusLabel}
+        error={error}
+        createReceiptError={createReceiptError}
+        navigationOpen={navigationOpen}
+        navigationTriggerRef={navigationTriggerRef}
+        onOpenNavigation={onOpenNavigation}
+        workbenchOpen={workbenchOpen}
+        workbenchTriggerRef={workbenchTriggerRef}
+        onToggleWorkbench={onToggleWorkbench}
+        operatorReady={operatorReady}
+        busy={busy}
+        sendingTurn={sendingTurn}
+        createJournalStatus={createJournalStatus}
+        onRetryCreateJournal={() => {
+          setCreateJournalStatus("LOADING");
+          setCreateJournalAttempt(current => current + 1);
+        }}
+        sendJournalStatus={sendJournalStatus}
+        onRetrySendJournal={() => {
+          setSendJournalStatus("LOADING");
+          setSendJournalAttempt(current => current + 1);
+        }}
+        pendingSendsInWorkspace={pendingSendsInWorkspace}
+        pendingCreateRequests={pendingCreateRequests}
+        onSelectConversation={setSelectedId}
+        onRetryPendingSend={request => void retryPendingConversationSend(request)}
+        onRetryPendingCreate={request => void submitCreate(request)}
+      />
 
-      {createJournalStatus === "FAILED" && (
-        <div className="conversation-create-journal-error" role="alert">
-          <p>Pending Conversation requests could not be checked. New Chat is paused to avoid duplicating an uncertain create request.</p>
-          <button
-            className="quiet-button"
-            type="button"
-            disabled={!operatorReady}
-            onClick={() => {
-              setCreateJournalStatus("LOADING");
-              setCreateJournalAttempt(current => current + 1);
-            }}
-          >
-            Retry checking pending Conversation requests
-          </button>
-        </div>
-      )}
+      <ConversationStreamView
+        workspaceId={workspaceId}
+        selected={selected}
+        currentSnapshot={currentSnapshot}
+        transientTurns={transientTurns}
+        streamContainerRef={streamContainerRef}
+        streamBottomRef={streamBottomRef}
+        heightCacheRef={heightCacheRef}
+        deferredScrollTop={deferredScrollTop}
+        streamViewportHeight={streamViewportHeight}
+        onStreamScroll={onStreamScroll}
+        operatorReady={operatorReady}
+        executionReady={executionReady}
+        busy={busy}
+        loadingMore={loadingMore}
+        onLoadMoreMessages={() => void loadMoreMessages()}
+        automaticRichIds={automaticRichIds}
+        richPresentationEpochs={richPresentationEpochs}
+        richPresentationEnabled={richPresentationEnabled}
+        agentBindings={agentBindings}
+        agentProfiles={agentProfiles}
+        agentChoices={agentChoices}
+        copiedMessageId={copiedMessageId}
+        onCopyAssistantMessage={message => void copyAssistantMessage(message)}
+        isTurnRunning={isTurnRunning}
+        pendingSendForSelection={pendingSendForSelection}
+        sendJournalStatus={sendJournalStatus}
+        onFocusAgentSwitcher={focusAgentSwitcher}
+        taskPromotionTriggers={taskPromotionTriggers}
+        onOpenTaskPromotion={openTaskPromotion}
+        activityEntries={activityEntries}
+        activityTurnId={activityTurnId}
+        retrying={retrying}
+        retryPending={retryPending}
+        onRetryTurn={() => void retryTurn()}
+        contextUsedError={contextUsedError}
+        contextUsedView={contextUsedView}
+        contextUsedRowsForTurn={contextUsedRowsForTurn}
+        contextUsedReceipt={contextUsedReceipt}
+        onToggleContextUsed={setContextUsedOpen}
+        onRetryContextUsed={() => { setContextUsedError(false); setContextUsedReload(value => value + 1); }}
+        currentNativePermissionState={currentNativePermissionState}
+        nativePermissionSnapshotError={nativePermissionSnapshotError}
+        nativePermissionActions={nativePermissionActions}
+        livePermissionScope={livePermissionScope}
+        livePermissionKey={livePermissionKey}
+        onNativePermissionDecision={(promptToken, decision) => void sendNativePermissionDecision(promptToken, decision)}
+        onRefreshNativePermissionSnapshot={(scope, key) => {
+          void refreshNativePermissionSnapshot(scope, key).catch(() => setNativePermissionSnapshotError(true));
+        }}
+        onApplyStarterPrompt={applyStarterPrompt}
+        showNewMessages={showNewMessages}
+        onScrollToBottom={scrollToBottom}
+      />
 
-      {sendJournalStatus === "LOADING" && operatorReady && (
-        <div className="conversation-create-journal-error" role="status">
-          <p>Checking for a message that may need safe retry…</p>
-        </div>
-      )}
-      {sendJournalStatus === "FAILED" && operatorReady && (
-        <div className="conversation-create-journal-error" role="alert">
-          <p>Pending sends could not be checked. Sending in an existing Conversation is paused until the saved request is confirmed.</p>
-          <button className="quiet-button" type="button" onClick={() => {
-            setSendJournalStatus("LOADING");
-            setSendJournalAttempt(current => current + 1);
-          }}>
-            Check pending sends again
-          </button>
-        </div>
-      )}
-      {pendingSendsInWorkspace.map(request => {
-        const text = pendingConversationSendText(request);
-        const title = items.find(item => item.conversation_id === request.conversationId)?.title;
-        return (
-          <div className="conversation-create-journal-error" role="status" key={`${request.workspaceId}\u0000${request.conversationId}\u0000${request.requestId}`}>
-            <p>
-              <strong>Saved send needs resolution.</strong> The exact request is retained on this device; retry uses the same identity to confirm or replay it without creating a duplicate message
-              {title ? ` in “${title}”` : " in this Conversation"}.
-              {text && <> Preview: “{text.slice(0, 160)}{text.length > 160 ? "…" : ""}”</>}
-              {request.attachmentLabels.length > 0 && <> Attachments: {request.attachmentLabels.join(", ")}.</>}
-            </p>
-            {text && <details>
-              <summary>View saved message</summary>
-              <p>{text}</p>
-            </details>}
-            {selectedId !== request.conversationId && (
-              <button className="quiet-button" type="button" onClick={() => setSelectedId(request.conversationId)}>
-                Open Conversation
-              </button>
-            )}
-            <button
-              className="quiet-button"
-              type="button"
-              disabled={!operatorReady || sendingTurn}
-              onClick={() => void retryPendingConversationSend(request)}
-            >
-              {sendingTurn && selectedId === request.conversationId ? "Checking saved send…" : "Retry saved send"}
-            </button>
-          </div>
-        );
-      })}
-
-      {createJournalStatus === "READY" && pendingCreateRequests
-        .filter(request => request.workspaceId === workspaceId)
-        .map(request => {
-          const firstText = request.firstTurn?.content.find(block => block.kind === "TEXT")?.text;
-          return (
-            <div className="conversation-create-journal-error" role="status" key={request.requestId}>
-              <p>{request.firstTurn
-                ? `A first message is saved for safe retry: “${firstText?.slice(0, 96) ?? request.title ?? "New conversation"}”.`
-                : `A Conversation creation receipt is awaiting confirmation: “${request.title ?? "Untitled conversation"}”.`}</p>
-              <button className="quiet-button" type="button" disabled={!operatorReady || busy}
-                onClick={() => void submitCreate(request)}>
-                Retry safely
-              </button>
-            </div>
-          );
-        })}
-
-      {/* Main Conversation Canvas */}
-      <div className="conversation-stream-container" ref={streamContainerRef} onScroll={onStreamScroll}>
-        <div className="conversation-messages-flow">
-          {(currentSnapshot?.messages && currentSnapshot.messages.length > 0) || transientTurns.length > 0 ? (
-            <>
-              {currentSnapshot?.next_cursor && (
-                <button
-                  type="button"
-                  className="conversation-load-more"
-                  onClick={() => void loadMoreMessages()}
-                  disabled={!operatorReady || busy || loadingMore}
-                >
-                  {loadingMore ? "Loading messages..." : "Load earlier messages"}
-                </button>
-              )}
-
-              {(currentSnapshot?.messages ?? []).map(message => {
-                const source = selected?.conversation_id
-                  ? findTaskPromotionSource(workspaceId, selected.conversation_id, currentSnapshot?.messages ?? [], message.message_id)
-                  : null;
-                return <article className={"message-row " + message.role.toLowerCase()} key={message.message_id}>
-                  {message.role === "USER" ? (
-                    <div className="message-user-wrap">
-                      <div className="message-user-bubble">{messageText(message)}</div><time className="message-time">{timeLabel(message.created_at)}</time>
-                    </div>
-                  ) : (
-                    <div className="message-assistant-wrap">
-                      <ConversationProducerLabel message={message} bindings={agentBindings} profiles={agentProfiles} />
-                      <div className="message-assistant-body">
-                        <ConversationMessageContent
-                          workspaceId={workspaceId}
-                          conversationId={selected?.conversation_id ?? ""}
-                          message={message}
-                          autoLoadRich={automaticRichIds.has(message.message_id)}
-                          presentationEpoch={richPresentationEpochs.get(message.message_id) ?? 0}
-                          richPresentationEnabled={richPresentationEnabled}
-                        />
-                        <div className="conversation-message-actions" role="toolbar" aria-label="Reply actions">
-                          <button
-                            type="button"
-                            className={`conversation-message-action-btn${copiedMessageId === message.message_id ? " is-copied" : ""}`}
-                            aria-label={copiedMessageId === message.message_id ? "Copied reply" : "Copy reply"}
-                            title="Copy reply text"
-                            onClick={() => void copyAssistantMessage(message)}
-                          >
-                            {copiedMessageId === message.message_id ? "Copied" : "Copy"}
-                          </button>
-                          {(agentBindings.length >= 2 || agentChoices.filter(choice => choice.selectable).length >= 2) && (
-                            <button
-                              type="button"
-                              className="conversation-message-action-btn"
-                              disabled={!operatorReady || isTurnRunning || pendingSendForSelection !== null}
-                              title="Continue with another native agent"
-                              onClick={focusAgentSwitcher}
-                            >
-                              Switch agent
-                            </button>
-                          )}
-                          {source && <button
-                            ref={element => {
-                              if (element) taskPromotionTriggers.current.set(message.message_id, element);
-                              else taskPromotionTriggers.current.delete(message.message_id);
-                            }}
-                            type="button"
-                            className="conversation-task-promotion-trigger"
-                            disabled={!operatorReady}
-                            title={!operatorReady ? "Start the local Runtime to create a Task" : "Create a Task from this completed reply"}
-                            onClick={() => openTaskPromotion(source)}
-                          >Continue as Task</button>}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </article>;
-              })}
-
-              {activityEntries.length > 0 && !retrying && (
-                <article className="message-row agent turn-activity-row">
-                  <div className="message-assistant-wrap"><div className="message-assistant-body"><TurnActivityView entries={activityEntries} /></div></div>
-                </article>
-              )}
-
-              {activityTurnId && !retrying && (
-                <article className="message-row agent context-used-row">
-                  <div className="message-assistant-wrap"><div className="message-assistant-body">
-                    <details
-                      className="context-used-disclosure"
-                      onToggle={event => setContextUsedOpen(event.currentTarget.open)}
-                    >
-                      <summary>Context used</summary>
-                      {contextUsedError ? (
-                        <p role="alert">Context used could not be loaded. <button type="button" className="quiet-button" disabled={!operatorReady}
-                          onClick={() => { setContextUsedError(false); setContextUsedReload(value => value + 1); }}>Try again</button></p>
-                      ) : !contextUsedView ? (
-                        <p role="status">Loading committed context…</p>
-                      ) : contextUsedRowsForTurn.length === 0 && !contextUsedReceipt ? (
-                        <p role="status">No grounded context was admitted for this turn.</p>
-                      ) : (
-                        <>
-                          {contextUsedReceipt && <p className="context-used-receipt">{contextUsedReceipt}</p>}
-                          <ul className="context-used-list">
-                            {contextUsedRowsForTurn.map(row => (
-                              <li key={row.key}>
-                                <span>{row.resourceLabel}</span>{" @ "}
-                                <span>{row.revisionLabel}</span>{" · "}
-                                <span title={row.digestLabel}>{row.digestLabel}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </>
-                      )}
-                    </details>
-                  </div></div>
-                </article>
-              )}
-
-              {Object.values(currentNativePermissionState.prompts).sort((a, b) => a.sequence - b.sequence).map(prompt => (
-                <article className="message-row agent native-permission-row" key={`native-permission-${prompt.promptToken}`}>
-                  <div className="message-assistant-wrap"><div className="message-assistant-body">
-                    <NativePermissionCard
-                      prompt={prompt}
-                      disabled={!operatorReady || nativePermissionSnapshotError || currentNativePermissionState.needsRefresh || prompt.state !== "PENDING"}
-                      refreshDisabled={!operatorReady}
-                      sendingDecision={nativePermissionActions[prompt.promptToken] ?? null}
-                      onDecision={decision => void sendNativePermissionDecision(prompt.promptToken, decision)}
-                      onRefresh={() => {
-                        if (!livePermissionScope || !livePermissionKey) return;
-                        void refreshNativePermissionSnapshot(livePermissionScope, livePermissionKey)
-                          .catch(() => setNativePermissionSnapshotError(true));
-                      }}
-                    />
-                  </div></div>
-                </article>
-              ))}
-              {nativePermissionSnapshotError && <div className="native-permission-notice native-permission-refresh-error" role="alert">
-                <span>The live agent request could not be checked. Decisions stay disabled until its current state is confirmed.</span>
-                {livePermissionScope && livePermissionKey && <button type="button" className="quiet-button" disabled={!operatorReady}
-                  onClick={() => void refreshNativePermissionSnapshot(livePermissionScope, livePermissionKey)
-                    .catch(() => setNativePermissionSnapshotError(true))}>Check live status</button>}
-              </div>}
-
-              {transientTurns.map(turn => (
-                <article
-                  className="message-row agent transient"
-                  key={`${turn.conversationId}\0${turn.turnId}\0${turn.retryOrdinal}`}
-                >
-                  <div className="message-assistant-wrap">
-                    <div className="message-assistant-body">
-                      {turn.text}
-                      {turn.state === "STREAMING" || turn.state === "RECONNECTING"
-                        ? <span className="assistant-streaming-cursor" />
-                        : null}
-                      {turn.state === "INCOMPLETE" && turn.recoveryState === "STOP_UNCONFIRMED" && (
-                        <p role="status">
-                          <strong>Stop was not confirmed.</strong> The agent has not confirmed it
-                          stopped, so this turn has not been cancelled. LiteCowork keeps it in a
-                          stop-unconfirmed state instead of showing a completed or cancelled result.
-                        </p>
-                      )}
-                      {turn.state === "INCOMPLETE" && turn.recoveryState !== "STOP_UNCONFIRMED" && (
-                        <p role="status">This response is incomplete. The committed history above is the
-                          record; transient text that was not settled is not shown as an answer.</p>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              ))}
-
-              {retrying && (
-                <article className="message-row agent turn-failed" role="group" aria-label={`Turn failed. ${retryReasonLabel(retrying.reason_code)}`}>
-                  <div className="message-assistant-wrap">
-                    <div className="message-assistant-body turn-failed-card">
-                      <p><strong>This turn failed.</strong> {retryReasonLabel(retrying.reason_code)} Your message was kept.</p>
-                      {!executionReady && <p role="status">Retry is paused until the current Runtime is online and ready.</p>}
-                      <TurnActivityView entries={activityEntries} />
-                      <button
-                        className="quiet-button"
-                        type="button"
-                        disabled={!canRetryTurn(retrying, retryPending || !operatorReady, executionReady)}
-                        aria-label={`Retry turn. ${retryReasonLabel(retrying.reason_code)}`}
-                        onClick={() => void retryTurn()}
-                      >
-                        {retryPending ? "Retrying…" : "Retry"}
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              )}
-            </>
-          ) : (
-            <div className="message-assistant-wrap conversation-welcome-wrap">
-              {/*
-                A-26 empty-state contract (docs/V1-UI-SCREEN-CONTRACT.md "Conversation screen"):
-                the empty canvas must be truthful and LiteCowork-branded. It must NOT carry
-                third-party "Antigravity" branding and must NOT advertise any capability the
-                current build cannot perform. Ordinary chat routes through the selected native
-                agent harness; nothing here claims terminal execution, verification or other
-                unqualified behavior.
-              */}
-              <div className="message-assistant-body conversation-empty-state">
-                <h2 className="conversation-welcome-title">What shall we do today?</h2>
-                <p className="conversation-welcome-subtitle">
-                  Start a conversation in this Workspace. Messages go to the native agent you select,
-                  which owns its own reasoning, models and tools. Ordinary chat does not create a Task
-                  or require a Coworker.
-                </p>
-              </div>
-              <div className="conversation-starter-grid" role="group" aria-label="Conversation starters">
-                {CONVERSATION_STARTER_CARDS.map(card => (
-                  <button
-                    key={card.id}
-                    type="button"
-                    className="conversation-starter-card"
-                    disabled={isTurnRunning || pendingSendForSelection !== null || sendJournalStatus !== "READY"}
-                    onClick={() => applyStarterPrompt(card.prompt)}
-                  >
-                    <span className="conversation-starter-icon" aria-hidden="true">
-                      <StarterCardIcon kind={card.icon} />
-                    </span>
-                    <span className="conversation-starter-copy">
-                      <strong className="conversation-starter-title">{card.title}</strong>
-                      <span className="conversation-starter-desc">{card.description}</span>
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Scroll to bottom button, with the new-messages indicator while the reader is in history */}
-        <div className="scroll-to-bottom-wrap">
-          {showNewMessages && (
-            <span className="new-messages-indicator" role="status">New messages</span>
-          )}
-          <button
-            className="scroll-to-bottom-btn"
-            type="button"
-            onClick={() => scrollToBottom("smooth")}
-            title={showNewMessages ? "New messages: scroll to bottom" : "Scroll to bottom"}
-            aria-label={showNewMessages ? "New messages, scroll to bottom" : "Scroll to bottom"}
-          >
-            ↓
-          </button>
-        </div>
-        <div ref={streamBottomRef} />
-      </div>
-
-      {/* Floating Composer Card */}
-      <div className="floating-composer-card">
-        {turnError && <p className="composer-turn-error" role="alert">{turnError}</p>}
-        {visibleAgentMutationNotice && <p className="composer-notice">{visibleAgentMutationNotice.message}</p>}
-        {!visibleAgentMutationNotice && agentSwitchHint && <p className="composer-notice" role="status">{agentSwitchHint}</p>}
-        {!executionReady && !pendingSendForSelection && !isTurnRunning && (
-          <p className="composer-notice" role="status">
-            {runtimeLifecycleLoading
-              ? "Checking Runtime recovery status. Fresh sends and retries are paused."
-              : "Fresh sends and retries are paused until the current Runtime is online and ready."}{" "}
-            <button className="text-button" type="button" onClick={() => void onRefreshRuntimeStatus()}>Refresh Runtime status</button>
-          </p>
-        )}
-        <textarea
-          className="composer-textarea"
-          aria-label="Message draft"
-          ref={composerTextareaRef}
-          placeholder={pendingSendForSelection ? "A saved send is awaiting confirmation above" : isTurnRunning ? "Assistant is responding..." : COMPOSER_PLACEHOLDER}
-          value={composerDraft}
-          disabled={isTurnRunning || pendingSendForSelection !== null || sendJournalStatus !== "READY"}
-          onChange={event => {
-            if (composerDraftKey) {
-              setConversationDrafts(current => ({ ...current, [composerDraftKey]: event.target.value }));
-              return;
-            }
-            onDraftChange(event.target.value);
-          }}
-          onKeyDown={event => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              void sendTurn();
-            }
-          }}
-          rows={1}
-        />
-        <div className="composer-footer-toolbar">
-          <div className="composer-footer-left">
-            <button
-              ref={attachmentPickerTriggerRef}
-              className="composer-pill-btn"
-              type="button"
-              title="Attach a text file from this Workspace"
-              aria-label="Add context or file"
-              aria-expanded={pickerOpen}
-              disabled={!operatorReady || !workspaceId || !attachmentPickerEnabled || isTurnRunning || pendingSendForSelection !== null || sendJournalStatus !== "READY"}
-              onClick={() => (pickerOpen ? closePicker(true) : openPicker())}
-            >
-              +
-            </button>
-            {pickerOpen && (
-              <div
-                ref={attachmentPickerRef}
-                className="composer-attachment-picker"
-                role="dialog"
-                aria-label="Attach a file from this Workspace"
-                tabIndex={-1}
-                onKeyDown={event => {
-                  if (event.key === "Escape") {
-                    event.stopPropagation();
-                    closePicker(true);
-                  }
-                }}
-              >
-                {pickerState.status === "LOADING" && <p role="status">Loading files…</p>}
-                {pickerState.status === "FAILED" && <p role="alert">Files could not be loaded. <button className="text-button" type="button" onClick={openPicker}>Retry</button></p>}
-                {pickerState.status === "READY" && pickerState.cursorStalled && <p role="alert">The file list did not advance. <button className="text-button" type="button" onClick={openPicker}>Reopen the picker to refresh</button></p>}
-                {pickerState.status === "READY" && pickerState.items.length === 0 && pickerState.nextCursor !== null && <p>No text files on this page. More files may be available below.</p>}
-                {pickerState.status === "READY" && pickerState.items.length === 0 && pickerState.nextCursor === null && !pickerState.cursorStalled && <p>No text files in this Workspace yet.</p>}
-                <ul>
-                  {pickerState.items.map(item => (
-                    <li key={item.resourceId}>
-                      <button type="button" onClick={() => {
-                        if (!attachmentDraftKey || !workspaceId || !attachmentPickerEnabled || pendingSendForSelection) return;
-                        setAttachmentChips(current => ({ ...current, [attachmentDraftKey]: addAttachment(current[attachmentDraftKey] ?? [], item, workspaceId) }));
-                        closePicker(true);
-                      }}>{item.displayName}</button>
-                    </li>
-                  ))}
-                </ul>
-                {pickerState.status === "READY" && pickerState.moreFailed && <p role="alert">More files could not be loaded. Your selected files are still available. <button className="text-button" type="button" disabled={pickerState.loadingMore} onClick={() => void loadMorePickerFiles()}>Retry</button></p>}
-                {pickerState.status === "READY" && pickerState.nextCursor !== null && !pickerState.moreFailed && <button className="text-button" type="button" disabled={pickerState.loadingMore} onClick={() => void loadMorePickerFiles()}>{pickerState.loadingMore ? "Loading more files…" : "Load more files"}</button>}
-              </div>
-            )}
-            {chips.map(chip => (
-              <span className="composer-attachment-chip" key={chip.resourceId}>
-                {chip.displayName}
-                <button type="button" aria-label={attachmentChipLabel(chip)} disabled={pendingSendForSelection !== null} onClick={() => attachmentDraftKey && setAttachmentChips(current => ({ ...current, [attachmentDraftKey]: removeAttachment(current[attachmentDraftKey] ?? [], chip.resourceId) }))}>×</button>
-              </span>
-            ))}
-            <div className="model-selector-pill" title="Active Model">
-              <div className="agent-select-wrapper">
-                <select
-                  ref={agentSelectRef}
-                  aria-label="Active native agent"
-                  value={selected?.active_agent_binding_id ?? newChatAgentBindingId ?? ""}
-                  disabled={!operatorReady || agentCatalogStatus === "LOADING" || agentMutationNotice?.status === "SAVING" || pendingSendForSelection !== null}
-                  onChange={event => {
-                    setAgentSwitchHint(null);
-                    if (selected) void saveConversationAgentBinding(event.target.value || null);
-                    else setNewChatAgentBindingId(event.target.value || null);
-                  }}
-                >
-                  <option value="">{defaultAgentOptionLabel(workspaceDefaultOptionLabel)}</option>
-                  {agentChoices.map(choice => (
-                    <option key={choice.agentBindingId} value={choice.agentBindingId} disabled={!choice.selectable}>
-                      {choice.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <span className="pill-chevron" aria-hidden="true">⌄</span>
-            </div>
-            {modelPickerView?.state === "READY" && (
-              <div className="model-selector-pill model-option-pill" title="Model">
-                <div className="agent-select-wrapper">
-                  <select
-                    aria-label="Model"
-                    value={modelPickerView.items.find(item => item.selected)?.providerModelId ?? ""}
-                    disabled={!operatorReady || isTurnRunning || pendingSendForSelection !== null}
-                    onChange={event => {
-                      const nextModel = event.target.value;
-                      const descriptor = agentDescriptorLoad.descriptor;
-                      if (!descriptor) return;
-                      if (!nextModel) {
-                        setSelectedModelOptions({
-                          scopeKey: modelOptionScopeKey,
-                          model: null,
-                          effort: activeModelChoice.effort,
-                          modelSelection: null,
-                        });
-                        return;
-                      }
-                      const selection = buildModelSelection(modelPickerView, descriptor, nextModel);
-                      if (!selection) return;
-                      setSelectedModelOptions({
-                        scopeKey: modelOptionScopeKey,
-                        model: selection.providerModelId,
-                        effort: activeModelChoice.effort,
-                        modelSelection: selection,
-                      });
-                    }}
-                  >
-                    <option value="">
-                      {(() => {
-                        const defaultItem = modelPickerView.items.find(item => item.isDefault);
-                        return defaultItem ? `Default (${defaultItem.label})` : "Default model";
-                      })()}
-                    </option>
-                    {modelPickerView.items.map(item => (
-                      <option key={item.providerModelId} value={item.providerModelId}>
-                        {item.label}{item.isDefault ? " (default)" : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <span className="pill-chevron" aria-hidden="true">⌄</span>
-              </div>
-            )}
-            {effortControl && (
-              <div className="model-selector-pill effort-option-pill" title="Reasoning effort">
-                <div className="agent-select-wrapper">
-                  <select
-                    aria-label="Reasoning effort"
-                    value={effortControl.selected ?? ""}
-                    disabled={!operatorReady || isTurnRunning || pendingSendForSelection !== null}
-                    onChange={event => {
-                      const nextEffort = event.target.value || null;
-                      if (nextEffort && !effortControl.values.includes(nextEffort)) return;
-                      setSelectedModelOptions(current => ({
-                        scopeKey: modelOptionScopeKey,
-                        model: current.scopeKey === modelOptionScopeKey ? current.model : null,
-                        effort: nextEffort,
-                        modelSelection: current.scopeKey === modelOptionScopeKey ? current.modelSelection : null,
-                      }));
-                    }}
-                  >
-                    <option value="">Default effort</option>
-                    {effortControl.values.map(value => (
-                      <option key={value} value={value}>{value}</option>
-                    ))}
-                  </select>
-                </div>
-                <span className="pill-chevron" aria-hidden="true">⌄</span>
-              </div>
-            )}
-          </div>
-
-          <div className="composer-footer-right">
-            <button className="composer-icon-btn" type="button" title="Voice input is unavailable" aria-label="Voice input (unavailable)" disabled>
-              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-                <line x1="12" y1="19" x2="12" y2="23" />
-                <line x1="8" y1="23" x2="16" y2="23" />
-              </svg>
-            </button>
-            {isTurnRunning ? (
-              <button
-                className="composer-submit-btn is-running"
-                type="button"
-                disabled={!stopping || stopPending || !operatorReady}
-                onClick={() => void cancelTurn()}
-                title={activeStatus === "CANCEL_REQUESTED" ? "Stopping" : stopping ? "Stop responding" : "Preparing"}
-                aria-label={activeStatus === "CANCEL_REQUESTED" ? "Stopping the response" : stopping ? "Stop responding" : "Preparing the response"}
-              >
-                ■
-              </button>
-            ) : (
-              <button
-                className="composer-submit-btn"
-                type="button"
-                disabled={!sendEligible || (selectedId !== null && (sendJournalStatus !== "READY" || pendingSendForSelection !== null))}
-                title={
-                  !composerDraft.trim()
-                    ? "Enter a message"
-                    : selectedId && sendJournalStatus !== "READY"
-                      ? "Checking pending send recovery"
-                      : !operatorReady
-                      ? "Operator is not ready"
-                      : !executionReady
-                        ? "Runtime must be online and ready before starting new work"
-                      : !bindingEligibleForSend
-                        ? "Select an available agent to send"
-                        : !agentSurfaceReady
-                          ? (agentSurface.reason ?? "Agent controls are not ready")
-                        : sendingTurn
-                          ? "Sending…"
-                          : "Send message"
-                }
-                onClick={() => void sendTurn()}
-              >
-                ✦
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      <ConversationComposerCard
+        workspaceId={workspaceId}
+        selected={selected}
+        selectedId={selectedId}
+        operatorReady={operatorReady}
+        executionReady={executionReady}
+        runtimeLifecycleLoading={runtimeLifecycleLoading}
+        onRefreshRuntimeStatus={() => void onRefreshRuntimeStatus()}
+        turnError={turnError}
+        visibleAgentMutationNotice={visibleAgentMutationNotice}
+        agentMutationNotice={agentMutationNotice}
+        agentSwitchHint={agentSwitchHint}
+        onClearAgentSwitchHint={() => setAgentSwitchHint(null)}
+        isTurnRunning={isTurnRunning}
+        sendingTurn={sendingTurn}
+        stopPending={stopPending}
+        stopping={Boolean(stopping)}
+        activeStatus={activeStatus}
+        pendingSendForSelection={pendingSendForSelection}
+        sendJournalStatus={sendJournalStatus}
+        composerTextareaRef={composerTextareaRef}
+        composerDraft={composerDraft}
+        onDraftInput={value => {
+          if (composerDraftKey) {
+            setConversationDrafts(current => ({ ...current, [composerDraftKey]: value }));
+            return;
+          }
+          onDraftChange(value);
+        }}
+        onSendTurn={() => void sendTurn()}
+        onCancelTurn={() => void cancelTurn()}
+        attachmentPickerTriggerRef={attachmentPickerTriggerRef}
+        attachmentPickerRef={attachmentPickerRef}
+        attachmentPickerEnabled={attachmentPickerEnabled}
+        attachmentDraftKey={attachmentDraftKey}
+        pickerOpen={pickerOpen}
+        pickerState={pickerState}
+        onOpenPicker={openPicker}
+        onClosePicker={closePicker}
+        onLoadMorePickerFiles={() => void loadMorePickerFiles()}
+        chips={chips}
+        setAttachmentChips={setAttachmentChips}
+        agentSelectRef={agentSelectRef}
+        newChatAgentBindingId={newChatAgentBindingId}
+        agentCatalogStatus={agentCatalogStatus}
+        workspaceDefaultOptionLabel={workspaceDefaultOptionLabel}
+        agentChoices={agentChoices}
+        onSelectAgentBinding={bindingId => {
+          if (selected) void saveConversationAgentBinding(bindingId);
+          else setNewChatAgentBindingId(bindingId);
+        }}
+        modelPickerView={modelPickerView}
+        agentDescriptorLoad={agentDescriptorLoad}
+        modelOptionScopeKey={modelOptionScopeKey}
+        activeModelChoice={activeModelChoice}
+        setSelectedModelOptions={setSelectedModelOptions}
+        effortControl={effortControl}
+        sendEligible={sendEligible}
+        bindingEligibleForSend={bindingEligibleForSend}
+        agentSurfaceReady={agentSurfaceReady}
+        agentSurfaceReason={agentSurface.reason}
+      />
       {taskPromotionSource && <ConversationTaskPromotionDialog
         workspaceId={workspaceId}
         workspaceName={workspaceName}

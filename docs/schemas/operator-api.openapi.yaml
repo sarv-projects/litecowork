@@ -431,6 +431,46 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ApiError'}
         default: {$ref: '#/components/responses/Error'}
+  /conversations/search:
+    get:
+      tags: [conversations]
+      operationId: searchConversations
+      description: >-
+        HMAC-token full-text search over committed titles and messages
+        (014-T04). Only opaque term tokens are stored; snippets are read from
+        committed message rows at query time. Archived conversations are
+        excluded unless status=ARCHIVED; deleted conversations never match.
+      parameters:
+      - name: q
+        in: query
+        required: true
+        schema: {type: string, maxLength: 256}
+      - name: status
+        in: query
+        schema: {type: string, enum: [ACTIVE, ARCHIVED], default: ACTIVE}
+      - {$ref: '#/components/parameters/Cursor'}
+      - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: Conversation search hits with bounded snippets and index state
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor, index_state]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [conversation, snippet, matched_message_id]
+                      properties:
+                        conversation: {$ref: '#/components/schemas/Conversation'}
+                        snippet: {type: string}
+                        matched_message_id: {type: [string, 'null']}
+                  next_cursor: {type: [string, 'null']}
+                  index_state: {type: string, enum: [BUILDING, READY]}
+        default: {$ref: '#/components/responses/Error'}
   /conversations/{conversationId}:
     get:
       tags: [conversations]
@@ -1093,6 +1133,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ProposedPlanResponse'}
+        '500': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /tasks/{taskId}/planning-sessions:
@@ -6753,6 +6794,10 @@ components:
         task_spec_revision: {type: [integer, 'null'], minimum: 1}
         agent_session_id: {type: [string, 'null']}
         proposal_digest: {type: [string, 'null'], pattern: '^sha256:[a-f0-9]{64}$'}
+        proposal_state:
+          type: string
+          enum: [PRESENT, ABSENT, EXPIRED]
+          description: Distinguishes an active staged proposal from absence or expiry without inventing steps.
     PlanRevision:
       type: object
       required: [task_id, revision, task_spec_revision, produced_by_agent_session_id, steps, created_at]
@@ -9763,6 +9808,15 @@ components:
           items: {$ref: '#/components/schemas/AuthorizedResourceRef'}
         maxResults: {type: integer, minimum: 1, maximum: 20}
         requestId: {type: string, minLength: 1, maxLength: 128}
+        coworkerId:
+          type: string
+          minLength: 1
+          maxLength: 160
+          description: Optional Coworker identity whose active status and contextPolicy (allowed_context_kinds, max_retrieved_items) are enforced on this retrieval request.
+        coworkerRevision:
+          type: integer
+          minimum: 1
+          description: Optional pinned Coworker revision to enforce when coworkerId is provided.
     AuthorizedResourceRef:
       type: object
       additionalProperties: false

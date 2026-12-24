@@ -12,13 +12,19 @@ use super::turn_dispatch::{TurnDispatchKind, TurnDispatchRefuse, TurnDispatchSel
 /// Closed factory identity produced by registry selection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AdapterFactoryKind {
-    /// Pinned OpenCode v2 HTTP/SSE adapter (non-ACP).
+    /// OpenCode v2 HTTP/SSE adapter (non-ACP, `>= 2.0.32, < 3.0.0`).
     OpenCodeHttpV2_0_32,
     /// Claude Agent SDK ACP bridge. Catalog/factory identity only until a
     /// registered AgentModule + conformance row enable Conversation selection.
     AcpClaudeAgentSdk,
     /// Codex App Server ACP bridge. Same non-production gate as Claude.
     AcpCodexAppServer,
+    /// Native OpenAI Codex CLI App Server (`codex app-server`, non-ACP JSON-RPC).
+    CodexAppServerNative,
+    /// Devin CLI ACP adapter (`devin acp`).
+    AcpDevin,
+    /// Antigravity CLI ACP adapter (`agy acp`).
+    AcpAntigravity,
     /// Test-only fixture that proves `AgentAdapter` object-safe dispatch.
     #[cfg(test)]
     FixtureTurn,
@@ -31,6 +37,9 @@ impl AdapterFactoryKind {
             Self::OpenCodeHttpV2_0_32 => "OPENCODE_HTTP_V2_AVAILABLE",
             Self::AcpClaudeAgentSdk => "ACP_CLAUDE_AGENT_SDK_NOT_PRODUCTION",
             Self::AcpCodexAppServer => "ACP_CODEX_APP_SERVER_NOT_PRODUCTION",
+            Self::CodexAppServerNative => "CODEX_APP_SERVER_NATIVE_NOT_PRODUCTION",
+            Self::AcpDevin => "ACP_DEVIN_NOT_PRODUCTION",
+            Self::AcpAntigravity => "ACP_ANTIGRAVITY_NOT_PRODUCTION",
             #[cfg(test)]
             Self::FixtureTurn => "FIXTURE_TURN_TEST_ONLY",
         }
@@ -50,6 +59,8 @@ pub(crate) fn factory_for_acp_provider(provider: AcpProvider) -> AdapterFactoryK
     match provider {
         AcpProvider::ClaudeAgentSdk => AdapterFactoryKind::AcpClaudeAgentSdk,
         AcpProvider::CodexAppServer => AdapterFactoryKind::AcpCodexAppServer,
+        AcpProvider::DevinCli => AdapterFactoryKind::AcpDevin,
+        AcpProvider::AntigravityCli => AdapterFactoryKind::AcpAntigravity,
     }
 }
 
@@ -69,6 +80,9 @@ pub(crate) fn factory_for_selection(
         TurnDispatchKind::OpenCodeHttpV2_0_32 => Ok(AdapterFactoryKind::OpenCodeHttpV2_0_32),
         TurnDispatchKind::AcpClaudeAgentSdk => Ok(AdapterFactoryKind::AcpClaudeAgentSdk),
         TurnDispatchKind::AcpCodexAppServer => Ok(AdapterFactoryKind::AcpCodexAppServer),
+        TurnDispatchKind::CodexAppServerNative => Ok(AdapterFactoryKind::CodexAppServerNative),
+        TurnDispatchKind::AcpDevin => Ok(AdapterFactoryKind::AcpDevin),
+        TurnDispatchKind::AcpAntigravity => Ok(AdapterFactoryKind::AcpAntigravity),
         #[cfg(test)]
         TurnDispatchKind::FixtureTurn => Ok(AdapterFactoryKind::FixtureTurn),
     }

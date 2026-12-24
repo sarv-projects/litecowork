@@ -341,6 +341,23 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/conversations/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description HMAC-token full-text search over committed titles and messages (014-T04). Only opaque term tokens are stored; snippets are read from committed message rows at query time. Archived conversations are excluded unless status=ARCHIVED; deleted conversations never match. */
+        get: operations["searchConversations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/conversations/{conversationId}": {
         parameters: {
             query?: never;
@@ -4823,6 +4840,11 @@ export type components = {
             task_spec_revision: number | null;
             agent_session_id: string | null;
             proposal_digest: string | null;
+            /**
+             * @description Distinguishes an active staged proposal from absence or expiry without inventing steps.
+             * @enum {string}
+             */
+            proposal_state?: "PRESENT" | "ABSENT" | "EXPIRED";
         } & unknown;
         PlanRevision: {
             task_id: string;
@@ -7098,6 +7120,10 @@ export type components = {
             scope?: components["schemas"]["AuthorizedResourceRef"][];
             maxResults?: number;
             requestId?: string;
+            /** @description Optional Coworker identity whose active status and contextPolicy (allowed_context_kinds, max_retrieved_items) are enforced on this retrieval request. */
+            coworkerId?: string;
+            /** @description Optional pinned Coworker revision to enforce when coworkerId is provided. */
+            coworkerRevision?: number;
         };
         AuthorizedResourceRef: {
             resourceId: string;
@@ -8272,7 +8298,7 @@ export type components = {
          * LiteCowork ErrorCode
          * @enum {string}
          */
-        "error-codes.schema": "AGENT_NATIVE_CONFIG_CHANGED" | "AGENT_NOT_LEAD_ELIGIBLE" | "AGENT_QUOTA_EXHAUSTED" | "AGENT_SESSION_OVERRIDE_UNSUPPORTED" | "AGENT_UNAVAILABLE" | "APPROVAL_ALREADY_CONSUMED" | "APPROVAL_REQUIRED" | "ARTIFACT_ARCHIVED" | "AUTOMATION_DISABLED" | "AUTOMATION_NOT_FOUND" | "AUTOMATION_NOT_PAUSED" | "AUTOMATION_REVISION_NOT_FOUND" | "BUDGET_EXCEEDED" | "BUSY" | "CAPABILITY_UNAVAILABLE" | "CAPABILITY_UNHEALTHY" | "CAPACITY_EXCEEDED" | "CAPTURE_REFUSED" | "CHANNEL_INGRESS_GAP_CONFIRMATION_REQUIRED" | "CLAIM_WINDOW_UNAVAILABLE" | "COMPUTER_PROVIDER_UNAVAILABLE" | "CONFLICT" | "CONSENT_REQUIRED" | "CONTEXT_DOCUMENT_NOT_ACTIVE" | "CONTEXT_DOCUMENT_OWNER_SCOPE_MISMATCH" | "CONVERSATION_TURN_IN_PROGRESS" | "COWORKER_ARCHIVED" | "COWORKER_HAS_ACTIVE_WORK" | "COWORKER_PAUSED" | "DEADLINE_EXECUTION_PRECONDITION_FAILED" | "DELEGATION_BUDGET_EXHAUSTED" | "DELEGATION_CONCURRENCY_EXCEEDED" | "DELEGATION_DEPTH_EXCEEDED" | "DELEGATION_ENVIRONMENT_SHARING_DENIED" | "DELEGATION_PROFILE_ARCHIVED" | "DELEGATION_PROFILE_DISABLED" | "DELEGATION_PROFILE_INCOMPATIBLE" | "DELEGATION_PROFILE_NOT_ENABLED_FOR_COWORKER" | "DELEGATION_PROFILE_OPTIONS_INVALID" | "DEMONSTRATION_CAPTURE_LIMIT_REACHED" | "DEPENDENCY_UNAVAILABLE" | "EFFECT_AMBIGUOUS" | "EFFECT_RECONCILIATION_REQUIRED" | "EMPTY_CAPTURE" | "ENVIRONMENT_CLASS_MISMATCH" | "ENVIRONMENT_MISMATCH" | "ENVIRONMENT_UNAVAILABLE" | "FORBIDDEN" | "GOAL_ARCHIVED" | "HANDOFF_PRIOR_LEASE_ACTIVE" | "IDEMPOTENCY_CONFLICT" | "INTEGRITY_FAILURE" | "INTERNAL" | "INVALID_ARGUMENT" | "INVALID_ARTIFACT_TRANSITION" | "INVALID_PLAN" | "INVALID_RESOURCE_REF" | "INVALID_TRANSITION" | "INVALID_TRIGGER" | "INVOCATION_AMBIGUOUS" | "INVOCATION_NOT_FOUND" | "KEEP_AWAKE_UNSUPPORTED" | "LEAD_FAILOVER_POLICY_INVALID" | "LEASE_CONFLICT" | "LIMIT_EXCEEDED" | "MISFIRED_SLOT_SKIPPED" | "MISFIRE_LIMIT_EXCEEDED" | "NOT_AN_APP_PUBLISHER" | "NOT_FOUND" | "OBSERVATION_PROVIDER_UNAVAILABLE" | "OCCURRENCE_CONFLICT" | "OCCURRENCE_NOT_FOUND" | "PLACEMENT_UNAVAILABLE" | "PLAN_CYCLE" | "POLICY_DENIED" | "PROVIDER_INPUT_UNSUPPORTED" | "PROVIDER_UNAVAILABLE" | "RATE_LIMITED" | "RECOVERY_EXHAUSTED" | "REDACTION_FAILED" | "RESOURCE_CONFLICT" | "RESOURCE_CONTENT_EXTERNAL" | "RESOURCE_IDENTITY_CHANGED" | "RESOURCE_IDENTITY_UNAVAILABLE" | "RESOURCE_INDEX_UNAVAILABLE" | "RESOURCE_LOCATION_UNAVAILABLE" | "RESOURCE_REVISION_PARENT_MISMATCH" | "RESOURCE_STALE" | "RESOURCE_UNAVAILABLE" | "ROUTINE_ARCHIVED" | "ROUTINE_ARCHIVE_BLOCKED" | "ROUTINE_INPUT_INVALID" | "ROUTINE_NOT_ACTIVE" | "ROUTINE_NOT_FOUND" | "ROUTINE_REVISION_DRIFTED" | "ROUTINE_REVISION_NOT_FOUND" | "RUNTIME_MISMATCH" | "RUNTIME_QUIESCENCE_UNKNOWN" | "RUNTIME_STARTUP_UNAVAILABLE" | "RUNTIME_STOP_BLOCKED" | "RUNTIME_STOP_UNSETTLED" | "RUNTIME_UNAVAILABLE" | "SCAN_UNAVAILABLE" | "SCAN_UNSUPPORTED_PLATFORM" | "SCHEDULE_PLAN_UNAVAILABLE" | "SECRET_UNAVAILABLE" | "SENSITIVE_INPUT_UNSUPPORTED" | "SKILL_DRIFT_DETECTED" | "SOURCE_REFERENCE_REQUIRED" | "STALE_CLAIM_EPOCH" | "STALE_FENCE" | "STALE_SPEC_REVISION" | "STALE_TASK_VERSION" | "STALE_VERSION" | "STALE_WORKSPACE_VERSION" | "STEP_NOT_READY" | "STORE_BUSY" | "SUGGESTION_EXPIRED" | "TASK_CANCEL_UNSAFE" | "TASK_ALREADY_PAUSED" | "TASK_NOT_FOUND" | "TASK_NOT_PAUSED" | "TASK_PAUSE_UNSAFE" | "TASK_STEER_UNSAFE" | "TASK_TERMINAL" | "TIMEOUT" | "TRIGGER_HOST_UNAVAILABLE" | "TRIGGER_UNSUPPORTED" | "UNAUTHORIZED" | "UNAVAILABLE" | "UNSUPPORTED_PROJECTION" | "UNSUPPORTED_VERSION" | "UPLOAD_EXPIRED" | "UPLOAD_OFFSET_CONFLICT" | "USER_REQUEST_EXPIRED" | "USER_REQUEST_NOT_FOUND" | "USER_REQUEST_RESPONSE_TOO_LARGE" | "VERIFICATION_FAILED" | "WORKER_BUDGET_EXCEEDED" | "WORKER_QUALITY_FLOOR_UNMET" | "WORKSPACE_ARCHIVED" | "WORKSPACE_NAME_INVALID" | "WORKSPACE_NOT_QUIESCENT";
+        "error-codes.schema": "AGENT_NATIVE_CONFIG_CHANGED" | "AGENT_NOT_LEAD_ELIGIBLE" | "AGENT_QUOTA_EXHAUSTED" | "AGENT_SESSION_OVERRIDE_UNSUPPORTED" | "AGENT_UNAVAILABLE" | "APPROVAL_ALREADY_CONSUMED" | "APPROVAL_REQUIRED" | "ARTIFACT_ARCHIVED" | "AUTOMATION_DISABLED" | "AUTOMATION_NOT_FOUND" | "AUTOMATION_NOT_PAUSED" | "AUTOMATION_REVISION_NOT_FOUND" | "BUDGET_EXCEEDED" | "BUSY" | "CAPABILITY_UNAVAILABLE" | "CAPABILITY_UNHEALTHY" | "CAPACITY_EXCEEDED" | "CAPTURE_REFUSED" | "CHANNEL_INGRESS_GAP_CONFIRMATION_REQUIRED" | "CLAIM_WINDOW_UNAVAILABLE" | "COMPUTER_PROVIDER_UNAVAILABLE" | "CONFLICT" | "CONSENT_REQUIRED" | "CONTEXT_DOCUMENT_NOT_ACTIVE" | "CONTEXT_DOCUMENT_OWNER_SCOPE_MISMATCH" | "CONVERSATION_TURN_IN_PROGRESS" | "COWORKER_ARCHIVED" | "COWORKER_HAS_ACTIVE_WORK" | "COWORKER_PAUSED" | "DEADLINE_EXECUTION_PRECONDITION_FAILED" | "DELEGATION_BUDGET_EXHAUSTED" | "DELEGATION_CONCURRENCY_EXCEEDED" | "DELEGATION_DEPTH_EXCEEDED" | "DELEGATION_ENVIRONMENT_SHARING_DENIED" | "DELEGATION_PROFILE_ARCHIVED" | "DELEGATION_PROFILE_DISABLED" | "DELEGATION_PROFILE_INCOMPATIBLE" | "DELEGATION_PROFILE_NOT_ENABLED_FOR_COWORKER" | "DELEGATION_PROFILE_OPTIONS_INVALID" | "DEMONSTRATION_CAPTURE_LIMIT_REACHED" | "DEPENDENCY_UNAVAILABLE" | "EFFECT_AMBIGUOUS" | "EFFECT_RECONCILIATION_REQUIRED" | "EMPTY_CAPTURE" | "ENVIRONMENT_CLASS_MISMATCH" | "ENVIRONMENT_MISMATCH" | "ENVIRONMENT_UNAVAILABLE" | "FORBIDDEN" | "GOAL_ARCHIVED" | "HANDOFF_PRIOR_LEASE_ACTIVE" | "IDEMPOTENCY_CONFLICT" | "INTEGRITY_FAILURE" | "INTERNAL" | "INVALID_ARGUMENT" | "INVALID_ARTIFACT_TRANSITION" | "INVALID_PLAN" | "INVALID_RESOURCE_REF" | "INVALID_TRANSITION" | "INVALID_TRIGGER" | "INVOCATION_AMBIGUOUS" | "INVOCATION_NOT_FOUND" | "KEEP_AWAKE_UNSUPPORTED" | "LEAD_FAILOVER_POLICY_INVALID" | "LEASE_CONFLICT" | "LIMIT_EXCEEDED" | "MISFIRED_SLOT_SKIPPED" | "MISFIRE_LIMIT_EXCEEDED" | "NOT_AN_APP_PUBLISHER" | "NOT_FOUND" | "OBSERVATION_PROVIDER_UNAVAILABLE" | "OCCURRENCE_CONFLICT" | "OCCURRENCE_NOT_FOUND" | "PLACEMENT_UNAVAILABLE" | "PLAN_CYCLE" | "POLICY_DENIED" | "PROVIDER_INPUT_UNSUPPORTED" | "PROVIDER_UNAVAILABLE" | "RATE_LIMITED" | "RECOVERY_EXHAUSTED" | "REDACTION_FAILED" | "RESOURCE_CONFLICT" | "RESOURCE_CONTENT_EXTERNAL" | "RESOURCE_IDENTITY_CHANGED" | "RESOURCE_IDENTITY_UNAVAILABLE" | "RESOURCE_INDEX_UNAVAILABLE" | "RESOURCE_LOCATION_UNAVAILABLE" | "RESOURCE_REVISION_PARENT_MISMATCH" | "RESOURCE_STALE" | "RESOURCE_UNAVAILABLE" | "ROUTINE_ARCHIVED" | "ROUTINE_ARCHIVE_BLOCKED" | "ROUTINE_INPUT_INVALID" | "ROUTINE_NOT_ACTIVE" | "ROUTINE_NOT_FOUND" | "RESUME_CONTEXT_DRIFT" | "RESUME_POSTURE_UNAVAILABLE" | "ROUTINE_REVISION_DRIFTED" | "ROUTINE_REVISION_NOT_FOUND" | "RUNTIME_MISMATCH" | "RUNTIME_QUIESCENCE_UNKNOWN" | "RUNTIME_STARTUP_UNAVAILABLE" | "RUNTIME_STOP_BLOCKED" | "RUNTIME_STOP_UNSETTLED" | "RUNTIME_UNAVAILABLE" | "SCAN_UNAVAILABLE" | "SCAN_UNSUPPORTED_PLATFORM" | "SCHEDULE_PLAN_UNAVAILABLE" | "SECRET_UNAVAILABLE" | "SENSITIVE_INPUT_UNSUPPORTED" | "SKILL_DRIFT_DETECTED" | "SOURCE_REFERENCE_REQUIRED" | "STALE_CLAIM_EPOCH" | "STALE_FENCE" | "STALE_SPEC_REVISION" | "STALE_TASK_VERSION" | "STALE_VERSION" | "STALE_WORKSPACE_VERSION" | "STEP_NOT_READY" | "STORE_BUSY" | "SUGGESTION_EXPIRED" | "TASK_CANCEL_UNSAFE" | "TASK_ALREADY_PAUSED" | "TASK_NOT_FOUND" | "TASK_NOT_PAUSED" | "TASK_PAUSE_UNSAFE" | "TASK_STEER_UNSAFE" | "TASK_TERMINAL" | "TIMEOUT" | "TRIGGER_HOST_UNAVAILABLE" | "TRIGGER_UNSUPPORTED" | "UNAUTHORIZED" | "UNAVAILABLE" | "UNSUPPORTED_PROJECTION" | "UNSUPPORTED_VERSION" | "UPLOAD_EXPIRED" | "UPLOAD_OFFSET_CONFLICT" | "USER_REQUEST_EXPIRED" | "USER_REQUEST_NOT_FOUND" | "USER_REQUEST_RESPONSE_TOO_LARGE" | "VERIFICATION_FAILED" | "WORKER_BUDGET_EXCEEDED" | "WORKER_QUALITY_FLOOR_UNMET" | "WORKSPACE_ARCHIVED" | "WORKSPACE_NAME_INVALID" | "WORKSPACE_NOT_QUIESCENT";
     };
     responses: {
         /** @description Safe typed error */
@@ -8992,6 +9018,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            default: components["responses"]["Error"];
+        };
+    };
+    searchConversations: {
+        parameters: {
+            query: {
+                q: string;
+                status?: "ACTIVE" | "ARCHIVED";
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Conversation search hits with bounded snippets and index state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            conversation: components["schemas"]["Conversation"];
+                            snippet: string;
+                            matched_message_id: string | null;
+                        }[];
+                        next_cursor: string | null;
+                        /** @enum {string} */
+                        index_state: "BUILDING" | "READY";
+                    };
                 };
             };
             default: components["responses"]["Error"];
@@ -10046,6 +10107,7 @@ export interface operations {
                     "application/json": components["schemas"]["ProposedPlanResponse"];
                 };
             };
+            500: components["responses"]["Error"];
             503: components["responses"]["Error"];
             default: components["responses"]["Error"];
         };

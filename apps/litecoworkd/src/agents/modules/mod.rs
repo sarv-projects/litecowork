@@ -34,6 +34,24 @@ pub(crate) fn default_module_registry() -> AgentModuleRegistry {
     {
         return AgentModuleRegistry::default();
     }
+    if registry
+        .register(acp_providers::codex_app_server_manifest())
+        .is_err()
+    {
+        return AgentModuleRegistry::default();
+    }
+    if registry
+        .register(acp_providers::devin_acp_manifest())
+        .is_err()
+    {
+        return AgentModuleRegistry::default();
+    }
+    if registry
+        .register(acp_providers::antigravity_acp_manifest())
+        .is_err()
+    {
+        return AgentModuleRegistry::default();
+    }
     #[cfg(test)]
     {
         if registry.register(fixture_turn::manifest()).is_err() {

@@ -275,6 +275,12 @@ impl AppContainerProfile {
         grant_appcontainer_directory_access(directory, self)
     }
 
+    /// Grants this AppContainer package SID explicit read/execute access (no write/delete,
+    /// inherited to child files and subdirectories) on an existing read-only directory.
+    pub fn grant_directory_read_execute(&self, directory: &Path) -> io::Result<()> {
+        grant_appcontainer_directory_read_execute(directory, self)
+    }
+
     /// Deletes this AppContainer profile from Windows user profile storage.
     pub fn delete(self) -> io::Result<()> {
         delete_appcontainer_profile(&self.name)
@@ -300,6 +306,31 @@ pub fn delete_appcontainer_profile(name: &str) -> io::Result<()> {
 pub fn grant_appcontainer_directory_access(
     directory: &Path,
     profile: &AppContainerProfile,
+) -> io::Result<()> {
+    grant_appcontainer_directory_permissions(
+        directory,
+        profile,
+        FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
+    )
+}
+
+/// Adds an explicit inheritable read/execute ACE (no write/delete) for `profile`'s
+/// package SID to `directory`.
+pub fn grant_appcontainer_directory_read_execute(
+    directory: &Path,
+    profile: &AppContainerProfile,
+) -> io::Result<()> {
+    grant_appcontainer_directory_permissions(
+        directory,
+        profile,
+        FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+    )
+}
+
+fn grant_appcontainer_directory_permissions(
+    directory: &Path,
+    profile: &AppContainerProfile,
+    permissions: u32,
 ) -> io::Result<()> {
     let path_wide = path_to_wide_null(directory)?;
     let mut old_dacl = ptr::null_mut();
@@ -327,7 +358,7 @@ pub fn grant_appcontainer_directory_access(
     let _sd_guard = OwnedLocalPtr(security_descriptor);
 
     let mut explicit_access = EXPLICIT_ACCESS_W {
-        grfAccessPermissions: FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE | DELETE,
+        grfAccessPermissions: permissions,
         grfAccessMode: GRANT_ACCESS,
         grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
         Trustee: TRUSTEE_W {
@@ -489,7 +520,8 @@ pub fn spawn_zero_capability_appcontainer_piped(
     unsafe fn create_pipe_pair() -> io::Result<(HANDLE, HANDLE)> {
         let mut read_end: HANDLE = ptr::null_mut();
         let mut write_end: HANDLE = ptr::null_mut();
-        let mut sa = std::mem::zeroed::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>();
+        // SAFETY: SECURITY_ATTRIBUTES is a plain Win32 POD struct where all-zeroes is valid.
+        let mut sa = unsafe { std::mem::zeroed::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() };
         sa.nLength = size_of::<windows_sys::Win32::Security::SECURITY_ATTRIBUTES>() as u32;
         sa.bInheritHandle = 1;
         if unsafe { CreatePipe(&mut read_end, &mut write_end, &sa, 0) } == 0 {

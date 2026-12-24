@@ -28,7 +28,7 @@ The UI renders daemon projections and sends typed commands. It does not compute 
 | Controls | enabled, disabled-with-reason, pending, denied, offline, stale | Disabled reason is the daemon's `unavailable_reasons` text |
 | Activity | loading, empty ("No activity yet"), page, error, offline, stale (resync), recovery ("Recovering after restart") | Only owner events; no percent or ETA |
 | Workers | loading, empty ("Only the lead is working"), list, UNAVAILABLE (Windows row), error | Native sub-agent reports in a separate "Reported by the agent" list |
-| Windows row | UNAVAILABLE | "Task execution is not available on Windows yet: no qualified Windows Environment provider." |
+| Windows row | UNAVAILABLE (until B-35 packaged qualification) | "Task execution is not available on Windows yet: no qualified Windows Environment provider." *(B-35 AppContainer provider CODE/NATIVE-WINDOWS verified `17/17` + `1/1` `--ignored`; packaged desktop qualification remains open.)* |
 | Mission Control (T20) | hidden until a bounded workflow has real owner records; then opens the Task's read-only canvas | No runtime records means UNAVAILABLE, never synthesized activity |
 | Compare Agents (T20) | BLOCKED; no control until O-09 defines exact owner surface and request/response/recovery contract | After owner approval, read-only fan-out outside Task authority; no Step, Attempt, grant, or Task mutation |
 

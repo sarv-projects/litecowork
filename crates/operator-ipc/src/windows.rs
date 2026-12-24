@@ -30,7 +30,7 @@ use crate::{
 };
 
 #[cfg(windows)]
-pub const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 32;
 #[cfg(windows)]
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
 #[cfg(windows)]
@@ -46,7 +46,7 @@ pub const BODY_DEADLINE: Duration = Duration::from_secs(30);
 pub const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 
 const ENDPOINT_DOMAIN: &[u8] = b"litecowork.local-operator-ipc.windows-endpoint.v1\0";
-const INSTANCE_CAPACITY: usize = 8;
+const INSTANCE_CAPACITY: usize = 32;
 
 #[derive(Debug)]
 #[cfg(windows)]
@@ -622,13 +622,19 @@ mod tests {
     }
 
     #[test]
-    fn pending_pipe_instances_never_exceed_the_eight_connection_capacity() {
+    fn pending_pipe_instances_never_exceed_the_connection_capacity() {
         for available_permits in 0..=super::INSTANCE_CAPACITY {
             assert!(super::pending_instance_target(available_permits) <= super::INSTANCE_CAPACITY);
         }
         assert_eq!(super::pending_instance_target(0), 1);
-        assert_eq!(super::pending_instance_target(7), 8);
-        assert_eq!(super::pending_instance_target(8), 8);
+        assert_eq!(
+            super::pending_instance_target(super::INSTANCE_CAPACITY - 1),
+            super::INSTANCE_CAPACITY
+        );
+        assert_eq!(
+            super::pending_instance_target(super::INSTANCE_CAPACITY),
+            super::INSTANCE_CAPACITY
+        );
     }
 
     #[test]

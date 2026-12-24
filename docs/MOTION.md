@@ -353,3 +353,7 @@ Use the proposed Home, approval, stream and Workbench timings as test inputs. Co
 ## Personal work review (2026-12-12)
 
 Surface the active sources, waiting reason, next check and verified outputs. Preserve focus on review and expose sensitive payloads only inside authenticated views. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.
+
+## BYOA Next-Gen UI & Motion companion (2026-12-18)
+
+UI surfaces, accessibility contracts, and `MOTION.md`-compliant transitions for BYOA next-gen capabilities (Floating Orb, Ghost Cursor, Voice Waveform HUD, Context X-Ray, Semantic Diff, Change Tour Deck, Dawn Triage Deck, Screenshot Mosaic Editor, Adaptive Streaming Veil) are documented in [BYOA-NEXT-GEN-UI-AND-MOTION.md](BYOA-NEXT-GEN-UI-AND-MOTION.md). All transitions strictly reuse canonical timing/easing tokens and respect `prefers-reduced-motion: reduce`.

@@ -307,6 +307,68 @@ fn no_store(mut response: Response) -> Response {
     response
 }
 
+const MAX_NOTIFICATION_DELIVERY_ATTEMPTS: u32 = 3;
+const NOTIFICATION_RETRY_BASE_SECS: i64 = 30;
+const NOTIFICATION_DRAIN_BATCH_LIMIT: usize = 32;
+
+/// Claims due `PENDING` (or crashed `SENDING`) notification deliveries and settles them (`A-27`).
+///
+/// Local desktop deliveries (`channel_binding_id == None`) are acknowledged as `SENT` by the
+/// active desktop runtime. External channel bindings without a connected transport adapter fail
+/// closed with bounded exponential backoff (`PENDING` -> `FAILED` after 3 attempts) and never
+/// fabricate external delivery.
+pub(super) fn drain_due_notification_deliveries(state: &ApiState) -> usize {
+    let now_dt = time::OffsetDateTime::now_utc();
+    let Ok(now_rfc3339) = now_dt.format(&time::format_description::well_known::Rfc3339) else {
+        return 0;
+    };
+    let host_epoch = 1_u64;
+    let Ok(claimed) = state.store.claim_due_notification_deliveries(
+        &state.runtime_id,
+        host_epoch,
+        &now_rfc3339,
+        NOTIFICATION_DRAIN_BATCH_LIMIT,
+    ) else {
+        return 0;
+    };
+    let mut settled_count = 0usize;
+    for delivery in claimed {
+        let settlement = if delivery.channel_binding_id.is_none() {
+            storage_sqlite::NotificationDeliverySettlement::Sent {
+                settled_at: now_rfc3339.clone(),
+            }
+        } else if delivery.attempt_count >= MAX_NOTIFICATION_DELIVERY_ATTEMPTS {
+            storage_sqlite::NotificationDeliverySettlement::Failed {
+                settled_at: now_rfc3339.clone(),
+                error_code: "CHANNEL_TRANSPORT_UNAVAILABLE".to_owned(),
+            }
+        } else {
+            let backoff_secs = NOTIFICATION_RETRY_BASE_SECS
+                .saturating_mul(1_i64 << delivery.attempt_count.saturating_sub(1).min(4));
+            let next_attempt_at = now_dt
+                .checked_add(time::Duration::seconds(backoff_secs))
+                .and_then(|dt| dt.format(&time::format_description::well_known::Rfc3339).ok())
+                .unwrap_or_else(|| now_rfc3339.clone());
+            storage_sqlite::NotificationDeliverySettlement::Retry {
+                next_attempt_at,
+                error_code: "CHANNEL_TRANSPORT_UNAVAILABLE".to_owned(),
+            }
+        };
+        if matches!(
+            state.store.settle_notification_delivery(
+                &delivery.delivery_id,
+                &state.runtime_id,
+                host_epoch,
+                settlement,
+            ),
+            Ok(true)
+        ) {
+            settled_count += 1;
+        }
+    }
+    settled_count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -314,13 +314,26 @@ fn artifact_create_refuses_archived_workspace_foreign_principal_and_conversation
         message_id: "message-1".to_owned(),
     });
     with_origin.request.request_payload = create_payload(&with_origin);
-    assert!(
-        matches!(
-            store.create_artifact(with_origin),
-            Err(StoreError::Invalid(ref code)) if code == "CONVERSATION_ORIGIN_REQUIRES_SCHEMA_V40"
-        ),
-        "conversation origin must refuse before v40"
-    );
+    let committed_origin = store
+        .create_artifact(with_origin)
+        .expect("conversation origin must persist on schema >= v40");
+    {
+        let connection = Connection::open(state_database(&directory)).unwrap();
+        let persisted_origin: (Option<String>, Option<String>) = connection
+            .query_row(
+                "SELECT source_conversation_id, source_message_id FROM artifacts WHERE artifact_id = ?1",
+                [&committed_origin.artifact.artifact_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            persisted_origin,
+            (
+                Some("conversation-1".to_owned()),
+                Some("message-1".to_owned())
+            )
+        );
+    }
 
     {
         let connection = Connection::open(state_database(&directory)).unwrap();
@@ -340,7 +353,7 @@ fn artifact_create_refuses_archived_workspace_foreign_principal_and_conversation
     let artifact_count: i64 = connection
         .query_row("SELECT COUNT(*) FROM artifacts", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(artifact_count, 0);
+    assert_eq!(artifact_count, 1);
 }
 
 #[test]

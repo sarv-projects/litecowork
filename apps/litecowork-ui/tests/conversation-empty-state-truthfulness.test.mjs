@@ -15,9 +15,21 @@ import { test } from "node:test";
  */
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const conversationsPagePath = join(packageRoot, "src", "conversations", "ConversationsPage.tsx");
+const conversationsDir = join(packageRoot, "src", "conversations");
+const conversationSourceFiles = [
+  "ConversationsPage.tsx",
+  "ConversationComposerCard.tsx",
+  "ConversationStreamView.tsx",
+  "ConversationHeaderAndBanners.tsx",
+  "useConversationAgentSurface.ts",
+  "useConversationAttachmentPicker.ts",
+];
 
-const source = await readFile(conversationsPagePath, "utf8");
+const source = (
+  await Promise.all(
+    conversationSourceFiles.map((file) => readFile(join(conversationsDir, file), "utf8")),
+  )
+).join("\n");
 
 /**
  * Isolate the empty-state JSX block so the guard checks what actually renders, not the
@@ -115,7 +127,8 @@ test("the attachment control supports a guarded blank-chat first turn (001-T14)"
   assert.match(source, /invoke<\{ items: AttachmentCandidate\[\]; nextCursor: string \| null \}>\("list_resources"/);
   assert.match(source, /resourceRefs: toResourceRefs\(chips, workspaceId\)\.map\(reference =>/);
   assert.match(source, /resourceRefs: request\.resourceRefs/);
-  assert.match(source, /onDraftChange\(event\.target\.value\)/, "the unselected New Chat composer must retain the workspace-level draft");
+  assert.match(source, /onDraftInput\(event\.target\.value\)/, "the composer textarea must forward input to onDraftInput");
+  assert.match(source, /onDraftChange\(value\)/, "the unselected New Chat composer must retain the workspace-level draft");
 });
 
 test("Stop and Retry send the projected turn version, never a hard-coded one (AC-024, AC-025)", () => {

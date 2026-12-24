@@ -160,20 +160,36 @@ class Evidence:
 def run(command: list[str], cwd: Path | None = None, timeout: int = 900) -> tuple[int, str]:
     """Runs a command and returns its exit code and combined output."""
     try:
-        completed = subprocess.run(
+        proc = subprocess.Popen(
             command,
             cwd=str(cwd) if cwd else None,
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
-            check=False,
+            encoding="utf-8",
+            errors="replace",
         )
     except FileNotFoundError:
         return 127, "command not found"
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
         return 124, "command timed out"
-    output = (completed.stdout or "") + (completed.stderr or "")
-    return completed.returncode, output.strip()
+    output = (stdout or "") + (stderr or "")
+    return proc.returncode, output.strip()
 
 
 def probe_host() -> dict[str, Any]:
@@ -197,10 +213,14 @@ def probe_toolchains() -> dict[str, str]:
         "python": ["python3", "--version"],
     }
     for name, command in probes.items():
-        if shutil.which(command[0]) is None:
+        if name == "python":
+            resolved = sys.executable
+        else:
+            resolved = shutil.which(command[0])
+        if resolved is None:
             toolchains[name] = "NOT INSTALLED"
             continue
-        code, output = run(command, timeout=60)
+        code, output = run([resolved, *command[1:]], timeout=60)
         toolchains[name] = output if code == 0 else f"FAILED ({code})"
     return toolchains
 
@@ -221,7 +241,7 @@ def probe_agents() -> dict[str, dict[str, Any]]:
                 continue
             found["executable"] = executable
             command = [executable, "--version"]
-            code, output = run(command, timeout=60)
+            code, output = run([path, "--version"], timeout=15)
             found["command"] = " ".join(command)
             if code == 0:
                 found["version"] = output.splitlines()[0] if output else "unknown"
@@ -251,7 +271,7 @@ def probe_browsers() -> dict[str, dict[str, Any]]:
                 continue
             found["executable"] = executable
             command = [executable, "--version"]
-            code, output = run(command, timeout=60)
+            code, output = run([path, "--version"], timeout=15)
             found["command"] = " ".join(command)
             if code == 0:
                 found["version"] = output.splitlines()[0] if output else "unknown"

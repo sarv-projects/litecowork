@@ -18,6 +18,18 @@ pub(crate) const CODEX_ACP_MODULE_ID: &str = "codex_acp";
 pub(crate) const CODEX_ACP_MODULE_VERSION: &str = "0.0.0-unqualified";
 pub(crate) const CODEX_ACP_REGISTRY_AGENT_ID: &str = "codex_acp";
 
+pub(crate) const CODEX_APP_SERVER_MODULE_ID: &str = "codex_app_server";
+pub(crate) const CODEX_APP_SERVER_MODULE_VERSION: &str = "0.1.0-v1";
+pub(crate) const CODEX_APP_SERVER_REGISTRY_AGENT_ID: &str = "codex_app_server";
+
+pub(crate) const DEVIN_ACP_MODULE_ID: &str = "devin_acp";
+pub(crate) const DEVIN_ACP_MODULE_VERSION: &str = "0.1.0-v1";
+pub(crate) const DEVIN_ACP_REGISTRY_AGENT_ID: &str = "devin";
+
+pub(crate) const ANTIGRAVITY_ACP_MODULE_ID: &str = "antigravity_acp";
+pub(crate) const ANTIGRAVITY_ACP_MODULE_VERSION: &str = "0.1.0-v1";
+pub(crate) const ANTIGRAVITY_ACP_REGISTRY_AGENT_ID: &str = "antigravity";
+
 pub(crate) fn claude_agent_sdk_manifest() -> AgentModuleManifest {
     AgentModuleManifest {
         module_id: CLAUDE_AGENT_SDK_MODULE_ID.to_owned(),
@@ -63,6 +75,88 @@ pub(crate) fn codex_acp_manifest() -> AgentModuleManifest {
         ],
         lifecycle_features: AgentModuleLifecycleFeatures {
             discover_installation: true,
+            ..AgentModuleLifecycleFeatures::default()
+        },
+        descriptor_ttl_seconds: 900,
+        probe_budget_per_minute: 3,
+    }
+}
+
+pub(crate) fn codex_app_server_manifest() -> AgentModuleManifest {
+    AgentModuleManifest {
+        module_id: CODEX_APP_SERVER_MODULE_ID.to_owned(),
+        module_version: CODEX_APP_SERVER_MODULE_VERSION.to_owned(),
+        descriptor_api_version: 1,
+        registry_agent_ids: vec![CODEX_APP_SERVER_REGISTRY_AGENT_ID.to_owned()],
+        display_name: "OpenAI Codex CLI (App Server)".to_owned(),
+        distribution_kinds: vec!["NPM".to_owned(), "HOMEBREW".to_owned(), "BINARY".to_owned()],
+        supported_os: vec![
+            OperatingSystem::Linux,
+            OperatingSystem::Windows,
+            OperatingSystem::Macos,
+        ],
+        supported_architectures: vec![
+            OperatingArchitecture::X86_64,
+            OperatingArchitecture::Aarch64,
+        ],
+        lifecycle_features: AgentModuleLifecycleFeatures {
+            discover_installation: true,
+            native_auth: true,
+            open_native_config: true,
+            ..AgentModuleLifecycleFeatures::default()
+        },
+        descriptor_ttl_seconds: 900,
+        probe_budget_per_minute: 3,
+    }
+}
+
+pub(crate) fn devin_acp_manifest() -> AgentModuleManifest {
+    AgentModuleManifest {
+        module_id: DEVIN_ACP_MODULE_ID.to_owned(),
+        module_version: DEVIN_ACP_MODULE_VERSION.to_owned(),
+        descriptor_api_version: 1,
+        registry_agent_ids: vec![DEVIN_ACP_REGISTRY_AGENT_ID.to_owned()],
+        display_name: "Devin CLI (ACP)".to_owned(),
+        distribution_kinds: vec!["BINARY".to_owned()],
+        supported_os: vec![
+            OperatingSystem::Linux,
+            OperatingSystem::Windows,
+            OperatingSystem::Macos,
+        ],
+        supported_architectures: vec![
+            OperatingArchitecture::X86_64,
+            OperatingArchitecture::Aarch64,
+        ],
+        lifecycle_features: AgentModuleLifecycleFeatures {
+            discover_installation: true,
+            native_auth: true,
+            ..AgentModuleLifecycleFeatures::default()
+        },
+        descriptor_ttl_seconds: 900,
+        probe_budget_per_minute: 3,
+    }
+}
+
+pub(crate) fn antigravity_acp_manifest() -> AgentModuleManifest {
+    AgentModuleManifest {
+        module_id: ANTIGRAVITY_ACP_MODULE_ID.to_owned(),
+        module_version: ANTIGRAVITY_ACP_MODULE_VERSION.to_owned(),
+        descriptor_api_version: 1,
+        registry_agent_ids: vec![ANTIGRAVITY_ACP_REGISTRY_AGENT_ID.to_owned()],
+        display_name: "Antigravity CLI (ACP)".to_owned(),
+        distribution_kinds: vec!["NPM".to_owned(), "BINARY".to_owned()],
+        supported_os: vec![
+            OperatingSystem::Linux,
+            OperatingSystem::Windows,
+            OperatingSystem::Macos,
+        ],
+        supported_architectures: vec![
+            OperatingArchitecture::X86_64,
+            OperatingArchitecture::Aarch64,
+        ],
+        lifecycle_features: AgentModuleLifecycleFeatures {
+            discover_installation: true,
+            native_auth: true,
             ..AgentModuleLifecycleFeatures::default()
         },
         descriptor_ttl_seconds: 900,

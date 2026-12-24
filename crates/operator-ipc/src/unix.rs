@@ -27,7 +27,7 @@ use crate::{
     StreamMessage, async_io,
 };
 
-pub const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+pub const MAX_CONCURRENT_CONNECTIONS: usize = 32;
 pub const CONNECT_DEADLINE: Duration = Duration::from_secs(3);
 pub const HEADER_DEADLINE: Duration = Duration::from_secs(3);
 /// Wait for the peer to begin a response header after a request is written.

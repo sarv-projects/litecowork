@@ -9,8 +9,20 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const panel = await readFile(join(packageRoot, "src/workbench/WorkbenchPanel.tsx"), "utf8");
 const objectRegistry = await readFile(join(packageRoot, "src/workbench/workbench-object-registry.ts"), "utf8");
 const workbenchLayout = await readFile(join(packageRoot, "src/workbench/workbench-layout.ts"), "utf8");
-const app = await readFile(join(packageRoot, "src/App.tsx"), "utf8");
-const conversations = await readFile(join(packageRoot, "src/conversations/ConversationsPage.tsx"), "utf8");
+const app = (
+  await Promise.all([
+    readFile(join(packageRoot, "src/App.tsx"), "utf8"),
+    readFile(join(packageRoot, "src/shell/upload-resume-helpers.ts"), "utf8"),
+    readFile(join(packageRoot, "src/shell/AppWorkbenchAndOverlays.tsx"), "utf8"),
+  ])
+).join("\n");
+const conversations = (
+  await Promise.all([
+    readFile(join(packageRoot, "src/conversations/ConversationsPage.tsx"), "utf8"),
+    readFile(join(packageRoot, "src/conversations/ConversationStreamView.tsx"), "utf8"),
+    readFile(join(packageRoot, "src/conversations/ConversationComposerCard.tsx"), "utf8"),
+  ])
+).join("\n");
 const workbenchCss = await readFile(join(packageRoot, "src/workbench/workbench-panel.css"), "utf8");
 const has = (source, expression) => expression.test(source);
 

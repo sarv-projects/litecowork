@@ -57,6 +57,8 @@ Historical status excerpts are hints. Read full task prerequisites before change
 
 ## Operator target_only
 
+> **2026-12-23 Disposition Note:** All 9 target-only API groups (43 operations) have recorded owner and V1-vs-deferred dispositions in [V1-RELEASE-BACKLOG.md](V1-RELEASE-BACKLOG.md#target-only-api-review). For `steerTask`, the canonical path is `POST /v1/tasks/{task_id}/steering` (the legacy `/steer` alias is retained as target-only).
+
 - **listChannelBindings** Resolve contract and wire or document supported replacement / triage 006 / `GET /channel-bindings`
 - **getChannelBinding** Resolve contract and wire or document supported replacement / triage 006 / `GET /channel-bindings/{channelBindingId}`
 - **listConversationMessages** Resolve contract and wire or document supported replacement / triage 014 / `GET /conversations/{conversationId}/messages`

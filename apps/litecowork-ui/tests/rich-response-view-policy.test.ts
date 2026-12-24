@@ -62,7 +62,12 @@ test("a disabled rich-presentation preference always selects the complete semant
 
 test("Conversation presentation reads require the enabled preference before every load path", async () => {
   const { readFile } = await import("node:fs/promises");
-  const source = await readFile(new URL("../src/conversations/ConversationsPage.tsx", import.meta.url), "utf8");
+  const files = [
+    "../src/conversations/ConversationsPage.tsx",
+    "../src/conversations/ConversationStreamView.tsx",
+    "../src/conversations/ConversationMessageParts.tsx",
+  ];
+  const source = (await Promise.all(files.map(file => readFile(new URL(file, import.meta.url), "utf8")))).join("\n");
   assert.match(source, /if \(!richPresentationEnabled \|\| !autoLoadRich/);
   assert.match(source, /if \(!richPresentationEnabled \|\| !shouldLoad/);
   assert.match(source, /richPresentationEnabled && availability === "AVAILABLE"/);

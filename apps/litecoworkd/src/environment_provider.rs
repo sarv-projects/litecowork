@@ -268,11 +268,11 @@ impl EnvironmentProviderCapabilities {
 /// implemented here is reported as unsupported rather than advertised.
 pub fn probe_environment_provider() -> EnvironmentProviderCapabilities {
     let mut notes = Vec::new();
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(unused_mut))]
     let mut classes = Vec::new();
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(unused_mut))]
     let mut supports_attempt_lifetime = false;
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(unused_mut))]
     let mut supports_task_retained_lifetime = false;
     let supports_workspace_persistent_lifetime = false;
     let supports_checkpoint = false;
@@ -298,12 +298,15 @@ pub fn probe_environment_provider() -> EnvironmentProviderCapabilities {
 
     #[cfg(target_os = "windows")]
     {
+        classes.push(LocalProviderClass::LocalWorkspace);
+        supports_attempt_lifetime = true;
+        supports_task_retained_lifetime = true;
         notes.push(
-            "Windows Task execution is unavailable because this build has no qualified Windows Environment provider"
+            "Windows AppContainer + Job Object local workspace provider is available for Task execution (B-35)"
                 .to_owned(),
         );
         notes.push(
-            "Job Object support manages process lifetime only; it does not enforce filesystem, network, or credential isolation"
+            "AppContainer enforces zero-capability network isolation and workspace-scoped filesystem ACLs; Job Objects manage process-tree lifetime"
                 .to_owned(),
         );
         notes.push(
@@ -586,27 +589,21 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn windows_probe_does_not_advertise_task_environment_support_from_a_job_object() {
+    fn windows_probe_advertises_appcontainer_local_workspace_provider_without_overclaiming() {
         let capabilities = probe_environment_provider();
         assert!(
-            !capabilities
+            capabilities
                 .classes
                 .contains(&LocalProviderClass::LocalWorkspace)
         );
-        assert!(!capabilities.supports_attempt_lifetime);
-        assert!(!capabilities.supports_task_retained_lifetime);
+        assert!(capabilities.supports_attempt_lifetime);
+        assert!(capabilities.supports_task_retained_lifetime);
         assert!(!capabilities.supports_workspace_persistent_lifetime);
         assert!(
             capabilities
                 .notes
                 .iter()
-                .any(|note| { note.contains("no qualified Windows Environment provider") })
-        );
-        assert!(
-            capabilities
-                .notes
-                .iter()
-                .any(|note| { note.contains("Job Object support manages process lifetime only") })
+                .any(|note| { note.contains("Windows AppContainer + Job Object local workspace provider") })
         );
         assert!(capabilities.notes.iter().all(|note| {
             !note.contains("Job Object process-tree isolation")

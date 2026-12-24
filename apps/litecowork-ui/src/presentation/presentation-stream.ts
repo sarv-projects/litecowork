@@ -161,7 +161,17 @@ export function reducePresentationFrame(
     if (!exactKeys(f, ["type", "workspace_id", "projection_version", "cursor", "max_frame_bytes"])
       || !text(f.workspace_id, 256) || !Number.isSafeInteger(f.projection_version) || (f.projection_version as number) < 1 || !validCursor(f.cursor)
       || !Number.isSafeInteger(f.max_frame_bytes) || (f.max_frame_bytes as number) < 1 || (f.max_frame_bytes as number) > MAX_FRAME_BYTES) return state;
-    return { ...emptyPresentationStream, ready: true, workspaceId: f.workspace_id, projectionVersion: f.projection_version as number, cursor: f.cursor, maxFrameBytes: f.max_frame_bytes as number };
+    const sameWorkspace = state.workspaceId === f.workspace_id;
+    return {
+      ...emptyPresentationStream,
+      ready: true,
+      workspaceId: f.workspace_id,
+      projectionVersion: f.projection_version as number,
+      cursor: f.cursor,
+      maxFrameBytes: f.max_frame_bytes as number,
+      retryFences: sameWorkspace ? state.retryFences : {},
+      settledRetries: sameWorkspace ? state.settledRetries : {},
+    };
   }
   if (f.type === "stream.resync_required") {
     if (!exactKeys(f, ["type", "workspace_id", "reason"]) || !state.ready || f.workspace_id !== state.workspaceId || typeof f.reason !== "string" || f.reason.length === 0) return state;

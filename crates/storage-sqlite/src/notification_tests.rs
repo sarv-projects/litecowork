@@ -756,3 +756,171 @@ fn a_silent_preference_and_a_quiet_window_suppress_the_delivery() {
         0
     );
 }
+
+#[test]
+fn preferred_channels_routes_to_matching_active_binding() {
+    let directory = tempfile::tempdir().expect("temporary store directory");
+    let store = fixture_store(&directory);
+    let connection = fixture_connection(&directory);
+    insert_automation(&connection, "ALWAYS");
+    insert_source_event(&connection, "event-pref");
+    insert_local_channel(&connection);
+    connection
+        .execute(
+            "INSERT INTO channel_bindings(channel_binding_id, workspace_id, connection_id,
+                provider_ref, external_account_ref, identity_ref_json, assurance_level,
+                allowed_actions_json, status, created_at, updated_at, version)
+             VALUES ('channel-slack', ?1, NULL, 'slack.webhook', 'team-a', '{}', 'VIEW_ONLY',
+                '[]', 'ACTIVE', ?2, ?2, 1)",
+            params![WORKSPACE, TIED_AT],
+        )
+        .expect("second active channel inserts");
+    let skipped_class = domain_responsibility::event_class_for(
+        domain_responsibility::NotificationOutcome::OccurrenceSkipped,
+    )
+    .as_str();
+    connection
+        .execute(
+            "INSERT INTO notification_preferences(workspace_id, event_class, policy,
+                preferred_channels_json, quiet_hours_json, version)
+             VALUES (?1, ?2, 'ALWAYS', '[\"slack.webhook\",\"channel-1\"]', NULL, 1)",
+            params![WORKSPACE, skipped_class],
+        )
+        .expect("preferred channels preference inserts");
+    let now = domain_responsibility::parse_instant(TIED_AT).expect("the instant parses");
+    let delivery_id = store
+        .record_automation_outcome_delivery(
+            WORKSPACE,
+            "automation-1",
+            "event-pref",
+            "occurrence:pref-1:SKIPPED",
+            domain_responsibility::NotificationOutcome::OccurrenceSkipped,
+            now,
+            TIED_AT,
+            None,
+            None,
+        )
+        .expect("delivery commits")
+        .expect("delivery recorded");
+    let page = store
+        .list_notification_deliveries(OWNER, WORKSPACE, None, None, None, 50)
+        .expect("delivery history reads");
+    assert_eq!(page.len(), 1);
+    assert_eq!(page[0].delivery_id, delivery_id);
+    assert_eq!(
+        page[0].channel_binding_id.as_deref(),
+        Some("channel-slack"),
+        "preferred_channels must select matching active binding over alphabetical first"
+    );
+}
+
+#[test]
+fn claim_and_settle_notification_delivery_enforces_fencing_retry_and_crash_recovery() {
+    let directory = tempfile::tempdir().expect("temporary store directory");
+    let store = fixture_store(&directory);
+    let connection = fixture_connection(&directory);
+    insert_automation(&connection, "ALWAYS");
+    insert_source_event(&connection, "event-worker");
+    insert_local_channel(&connection);
+    connection
+        .execute(
+            "INSERT INTO runtimes (runtime_id, device_identity_json, runtime_version, platform,
+                architecture, roles_json, trust_zone, availability, startup_policy,
+                current_incarnation_id, resource_capacity_json, last_seen, version)
+             VALUES ('runtime-a', '{}', '0.1.0', 'windows', 'x86_64', '[]', 'LOCAL', 'ONLINE',
+                'MANUAL', 'incarnation-a', '{}', ?1, 1)",
+            params![TIED_AT],
+        )
+        .expect("runtime-a fixture inserts");
+    let now = domain_responsibility::parse_instant(TIED_AT).expect("the instant parses");
+    let delivery_id = store
+        .record_automation_outcome_delivery(
+            WORKSPACE,
+            "automation-1",
+            "event-worker",
+            "occurrence:worker-1:SKIPPED",
+            domain_responsibility::NotificationOutcome::OccurrenceSkipped,
+            now,
+            TIED_AT,
+            None,
+            None,
+        )
+        .expect("delivery commits")
+        .expect("delivery recorded");
+
+    // Claim attempt 1
+    let claimed = store
+        .claim_due_notification_deliveries("runtime-a", 1, TIED_AT, 10)
+        .expect("claim succeeds");
+    assert_eq!(claimed.len(), 1);
+    assert_eq!(claimed[0].delivery_id, delivery_id);
+    assert_eq!(claimed[0].status, "SENDING");
+    assert_eq!(claimed[0].attempt_count, 1);
+
+    // Wrong runtime/epoch cannot settle a fenced delivery
+    let wrong_fence = store
+        .settle_notification_delivery(
+            &delivery_id,
+            "runtime-other",
+            1,
+            NotificationDeliverySettlement::Sent {
+                settled_at: TIED_AT.to_owned(),
+            },
+        )
+        .expect("fenced settle returns Ok(false)");
+    assert!(!wrong_fence);
+
+    // Retry schedules next attempt
+    let retried = store
+        .settle_notification_delivery(
+            &delivery_id,
+            "runtime-a",
+            1,
+            NotificationDeliverySettlement::Retry {
+                next_attempt_at: "2026-10-21T09:05:00Z".to_owned(),
+                error_code: "CHANNEL_TRANSPORT_UNAVAILABLE".to_owned(),
+            },
+        )
+        .expect("retry settles");
+    assert!(retried);
+
+    // Not due yet at 09:00:00Z
+    assert!(
+        store
+            .claim_due_notification_deliveries("runtime-a", 1, TIED_AT, 10)
+            .expect("early claim succeeds")
+            .is_empty()
+    );
+
+    // Due at 09:05:00Z -> claim attempt 2, then simulate crash and reclaim on epoch 2
+    let claimed_2 = store
+        .claim_due_notification_deliveries("runtime-a", 1, "2026-10-21T09:05:00Z", 10)
+        .expect("second claim succeeds");
+    assert_eq!(claimed_2.len(), 1);
+    assert_eq!(claimed_2[0].attempt_count, 2);
+
+    let reclaimed = store
+        .claim_due_notification_deliveries("runtime-a", 2, "2026-10-21T09:06:00Z", 10)
+        .expect("reclaim on newer epoch succeeds");
+    assert_eq!(reclaimed.len(), 1);
+    assert_eq!(reclaimed[0].attempt_count, 3);
+    assert_eq!(reclaimed[0].attempt_host_epoch, Some(2));
+
+    // Settle SENT
+    let sent = store
+        .settle_notification_delivery(
+            &delivery_id,
+            "runtime-a",
+            2,
+            NotificationDeliverySettlement::Sent {
+                settled_at: "2026-10-21T09:06:01Z".to_owned(),
+            },
+        )
+        .expect("sent settles");
+    assert!(sent);
+    let final_page = store
+        .list_notification_deliveries(OWNER, WORKSPACE, Some("SENT"), None, None, 10)
+        .expect("sent deliveries read");
+    assert_eq!(final_page.len(), 1);
+    assert_eq!(final_page[0].settled_at.as_deref(), Some("2026-10-21T09:06:01Z"));
+}

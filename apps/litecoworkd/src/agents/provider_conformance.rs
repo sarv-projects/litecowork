@@ -127,7 +127,83 @@ pub(crate) fn provider_conformance_matrix() -> &'static [ProviderConformanceRow]
             conversation_dispatch: ConformanceEvidence::Unproven,
         },
     };
-    &[OPENCODE, CLAUDE_ACP, CODEX_ACP]
+    const CODEX_APP_SERVER: ProviderConformanceRow = ProviderConformanceRow {
+        module_id: acp_providers::CODEX_APP_SERVER_MODULE_ID,
+        module_version: acp_providers::CODEX_APP_SERVER_MODULE_VERSION,
+        registry_agent_id: acp_providers::CODEX_APP_SERVER_REGISTRY_AGENT_ID,
+        protocol: "CODEX_APP_SERVER",
+        factory: AdapterFactoryKind::CodexAppServerNative,
+        production_dispatchable: false,
+        dimensions: ProviderConformanceDimensions {
+            protocol_version: ConformanceEvidence::Code,
+            os_build: ConformanceEvidence::Unproven,
+            launch_identity: ConformanceEvidence::Code,
+            auth: ConformanceEvidence::Unproven,
+            model_options_commands: ConformanceEvidence::Code,
+            inputs_outputs: ConformanceEvidence::Code,
+            permission_allow_deny_defer: ConformanceEvidence::Code,
+            cancellation_quiescence: ConformanceEvidence::Code,
+            concurrency: ConformanceEvidence::Unproven,
+            continuation: ConformanceEvidence::Unproven,
+            restart_reconnect: ConformanceEvidence::Unproven,
+            private_state_boundary: ConformanceEvidence::Code,
+            conversation_dispatch: ConformanceEvidence::Unproven,
+        },
+    };
+    const DEVIN_ACP: ProviderConformanceRow = ProviderConformanceRow {
+        module_id: acp_providers::DEVIN_ACP_MODULE_ID,
+        module_version: acp_providers::DEVIN_ACP_MODULE_VERSION,
+        registry_agent_id: acp_providers::DEVIN_ACP_REGISTRY_AGENT_ID,
+        protocol: "ACP",
+        factory: AdapterFactoryKind::AcpDevin,
+        production_dispatchable: false,
+        dimensions: ProviderConformanceDimensions {
+            protocol_version: ConformanceEvidence::Code,
+            os_build: ConformanceEvidence::Unproven,
+            launch_identity: ConformanceEvidence::Code,
+            auth: ConformanceEvidence::Unproven,
+            model_options_commands: ConformanceEvidence::Code,
+            inputs_outputs: ConformanceEvidence::Unproven,
+            permission_allow_deny_defer: ConformanceEvidence::Code,
+            cancellation_quiescence: ConformanceEvidence::Code,
+            concurrency: ConformanceEvidence::Unproven,
+            continuation: ConformanceEvidence::Unproven,
+            restart_reconnect: ConformanceEvidence::Unproven,
+            private_state_boundary: ConformanceEvidence::Code,
+            conversation_dispatch: ConformanceEvidence::Unproven,
+        },
+    };
+    const ANTIGRAVITY_ACP: ProviderConformanceRow = ProviderConformanceRow {
+        module_id: acp_providers::ANTIGRAVITY_ACP_MODULE_ID,
+        module_version: acp_providers::ANTIGRAVITY_ACP_MODULE_VERSION,
+        registry_agent_id: acp_providers::ANTIGRAVITY_ACP_REGISTRY_AGENT_ID,
+        protocol: "ACP",
+        factory: AdapterFactoryKind::AcpAntigravity,
+        production_dispatchable: false,
+        dimensions: ProviderConformanceDimensions {
+            protocol_version: ConformanceEvidence::Code,
+            os_build: ConformanceEvidence::Unproven,
+            launch_identity: ConformanceEvidence::Code,
+            auth: ConformanceEvidence::Unproven,
+            model_options_commands: ConformanceEvidence::Unproven,
+            inputs_outputs: ConformanceEvidence::Unproven,
+            permission_allow_deny_defer: ConformanceEvidence::Code,
+            cancellation_quiescence: ConformanceEvidence::Code,
+            concurrency: ConformanceEvidence::Unproven,
+            continuation: ConformanceEvidence::Unproven,
+            restart_reconnect: ConformanceEvidence::Unproven,
+            private_state_boundary: ConformanceEvidence::Code,
+            conversation_dispatch: ConformanceEvidence::Unproven,
+        },
+    };
+    &[
+        OPENCODE,
+        CLAUDE_ACP,
+        CODEX_ACP,
+        CODEX_APP_SERVER,
+        DEVIN_ACP,
+        ANTIGRAVITY_ACP,
+    ]
 }
 
 /// Lookup by exact module id. Never brand-matches.
@@ -162,7 +238,7 @@ mod provider_conformance_tests {
     #[test]
     fn provider_conformance_only_opencode_is_production_dispatchable() {
         let rows = provider_conformance_matrix();
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 6);
         let production: Vec<_> = rows
             .iter()
             .filter(|row| row.production_dispatchable)
@@ -177,6 +253,15 @@ mod provider_conformance_tests {
         assert!(!matrix_allows_production_dispatch(
             acp_providers::CODEX_ACP_MODULE_ID
         ));
+        assert!(!matrix_allows_production_dispatch(
+            acp_providers::CODEX_APP_SERVER_MODULE_ID
+        ));
+        assert!(!matrix_allows_production_dispatch(
+            acp_providers::DEVIN_ACP_MODULE_ID
+        ));
+        assert!(!matrix_allows_production_dispatch(
+            acp_providers::ANTIGRAVITY_ACP_MODULE_ID
+        ));
         assert!(!matrix_allows_production_dispatch("claude"));
         assert!(!matrix_allows_production_dispatch("codex-acp"));
     }
@@ -186,6 +271,8 @@ mod provider_conformance_tests {
         for module_id in [
             acp_providers::CLAUDE_AGENT_SDK_MODULE_ID,
             acp_providers::CODEX_ACP_MODULE_ID,
+            acp_providers::DEVIN_ACP_MODULE_ID,
+            acp_providers::ANTIGRAVITY_ACP_MODULE_ID,
         ] {
             let row = conformance_row_for_module(module_id).expect("row");
             assert_eq!(row.protocol, "ACP");
@@ -224,11 +311,16 @@ mod provider_conformance_tests {
 
     #[test]
     fn provider_conformance_codex_app_server_is_not_an_acp_row() {
-        // Codex App Server is a distinct protocol/module (RESEARCH.md). The ACP
-        // Codex bridge row must not be mistaken for App Server conformance.
+        // Codex App Server is a distinct protocol/module (`CODEX_APP_SERVER`),
+        // never an ACP flavor.
         let codex_acp = conformance_row_for_module(acp_providers::CODEX_ACP_MODULE_ID).unwrap();
         assert_eq!(codex_acp.protocol, "ACP");
         assert_ne!(codex_acp.protocol, "CODEX_APP_SERVER");
-        assert!(conformance_row_for_module("codex_app_server").is_none());
+
+        let app_server =
+            conformance_row_for_module(acp_providers::CODEX_APP_SERVER_MODULE_ID).unwrap();
+        assert_eq!(app_server.protocol, "CODEX_APP_SERVER");
+        assert_eq!(app_server.factory, AdapterFactoryKind::CodexAppServerNative);
+        assert!(!app_server.production_dispatchable);
     }
 }

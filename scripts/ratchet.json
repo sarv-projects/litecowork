@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "line_ceiling": 1500,
+  "policy": "ratchet-down-only: no new file may exceed line_ceiling; grandfathered monoliths may never exceed their recorded baseline",
+  "grandfathered_monoliths": {
+    "apps/litecowork-ui/src/api/operator-api.ts": 15477
+  }
+}

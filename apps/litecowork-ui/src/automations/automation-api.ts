@@ -122,7 +122,7 @@ export interface AutomationApi {
   getCoworker(coworkerId: string, signal?: AbortSignal): Promise<AutomationCoworker>;
   listRevisions(automationId: string, cursor?: string, signal?: AbortSignal): Promise<RevisionPage<AutomationRevision>>;
   getHealth(automationId: string, signal?: AbortSignal): Promise<AutomationHealth>;
-  listOccurrences(automationId: string, signal?: AbortSignal): Promise<AutomationOccurrencePage>;
+  listOccurrences(automationId: string, cursor?: string, signal?: AbortSignal): Promise<AutomationOccurrencePage>;
   createDefinition(input: AutomationDefinitionInput, requestId: string): Promise<Automation>;
   reviseDefinition(automationId: string, expectedVersion: number, input: AutomationDefinitionInput, requestId: string): Promise<Automation>;
   pause(automationId: string, expectedVersion: number, requestId: string): Promise<Automation>;
@@ -520,8 +520,9 @@ function decodeOccurrence(value: unknown): AutomationOccurrence {
       const body = object(await (await request(`/v1/automations/${encodeURIComponent(automationId)}/health`, { signal })).json());
       return decodeAutomationHealth(body, automationId);
     },
-    async listOccurrences(automationId, signal) {
-      const body = object(await (await request(`/v1/automations/${encodeURIComponent(automationId)}/occurrences?limit=50`, { signal })).json());
+    async listOccurrences(automationId, cursor, signal) {
+      const query = new URLSearchParams({ limit: "50" }); if (cursor) query.set("cursor", cursor);
+      const body = object(await (await request(`/v1/automations/${encodeURIComponent(automationId)}/occurrences?${query}`, { signal })).json());
       if (!Array.isArray(body.items)) throw new Error("Invalid Automation occurrence page.");
       const next = body.next_cursor;
       if (next !== null && next !== undefined && typeof next !== "string") throw new Error("Invalid Automation occurrence cursor.");

@@ -698,8 +698,10 @@ mod tests {
         assert!(has_exact_opencode_transport_profile("2.0.26"));
         assert!(has_exact_opencode_transport_profile("2.0.28"));
         assert!(has_exact_opencode_transport_profile("2.0.32"));
+        assert!(has_exact_opencode_transport_profile("2.0.33"));
+        assert!(has_exact_opencode_transport_profile("2.1.0"));
         for unsupported in [
-            "2.0.25", "2.0.27", "2.0.29", "2.0.31", "2.0.33", "1.1.0", "unknown",
+            "2.0.25", "2.0.27", "2.0.29", "2.0.31", "3.0.0", "1.1.0", "unknown",
         ] {
             assert!(!has_exact_opencode_transport_profile(unsupported));
         }

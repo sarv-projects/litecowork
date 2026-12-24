@@ -78,15 +78,6 @@ fn create_error(error: StoreError) -> Response {
             )
         }
         StoreError::Invalid(ref message)
-            if message == "CONVERSATION_ORIGIN_REQUIRES_SCHEMA_V40" =>
-        {
-            operator_error(
-                StatusCode::BAD_REQUEST,
-                "INVALID_ARGUMENT",
-                "Conversation origin requires schema v40",
-            )
-        }
-        StoreError::Invalid(ref message)
             if message == "USER_TEXT_ARTIFACT_LIMIT_OR_MEDIA_INVALID" =>
         {
             operator_error(

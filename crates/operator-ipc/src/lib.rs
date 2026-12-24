@@ -632,6 +632,7 @@ fn validate_headers(headers: &[LogicalHeader], kind: HeaderKind) -> Result<(), P
                     | "content-range"
                     | "x-chunk-sha256"
                     | "x-agent-descriptor-revision"
+                    | "cache-control"
             ),
             HeaderKind::Response => matches!(
                 name.as_str(),

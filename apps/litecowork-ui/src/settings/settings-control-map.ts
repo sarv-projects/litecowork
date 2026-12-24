@@ -44,6 +44,7 @@ export const SETTINGS_CONTROL_MAP: Readonly<Record<string, SettingsControlEntry>
   "runtime-stop-preview": { class: "OperatorServed", effect: "previewLocalRuntimeStop (read-only)" },
   "runtime-stop": { class: "Native", effect: "opens stop confirmation; daemon re-checks preview (requestLocalRuntimeStop)" },
   "runtime-stop-confirm": { class: "Native", effect: "request_local_runtime_stop desktop bridge with STOP_ANYWAY (daemon-gated)" },
+  "runtime-stop-cancel": { class: "LocalOnly", effect: "dismisses local Runtime stop confirmation without stopping" },
 };
 
 /**

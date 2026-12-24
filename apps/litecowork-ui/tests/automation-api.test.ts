@@ -386,3 +386,42 @@ test("an unknown occurrence status is rejected instead of rendered", async () =>
   }));
   await assert.rejects(api.listOccurrences("automation-1"), /Invalid Automation occurrence status/);
 });
+
+test("listOccurrences forwards pagination cursor and preserves next_cursor", async () => {
+  const requests: string[] = [];
+  const api = createAutomationApi("workspace-1", async (path) => {
+    requests.push(path);
+    return Response.json({
+      items: [{
+        occurrence_id: "occurrence-2",
+        automation_id: "automation-1",
+        automation_revision: 2,
+        routine_id: "routine-1",
+        routine_revision: 4,
+        trigger_id: "trigger-daily",
+        trigger_host_runtime_id: "runtime-1",
+        occurrence_key: "b".repeat(64),
+        version: 2,
+        claim_epoch: 1,
+        claim_expires_at: null,
+        status: "STARTED",
+        task_id: "task-2",
+        scheduled_for: "2026-03-02T09:00:00Z",
+        covered_misfire_range: null,
+        trigger_input_ref: null,
+        trigger_payload_digest: null,
+        blockers: [],
+        created_at: "2026-03-02T09:00:00Z",
+        updated_at: "2026-03-02T09:00:01Z",
+      }],
+      next_cursor: "cursor-page-3",
+    });
+  });
+
+  const page = await api.listOccurrences("automation-1", "cursor-page-2");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0], "/v1/automations/automation-1/occurrences?limit=50&cursor=cursor-page-2");
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0].occurrence_id, "occurrence-2");
+  assert.equal(page.next_cursor, "cursor-page-3");
+});

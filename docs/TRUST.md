@@ -380,3 +380,16 @@ See [Recovery, activation and handoff](PORTABLE-EXECUTION-CHECKPOINT-LLD.md).
 ## Personal work review (2026-12-12)
 
 Bind decisions to the exact reviewed payload and recheck before dispatch. Reconcile unknown outcomes before retries. Notification delivery never grants authority. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.
+
+## Deterministic Shell AST Policy, Egress Proxy & Autonomy Dial (2026-12-18 — P1 TARGET)
+
+All trust upgrades below are 100% BYOA-compatible and enforced inside `litecoworkd` (`trust.rs` + `crates/windows-local-security`):
+
+- **Zero-LLM Recursive Shell AST Unwrapper:** Recursively parses and unwraps shell wrappers (`sudo`, `env`, `xargs`, `sh -c`, `eval`, depth limit 12) with multi-target asymmetry checks and 40+ deferred-execution file detections before policy evaluation.
+- **Canonical Approval Arming Delay & Anti-Self-Approval:** Enforce a **400 ms** minimum arming delay on standard approvals and **1,500 ms** on `HardBoundary` escalations (preventing accidental click-through / keystroke hijack). Verify **PID-lineage anti-self-approval** so no agent child process can trigger or approve its own prompt.
+- **Zero-Untrusted-Content Auto-Approve:** Maintain a monotonic taint ledger per turn; once untrusted web/file/tool output enters context, disable automatic soft-default approval for consequential actions (`Tier-2` classifier receives user-only context).
+- **Below-Browser Egress Proxy:** Enforce `--proxy-bypass-list=<-loopback>` with single-lookup **DNS pinning** to defeat DNS rebinding and localhost SSRF.
+- **Zero-Echo Brokered Secrets (`secret_exec`):** Never expose a `secrets get` tool; inject credentials exclusively at execution time via `0600` auto-cleaned temp files or scrubbed ephemeral env vars with an explicit env-override blocklist (`LD_PRELOAD`, `NODE_OPTIONS`, `PYTHONPATH`, etc.).
+- **4-Level Autonomy Dial & Policy Precedence Invariant:** Explicit operator control over canonical enum `observe` (*Observe*) → `supervised` (*Approve Consequential*) → `managed_auto_safe` (*Managed Auto-Safe*) → `bounded_autopilot` (*Bounded Overnight Autopilot*). Mandatory evaluation precedence across every subsystem (`trust.rs`, `Autopilot`, `Tier-2 Classifier`, workers): **Hard Denies > `HardBoundary` / Untrusted-Content Taint (NEVER auto-approved under ANY Autonomy Dial level or Autopilot timer) > Autonomy Dial ceiling & worker `allow_once` ceiling > Optional Tier-2 Classifier (`SoftDefault` only, zero untrusted context) > Human Approval Card**.
+- **Windows-Safe Worktrees & Checkpoints:** Unlink NTFS junctions before `git worktree remove --force`; set `GIT_OPTIONAL_LOCKS=0 -c core.fsmonitor=false LC_ALL=C` on background probes; snapshot per-turn worktrees into hidden `refs/litecowork/checkpoints/<task_id>/<seq>` using a copied temp `GIT_INDEX_FILE`.
+- **Windows Privacy Curtain:** Support `WDA_EXCLUDEFROMCAPTURE` on sensitive windows and overlays when Privacy Mode is enabled.

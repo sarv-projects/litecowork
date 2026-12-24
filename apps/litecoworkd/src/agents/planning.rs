@@ -336,10 +336,6 @@ fn dispatch_blockers(
     if !matches!(protocol, "CODEX_APP_SERVER" | "OPENCODE_SERVER") {
         blockers.push(PlanningDispatchBlocker::ProviderUnsupported);
     }
-    #[cfg(windows)]
-    {
-        blockers.push(PlanningDispatchBlocker::WindowsEnvironmentProviderUnavailable);
-    }
     blockers
 }
 
@@ -709,16 +705,12 @@ mod tests {
 
     #[test]
     fn dispatch_available_when_opencode_attestation_and_mediation_hold() {
-        assert!(!dispatch_blockers("OPENCODE_SERVER", None, 5_000, true).is_empty());
+        let without_attestation = dispatch_blockers("OPENCODE_SERVER", None, 5_000, true);
+        assert!(!without_attestation.is_empty());
+        assert!(without_attestation.contains(&PlanningDispatchBlocker::TaskIsolationUnavailable));
         assert!(!dispatch_blockers("CODEX_APP_SERVER", None, 5_000, true).is_empty());
         let current = attestation(true, 1_000_000);
         let with_attestation = dispatch_blockers("OPENCODE_SERVER", Some(&current), 5_000, true);
-        #[cfg(windows)]
-        assert_eq!(
-            with_attestation,
-            vec![PlanningDispatchBlocker::WindowsEnvironmentProviderUnavailable]
-        );
-        #[cfg(not(windows))]
         assert!(with_attestation.is_empty(), "{with_attestation:?}");
         assert!(dispatch_blockers("CODEX_APP_SERVER", Some(&current), 5_000, true)
             .contains(&PlanningDispatchBlocker::NativeCapabilitiesUnmediated));

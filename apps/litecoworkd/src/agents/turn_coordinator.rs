@@ -8,26 +8,74 @@
 //! before host/binding preflight or session reservation. A losing or ambiguous claim
 //! cannot settle the turn; startup recovery owns any durable intent left behind (AC-022).
 
-use std::{future::Future, io::Write, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    io::Write,
+    sync::{Arc, Mutex as StdMutex, Weak},
+    time::Duration,
+};
 
 use storage_core::conversation::ConversationTurn;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::supervisor::{AgentSessionSupervisor, DispatchFailureClass};
+
+/// Builds the canonical `lane_key` for a conversation session lane.
+pub(crate) fn conversation_lane_key(workspace_id: &str, conversation_id: &str) -> String {
+    format!("{workspace_id}:{conversation_id}")
+}
+
+/// Per-`lane_key` async mutex table using `Weak` handles so idle lanes are
+/// automatically reclaimed without unbounded memory growth.
+#[derive(Clone, Default)]
+pub(crate) struct SessionLaneRegistry {
+    lanes: Arc<StdMutex<HashMap<String, Weak<AsyncMutex<()>>>>>,
+}
+
+impl SessionLaneRegistry {
+    pub(crate) fn lane_lock(&self, lane_key: &str) -> Arc<AsyncMutex<()>> {
+        let mut guard = self
+            .lanes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = guard.get(lane_key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let lock = Arc::new(AsyncMutex::new(()));
+        guard.insert(lane_key.to_owned(), Arc::downgrade(&lock));
+        lock
+    }
+
+    #[cfg(test)]
+    fn active_lane_count(&self) -> usize {
+        let mut guard = self
+            .lanes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        guard.len()
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct AgentTurnCoordinator {
     supervisor: Arc<AgentSessionSupervisor>,
+    lanes: SessionLaneRegistry,
 }
 
 impl AgentTurnCoordinator {
     pub(crate) fn new(supervisor: Arc<AgentSessionSupervisor>) -> Self {
-        Self { supervisor }
+        Self {
+            supervisor,
+            lanes: SessionLaneRegistry::default(),
+        }
     }
 
     /// Starts dispatch for an admitted (or retried) turn without blocking the caller.
-    /// A transient exact-claim/storage uncertainty is retried before any session/provider
-    /// work. Other dispatch errors are a closed class; the supervisor settles the turn or
-    /// leaves its durable intent for startup recovery. No error detail is reported.
+    /// Turns targeting the same `lane_key` (`workspace_id:conversation_id`) are
+    /// serialized on their session lane while independent conversations run concurrently.
     pub(crate) fn dispatch_admitted_turn(
         &self,
         local_incarnation_id: &str,
@@ -38,6 +86,8 @@ impl AgentTurnCoordinator {
         correlation_id: &str,
     ) {
         let supervisor = Arc::clone(&self.supervisor);
+        let lane_key = conversation_lane_key(workspace_id, conversation_id);
+        let lane_lock = self.lanes.lane_lock(&lane_key);
         let local_incarnation_id = local_incarnation_id.to_owned();
         let principal_id = principal_id.to_owned();
         let workspace_id = workspace_id.to_owned();
@@ -45,6 +95,7 @@ impl AgentTurnCoordinator {
         let correlation_id = correlation_id.to_owned();
         let turn_id = turn.turn_id.clone();
         tokio::spawn(async move {
+            let _lane_guard = lane_lock.lock().await;
             let result = dispatch_with_claim_retry(|| {
                 let supervisor = Arc::clone(&supervisor);
                 let local_incarnation_id = local_incarnation_id.clone();
@@ -223,5 +274,29 @@ mod tests {
             provider_attempts, 1,
             "provider failures are never auto-retried"
         );
+    }
+
+    #[test]
+    fn session_lane_registry_serializes_same_lane_and_reclaims_idle_lanes() {
+        use super::{SessionLaneRegistry, conversation_lane_key};
+
+        let registry = SessionLaneRegistry::default();
+        let lane_a = conversation_lane_key("ws-1", "conv-1");
+        let lane_b = conversation_lane_key("ws-1", "conv-2");
+        assert_eq!(lane_a, "ws-1:conv-1");
+
+        let lock_a1 = registry.lane_lock(&lane_a);
+        let lock_a2 = registry.lane_lock(&lane_a);
+        let lock_b = registry.lane_lock(&lane_b);
+
+        assert!(std::sync::Arc::ptr_eq(&lock_a1, &lock_a2));
+        assert!(!std::sync::Arc::ptr_eq(&lock_a1, &lock_b));
+        assert_eq!(registry.active_lane_count(), 2);
+
+        drop(lock_a1);
+        drop(lock_a2);
+        assert_eq!(registry.active_lane_count(), 1);
+        drop(lock_b);
+        assert_eq!(registry.active_lane_count(), 0);
     }
 }

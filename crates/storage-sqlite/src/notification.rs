@@ -34,6 +34,23 @@ const DELIVERY_STATUSES: [&str; 6] = [
     "SUPPRESSED",
 ];
 
+/// Terminal or retry outcome for a claimed `notification_deliveries` row (`A-27`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotificationDeliverySettlement {
+    /// Transport acknowledged delivery.
+    Sent { settled_at: String },
+    /// Transient transport failure; reschedule for a later attempt.
+    Retry {
+        next_attempt_at: String,
+        error_code: String,
+    },
+    /// Terminal delivery failure (exhausted retries or permanent transport rejection).
+    Failed {
+        settled_at: String,
+        error_code: String,
+    },
+}
+
 fn run<T: Send + 'static>(
     store: &SqliteWorkspaceStore,
     operation: impl FnOnce(&mut Connection) -> Result<T, StoreError> + Send + 'static,
@@ -291,6 +308,186 @@ impl SqliteWorkspaceStore {
             )?;
             tx.commit().map_err(map_database_error)?;
             Ok(delivered)
+        })
+    }
+
+    /// Atomically claims due `PENDING` notification deliveries (plus stale `SENDING` rows
+    /// left behind by a prior runtime epoch) for the local delivery worker (`A-27`).
+    pub fn claim_due_notification_deliveries(
+        &self,
+        runtime_id: &str,
+        host_epoch: u64,
+        now_rfc3339: &str,
+        limit: usize,
+    ) -> Result<Vec<NotificationRecord>, StoreError> {
+        if invalid_identifier(runtime_id, 256)
+            || host_epoch == 0
+            || now_rfc3339.trim().is_empty()
+            || now_rfc3339.len() > 64
+            || limit == 0
+            || limit > MAX_PAGE
+        {
+            return Err(StoreError::Invalid(
+                "Notification delivery claim parameters are invalid".to_owned(),
+            ));
+        }
+        let runtime = runtime_id.to_owned();
+        let now = now_rfc3339.to_owned();
+        let epoch_sql = to_sql_i64(host_epoch, "Notification host epoch")?;
+        run(self, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            let mut candidate_ids: Vec<String> = Vec::new();
+            {
+                let mut statement = tx
+                    .prepare(
+                        "SELECT delivery_id
+                         FROM notification_deliveries
+                         WHERE (status = 'PENDING' AND (next_attempt_at IS NULL OR next_attempt_at <= ?1))
+                            OR (status = 'SENDING' AND (attempt_runtime_id IS NULL OR attempt_runtime_id != ?2 OR attempt_host_epoch IS NULL OR attempt_host_epoch < ?3))
+                         ORDER BY created_at, delivery_id
+                         LIMIT ?4",
+                    )
+                    .map_err(map_database_error)?;
+                let mut rows = statement
+                    .query(params![now, runtime, epoch_sql, limit as i64])
+                    .map_err(map_database_error)?;
+                while let Some(row) = rows.next().map_err(map_database_error)? {
+                    candidate_ids.push(row.get(0).map_err(map_database_error)?);
+                }
+            }
+            let mut claimed = Vec::with_capacity(candidate_ids.len());
+            for delivery_id in &candidate_ids {
+                let updated = tx
+                    .execute(
+                        "UPDATE notification_deliveries
+                         SET status = 'SENDING',
+                             attempt_runtime_id = ?2,
+                             attempt_host_epoch = ?3,
+                             attempt_count = attempt_count + 1
+                         WHERE delivery_id = ?1",
+                        params![delivery_id, runtime, epoch_sql],
+                    )
+                    .map_err(map_database_error)?;
+                if updated == 1 {
+                    let record = tx
+                        .query_row(
+                            "SELECT delivery_id, workspace_id, dedupe_key, source_event_id,
+                                    channel_binding_id, attempt_runtime_id, attempt_host_epoch,
+                                    status, attempt_count, next_attempt_at, last_error_code,
+                                    created_at, settled_at
+                             FROM notification_deliveries
+                             WHERE delivery_id = ?1",
+                            params![delivery_id],
+                            |row| {
+                                Ok((
+                                    row.get::<_, String>(0)?,
+                                    row.get::<_, String>(1)?,
+                                    row.get::<_, String>(2)?,
+                                    row.get::<_, String>(3)?,
+                                    row.get::<_, Option<String>>(4)?,
+                                    row.get::<_, Option<String>>(5)?,
+                                    row.get::<_, Option<i64>>(6)?,
+                                    row.get::<_, String>(7)?,
+                                    row.get::<_, i64>(8)?,
+                                    row.get::<_, Option<String>>(9)?,
+                                    row.get::<_, Option<String>>(10)?,
+                                    row.get::<_, String>(11)?,
+                                    row.get::<_, Option<String>>(12)?,
+                                ))
+                            },
+                        )
+                        .map_err(map_database_error)?;
+                    claimed.push(NotificationRecord {
+                        delivery_id: record.0,
+                        workspace_id: record.1,
+                        dedupe_key: record.2,
+                        source_event_id: record.3,
+                        channel_binding_id: record.4,
+                        attempt_runtime_id: record.5,
+                        attempt_host_epoch: record
+                            .6
+                            .map(|value| from_sql_i64(value, "Notification host epoch"))
+                            .transpose()?,
+                        status: record.7,
+                        attempt_count: u32::try_from(from_sql_i64(
+                            record.8,
+                            "Notification attempt count",
+                        )?)
+                        .map_err(|_| {
+                            StoreError::Integrity(
+                                "Notification attempt count exceeds u32".to_owned(),
+                            )
+                        })?,
+                        next_attempt_at: record.9,
+                        last_error_code: record.10,
+                        created_at: record.11,
+                        settled_at: record.12,
+                    });
+                }
+            }
+            tx.commit().map_err(map_database_error)?;
+            Ok(claimed)
+        })
+    }
+
+    /// Settles a claimed `SENDING` notification delivery with runtime+epoch fencing (`A-27`).
+    /// Returns `Ok(true)` if the fenced row was updated, or `Ok(false)` if fencing failed.
+    pub fn settle_notification_delivery(
+        &self,
+        delivery_id: &str,
+        runtime_id: &str,
+        host_epoch: u64,
+        settlement: NotificationDeliverySettlement,
+    ) -> Result<bool, StoreError> {
+        if invalid_identifier(delivery_id, 256)
+            || invalid_identifier(runtime_id, 256)
+            || host_epoch == 0
+        {
+            return Err(StoreError::Invalid(
+                "Notification settlement parameters are invalid".to_owned(),
+            ));
+        }
+        let id = delivery_id.to_owned();
+        let runtime = runtime_id.to_owned();
+        let epoch_sql = to_sql_i64(host_epoch, "Notification host epoch")?;
+        run(self, move |connection| {
+            let tx = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_database_error)?;
+            let updated = match settlement {
+                NotificationDeliverySettlement::Sent { settled_at } => tx.execute(
+                    "UPDATE notification_deliveries
+                     SET status = 'SENT', settled_at = ?4, last_error_code = NULL, next_attempt_at = NULL
+                     WHERE delivery_id = ?1 AND status = 'SENDING'
+                       AND attempt_runtime_id = ?2 AND attempt_host_epoch = ?3",
+                    params![id, runtime, epoch_sql, settled_at],
+                ),
+                NotificationDeliverySettlement::Retry {
+                    next_attempt_at,
+                    error_code,
+                } => tx.execute(
+                    "UPDATE notification_deliveries
+                     SET status = 'PENDING', next_attempt_at = ?4, last_error_code = ?5
+                     WHERE delivery_id = ?1 AND status = 'SENDING'
+                       AND attempt_runtime_id = ?2 AND attempt_host_epoch = ?3",
+                    params![id, runtime, epoch_sql, next_attempt_at, error_code],
+                ),
+                NotificationDeliverySettlement::Failed {
+                    settled_at,
+                    error_code,
+                } => tx.execute(
+                    "UPDATE notification_deliveries
+                     SET status = 'FAILED', settled_at = ?4, last_error_code = ?5, next_attempt_at = NULL
+                     WHERE delivery_id = ?1 AND status = 'SENDING'
+                       AND attempt_runtime_id = ?2 AND attempt_host_epoch = ?3",
+                    params![id, runtime, epoch_sql, settled_at, error_code],
+                ),
+            }
+            .map_err(map_database_error)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(updated == 1)
         })
     }
 
@@ -675,18 +872,18 @@ pub(super) fn record_automation_outcome_delivery_in_transaction(
             ))
         })?;
 
-    // The Workspace class preference may silence the class outright.
-    let preference: Option<(String, Option<String>)> = tx
+    // The Workspace class preference may silence the class outright and declare preferred channels (`A-28`).
+    let preference: Option<(String, String, Option<String>)> = tx
         .query_row(
-            "SELECT policy, quiet_hours_json FROM notification_preferences
+            "SELECT policy, preferred_channels_json, quiet_hours_json FROM notification_preferences
              WHERE workspace_id = ?1 AND event_class = ?2",
             params![workspace_id, class.as_str()],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(map_database_error)?;
     let workspace_policy = match preference.as_ref() {
-        Some((policy, _)) => Some(
+        Some((policy, _, _)) => Some(
             serde_json::from_value::<AutomationNotification>(json!(policy)).map_err(|error| {
                 StoreError::Integrity(format!(
                     "stored notification preference policy is invalid: {error}"
@@ -695,9 +892,15 @@ pub(super) fn record_automation_outcome_delivery_in_transaction(
         ),
         None => None,
     };
+    let preferred_channels: Vec<String> = match preference.as_ref() {
+        Some((_, channels_json, _)) => {
+            serde_json::from_str::<Vec<String>>(channels_json).unwrap_or_default()
+        }
+        None => Vec::new(),
+    };
     // An unparsable quiet window fails closed: the delivery is suppressed instead of
     // being delivered outside the window the owner configured.
-    let quiet_hours = match preference.as_ref().and_then(|(_, quiet)| quiet.as_ref()) {
+    let quiet_hours = match preference.as_ref().and_then(|(_, _, quiet)| quiet.as_ref()) {
         Some(quiet) => {
             let value: Value = serde_json::from_str(quiet).map_err(|error| {
                 StoreError::Integrity(format!(
@@ -720,27 +923,66 @@ pub(super) fn record_automation_outcome_delivery_in_transaction(
         )
         .map_err(map_database_error)?;
 
-    // The local desktop Runtime is the local delivery channel; an external channel
-    // binding is also a local channel for this Workspace.
-    let channel_binding_id: Option<String> = tx
+    // Resolve channel binding honoring `preferred_channels` priority (`A-28`).
+    let mut active_bindings: Vec<(String, String)> = Vec::new();
+    {
+        let mut stmt = tx
+            .prepare(
+                "SELECT channel_binding_id, provider_ref FROM channel_bindings
+                 WHERE workspace_id = ?1 AND status = 'ACTIVE'
+                 ORDER BY channel_binding_id",
+            )
+            .map_err(map_database_error)?;
+        let mut rows = stmt.query(params![workspace_id]).map_err(map_database_error)?;
+        while let Some(row) = rows.next().map_err(map_database_error)? {
+            active_bindings.push((
+                row.get::<_, String>(0).map_err(map_database_error)?,
+                row.get::<_, String>(1).map_err(map_database_error)?,
+            ));
+        }
+    }
+    let has_active_runtime: bool = tx
         .query_row(
-            "SELECT channel_binding_id FROM channel_bindings
-             WHERE workspace_id = ?1 AND status = 'ACTIVE'
-             ORDER BY channel_binding_id LIMIT 1",
+            "SELECT EXISTS(SELECT 1 FROM runtime_workspace_bindings
+             WHERE workspace_id = ?1 AND status = 'ACTIVE')",
             params![workspace_id],
             |row| row.get(0),
         )
-        .optional()
         .map_err(map_database_error)?;
-    let has_local_channel = channel_binding_id.is_some()
-        || tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM runtime_workspace_bindings
-             WHERE workspace_id = ?1 AND status = 'ACTIVE')",
-                params![workspace_id],
-                |row| row.get(0),
-            )
-            .map_err(map_database_error)?;
+    let mut channel_binding_id: Option<String> = None;
+    let mut matched_local_runtime = false;
+    for preferred in &preferred_channels {
+        let needle = preferred.trim();
+        if needle.is_empty() {
+            continue;
+        }
+        if let Some((binding_id, _)) = active_bindings.iter().find(|(id, provider)| {
+            id.eq_ignore_ascii_case(needle) || provider.eq_ignore_ascii_case(needle)
+        }) {
+            channel_binding_id = Some(binding_id.clone());
+            break;
+        }
+        if matches!(
+            needle.to_ascii_lowercase().as_str(),
+            "local" | "desktop" | "in_app" | "local.desktop"
+        ) {
+            if let Some((binding_id, _)) = active_bindings
+                .iter()
+                .find(|(_, provider)| provider.eq_ignore_ascii_case("local.desktop"))
+            {
+                channel_binding_id = Some(binding_id.clone());
+                break;
+            }
+            if has_active_runtime {
+                matched_local_runtime = true;
+                break;
+            }
+        }
+    }
+    if channel_binding_id.is_none() && !matched_local_runtime {
+        channel_binding_id = active_bindings.first().map(|(id, _)| id.clone());
+    }
+    let has_local_channel = channel_binding_id.is_some() || has_active_runtime;
 
     let facts = NotificationFacts {
         automation_policy: execution_policy.notification_policy,

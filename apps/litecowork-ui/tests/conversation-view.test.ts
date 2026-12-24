@@ -500,7 +500,18 @@ test("RichPresentation cache bindings are stable across equivalent live snapshot
 });
 
 test("Conversation UI wires stable rich bindings, Workspace response fencing, retry identity, and cursor pagination", () => {
-  const page = readFileSync(new URL("../src/conversations/ConversationsPage.tsx", import.meta.url), "utf8");
+  const page = [
+    "../src/conversations/ConversationsPage.tsx",
+    "../src/conversations/ConversationHeaderAndBanners.tsx",
+    "../src/conversations/ConversationMessageParts.tsx",
+    "../src/conversations/ConversationStreamView.tsx",
+    "../src/conversations/ConversationComposerCard.tsx",
+    "../src/conversations/useConversationAgentSurface.ts",
+    "../src/conversations/useConversationAttachmentPicker.ts",
+    "../src/conversations/useConversationNativePermissions.ts",
+    "../src/conversations/useConversationScroll.ts",
+    "../src/conversations/useConversationTurnProjections.ts",
+  ].map(rel => readFileSync(new URL(rel, import.meta.url), "utf8")).join("\n");
   assert.match(page, /richPresentationCacheKey\(workspaceId, conversationId, message\.message_id, reference\)/);
   assert.match(page, /\}, \[cacheKey, conversationId, message\.message_id, presentationId, requestedKey, retry, richPresentationEnabled, semanticContentDigest, text, workspaceId\]\)/);
   assert.match(page, /auto-load message may move out of the recent viewport set while its fetch is in/);

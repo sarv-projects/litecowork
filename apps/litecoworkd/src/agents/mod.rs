@@ -9,16 +9,19 @@ pub(crate) mod acp_registry;
 pub(crate) mod acp_subprocess;
 pub(crate) mod adapter;
 pub(crate) mod adapter_factory;
+pub(crate) mod agent_dialect;
 pub(crate) mod auth_service;
 pub(crate) mod provider_conformance;
 mod cline;
 mod codex;
 mod codex_app_server;
 mod codex_profile_probe;
+pub(crate) mod context_hygiene;
 pub(crate) mod control_descriptor;
 mod conversation_prompt;
 pub(crate) mod conversation_recovery;
 pub(crate) mod descriptor_service;
+pub(crate) mod devin_profile_probe;
 pub(crate) mod host_recovery;
 pub(crate) mod host_supervisor;
 pub(crate) mod matchmaker;
@@ -44,9 +47,13 @@ pub(crate) use supervisor::AgentSessionSupervisor;
 // Explicit profile probing is intentionally kept separate from the bounded
 // executable inventory above. Only an authenticated owner-triggered caller may
 // invoke this operation with a Runtime-admitted endpoint binding.
-pub(crate) use codex_app_server::NativeEnvironment;
+pub(crate) use codex_app_server::{CodexHomeGuard, NativeEnvironment};
 pub(crate) use codex_profile_probe::{
     RuntimeOfferAssessment, codex_runtime_offer_assessment, probe_codex_profile,
+};
+pub(crate) use devin_profile_probe::{
+    DevinOfferAssessment, devin_runtime_offer_assessment, probe_devin_profile,
+    resolve_devin_executable,
 };
 pub(crate) use native_provider::{
     OfferAdmission, opencode_offer_admission, resolve_opencode_executable,
@@ -173,6 +180,24 @@ fn discover_version_with_interpreters(
     timeout: std::time::Duration,
     allowed_interpreters: &[&str],
 ) -> (InstallationState, Option<String>) {
+    discover_version_with_prefixes(
+        binary,
+        version_args,
+        &[expected_prefix],
+        trailing_period,
+        timeout,
+        allowed_interpreters,
+    )
+}
+
+fn discover_version_with_prefixes(
+    binary: &str,
+    version_args: &[&str],
+    expected_prefixes: &[&str],
+    trailing_period: bool,
+    timeout: std::time::Duration,
+    allowed_interpreters: &[&str],
+) -> (InstallationState, Option<String>) {
     use std::{
         io::Read,
         thread,
@@ -295,7 +320,8 @@ fn discover_version_with_interpreters(
             return (InstallationState::VersionUnavailable, None);
         }
 
-        let version = project_version_output(&output, expected_prefix, trailing_period);
+        let version =
+            project_version_output_with_prefixes(&output, expected_prefixes, trailing_period);
         // Under `unix` this block is the function tail, so the match is the
         // returned value; the `not(unix)` block below is compiled away.
         match version {
@@ -348,7 +374,8 @@ fn discover_version_with_interpreters(
 
         // CLI output is untrusted. Accept only a small version-shaped suffix, never
         // return arbitrary stdout/stderr through the authenticated Operator API.
-        let version = project_version_output(&stdout, expected_prefix, trailing_period);
+        let version =
+            project_version_output_with_prefixes(&stdout, expected_prefixes, trailing_period);
         match version {
             Some(version) => (InstallationState::Installed, Some(version)),
             None => (InstallationState::VersionUnavailable, None),
@@ -707,6 +734,16 @@ impl Drop for AgentChild {
         }
         let _ = child.wait();
     }
+}
+
+fn project_version_output_with_prefixes(
+    stdout: &[u8],
+    expected_prefixes: &[&str],
+    trailing_period: bool,
+) -> Option<String> {
+    expected_prefixes
+        .iter()
+        .find_map(|prefix| project_version_output(stdout, prefix, trailing_period))
 }
 
 fn project_version_output(

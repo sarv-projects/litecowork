@@ -12,6 +12,7 @@
 #![allow(clippy::result_large_err)] // Handlers return full Axum Responses to preserve status, body, and headers.
 
 use super::*;
+use crate::agents::supervisor::canonical_now;
 use std::sync::Arc;
 
 use axum::extract::Path;
@@ -20,8 +21,11 @@ use domain_rag::{
     LocalLexicalRetrievalProvider, ProviderStatus, ResourceIndexFacts, RetrievalBudget,
     RetrievalError, RetrievalProvider, RetrievalRequest, RetrievalScope, resolve_index_state,
 };
+use domain_responsibility::{ContextDocumentKind, CoworkerContextPolicy, CoworkerStatus};
 use serde::{Deserialize, Serialize};
-use storage_core::ResourceTextIndexSkipReason;
+use std::collections::HashSet;
+use storage_core::{ResourceStore, ResourceTextIndexSkipReason};
+use storage_sqlite::{CoworkerEventContext, SqliteCoworkerStore};
 
 pub(super) fn routes() -> Router<ApiState> {
     Router::new()
@@ -54,6 +58,13 @@ struct GroundedRetrievalRequest {
     max_results: Option<u16>,
     #[serde(default)]
     request_id: Option<String>,
+    /// Optional Coworker identity whose active status and contextPolicy
+    /// (allowed_context_kinds, max_retrieved_items) are enforced (A-19/A-23).
+    #[serde(default)]
+    coworker_id: Option<String>,
+    /// Optional pinned Coworker revision to enforce when coworkerId is provided.
+    #[serde(default)]
+    coworker_revision: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -185,20 +196,219 @@ async fn grounded_retrieval(
         }
         None => derived_request_id(&workspace_id, &query),
     };
+    let coworker_id = match request.coworker_id.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || trimmed.len() > 160
+                || trimmed.chars().any(char::is_control)
+            {
+                return Err(operator_error(
+                    StatusCode::BAD_REQUEST,
+                    "INVALID_ARGUMENT",
+                    "The grounded retrieval coworkerId is invalid",
+                ));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    let coworker_revision = match request.coworker_revision {
+        Some(_) if coworker_id.is_none() => {
+            return Err(operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "coworkerRevision requires coworkerId",
+            ));
+        }
+        Some(0) => {
+            return Err(operator_error(
+                StatusCode::BAD_REQUEST,
+                "INVALID_ARGUMENT",
+                "The grounded retrieval coworkerRevision must be >= 1",
+            ));
+        }
+        other => other,
+    };
+
+    // A-19 / A-23: When coworkerId is supplied, enforce active Coworker status and
+    // CoworkerContextPolicy (allowed_context_kinds, max_retrieved_items).
+    let coworker_policy: Option<CoworkerContextPolicy> = match coworker_id {
+        None => None,
+        Some(cw_id) => {
+            let store = state.store.clone();
+            let principal_id = state.principal_id.clone();
+            let cw_workspace_id = workspace_id.clone();
+            let runtime_id = state.runtime_id.clone();
+            let req_id = request_id.clone();
+            let now = canonical_now();
+            let policy = tokio::task::spawn_blocking(move || {
+                let coworker_store = SqliteCoworkerStore::new(
+                    store,
+                    CoworkerEventContext {
+                        event_id: format!("retrieval-policy:{req_id}"),
+                        origin_runtime_id: runtime_id,
+                        hlc_timestamp: now.clone(),
+                        correlation_id: req_id,
+                        causation_id: None,
+                        recorded_at: now,
+                    },
+                )
+                .map_err(|_| {
+                    operator_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "DEPENDENCY_UNAVAILABLE",
+                        "The local coworker store is unavailable",
+                    )
+                })?;
+                let Some((coworker, current_revision)) = coworker_store
+                    .get(&principal_id, &cw_workspace_id, &cw_id)
+                    .map_err(|_| {
+                        operator_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "INTERNAL",
+                            "Coworker policy lookup failed",
+                        )
+                    })?
+                else {
+                    return Err(operator_error(
+                        StatusCode::NOT_FOUND,
+                        "NOT_FOUND",
+                        "Coworker is unavailable",
+                    ));
+                };
+                match coworker.status {
+                    CoworkerStatus::Paused => {
+                        return Err(operator_error(
+                            StatusCode::CONFLICT,
+                            "COWORKER_PAUSED",
+                            "Coworker is paused and cannot execute grounded retrieval",
+                        ));
+                    }
+                    CoworkerStatus::Archived => {
+                        return Err(operator_error(
+                            StatusCode::CONFLICT,
+                            "COWORKER_ARCHIVED",
+                            "Coworker is archived and cannot execute grounded retrieval",
+                        ));
+                    }
+                    CoworkerStatus::Active => {}
+                }
+                let revision = match coworker_revision {
+                    Some(rev) => coworker_store
+                        .get_revision(&principal_id, &cw_workspace_id, &cw_id, rev)
+                        .map_err(|_| {
+                            operator_error(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "INTERNAL",
+                                "Coworker revision lookup failed",
+                            )
+                        })?
+                        .ok_or_else(|| {
+                            operator_error(
+                                StatusCode::NOT_FOUND,
+                                "NOT_FOUND",
+                                "Coworker revision is unavailable",
+                            )
+                        })?,
+                    None => current_revision,
+                };
+                Ok::<_, Response>(revision.definition.context_policy)
+            })
+            .await
+            .map_err(|_| {
+                operator_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "DEPENDENCY_UNAVAILABLE",
+                    "The local coworker store is unavailable",
+                )
+            })??;
+            Some(policy)
+        }
+    };
+
+    let mut effective_max_results = budget.max_results;
+    let allowed_context_kinds: Option<HashSet<&'static str>> = match &coworker_policy {
+        Some(policy) => {
+            if policy.max_retrieved_items == 0 {
+                let provider_status =
+                    LocalLexicalRetrievalProvider::new(Arc::new(state.store.clone())).status();
+                return Ok(Json(GroundedRetrievalResponse {
+                    request_id,
+                    workspace_id,
+                    status: GroundedStatus::InsufficientEvidence,
+                    provider: provider_status,
+                    citations: Vec::new(),
+                    insufficient_reason: Some(InsufficientEvidenceReason::NoAuthorizedMatch),
+                    scanned_candidates: 0,
+                    truncated: false,
+                })
+                .into_response());
+            }
+            let policy_cap = u16::try_from(policy.max_retrieved_items).unwrap_or(u16::MAX);
+            effective_max_results = effective_max_results.min(policy_cap);
+            Some(
+                policy
+                    .allowed_context_kinds
+                    .iter()
+                    .copied()
+                    .map(context_document_kind_str)
+                    .collect(),
+            )
+        }
+        None => None,
+    };
 
     let scope_has_revision_pins = scope.has_revision_pins();
     let (provider_status, page) = {
         let store = state.store.clone();
         let search_workspace_id = workspace_id.clone();
         tokio::task::spawn_blocking(move || {
-            let provider = LocalLexicalRetrievalProvider::new(Arc::new(store));
+            let store_arc = Arc::new(store);
+            let provider = LocalLexicalRetrievalProvider::new(store_arc.clone());
             let provider_status = provider.status();
-            let page = provider.search(&RetrievalRequest {
-                workspace_id: search_workspace_id,
-                query,
-                scope,
-                budget,
-            });
+            let mut search_budget = budget;
+            search_budget.max_results = if allowed_context_kinds.is_some() {
+                domain_rag::MAX_RESULTS
+            } else {
+                effective_max_results
+            };
+            let page = provider
+                .search(&RetrievalRequest {
+                    workspace_id: search_workspace_id.clone(),
+                    query,
+                    scope,
+                    budget: search_budget,
+                })
+                .and_then(|mut page| {
+                    if let Some(allowed) = allowed_context_kinds.as_ref() {
+                        let mut filtered = Vec::with_capacity(page.citations.len());
+                        for citation in page.citations {
+                            let detail = store_arc
+                                .get_resource_detail(&search_workspace_id, &citation.resource_id)
+                                .map_err(|_| RetrievalError::Unavailable {
+                                    reason_code: "RESOURCE_INDEX_UNAVAILABLE".to_owned(),
+                                    reason: "unable to verify context document policy".to_owned(),
+                                })?;
+                            let Some(detail) = detail else {
+                                continue;
+                            };
+                            if let Some(doc) = detail.context_document.as_ref() {
+                                let kind = doc.get("kind").and_then(serde_json::Value::as_str);
+                                if !kind.is_some_and(|k| allowed.contains(k)) {
+                                    continue;
+                                }
+                            }
+                            filtered.push(citation);
+                        }
+                        if filtered.len() > usize::from(effective_max_results) {
+                            filtered.truncate(usize::from(effective_max_results));
+                            page.truncated = true;
+                        }
+                        page.citations = filtered;
+                    }
+                    Ok(page)
+                });
             (provider_status, page)
         })
         .await
@@ -406,6 +616,15 @@ fn valid_request_id(value: &str) -> bool {
     !value.trim().is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
 }
 
+fn context_document_kind_str(kind: ContextDocumentKind) -> &'static str {
+    match kind {
+        ContextDocumentKind::PersonalProfile => "PERSONAL_PROFILE",
+        ContextDocumentKind::CoworkerNotes => "COWORKER_NOTES",
+        ContextDocumentKind::WorkspaceNotes => "WORKSPACE_NOTES",
+        ContextDocumentKind::GoalNotes => "GOAL_NOTES",
+    }
+}
+
 /// Derives a stable request identity for a read-only retrieval request that did not
 /// carry one. It is a correlation handle, not an idempotency receipt.
 fn derived_request_id(workspace_id: &str, query: &str) -> String {
@@ -585,7 +804,6 @@ mod tests {
         connection_service: crate::operator::connection_service_for_store(&store),
         isolation_store: None,
         preparation_journal: None,
-        plan_proposal_store: None,
         file_write_handoff_park: None,
             store,
             principal_id: principal_id.to_owned(),
@@ -954,5 +1172,222 @@ mod tests {
             "AGENT_MODULE_COMPATIBILITY_REQUIRED"
         );
         assert!(body["models"].as_array().expect("models array").is_empty());
+    }
+
+    fn seed_coworker_with_policy(
+        store: &SqliteWorkspaceStore,
+        coworker_id: &str,
+        allowed_context_kinds: Vec<ContextDocumentKind>,
+        max_retrieved_items: u32,
+    ) {
+        use domain_responsibility::{
+            BinaryNotification, CompletionNotification, CoworkerDelegationPolicySource,
+            CoworkerDefinition, CoworkerInteractionPolicy, DelegationStrategy,
+            InteractionDefault, NotificationPolicy, OwnerCommandScope, ResponsibilityCommand,
+            ResponsibilityService,
+        };
+        let cw_store = SqliteCoworkerStore::new(
+            store.clone(),
+            CoworkerEventContext {
+                event_id: format!("event-cw-{coworker_id}"),
+                origin_runtime_id: RUNTIME.to_owned(),
+                hlc_timestamp: NOW.to_owned(),
+                correlation_id: format!("corr-cw-{coworker_id}"),
+                causation_id: None,
+                recorded_at: NOW.to_owned(),
+            },
+        )
+        .expect("coworker store");
+        let definition = CoworkerDefinition {
+            name: format!("Policy Coworker {coworker_id}"),
+            role_description: "Test coworker for A-19/A-23 retrieval enforcement".to_owned(),
+            avatar_ref: None,
+            default_lead_agent_binding_id: None,
+            delegation_policy_source: CoworkerDelegationPolicySource::WorkspaceDefault,
+            delegation_strategy: DelegationStrategy::NativeDefault,
+            enabled_delegation_profile_ids: Vec::new(),
+            delegation_budget_policy: None,
+            lead_failover_policy: None,
+            interaction_policy: CoworkerInteractionPolicy {
+                read_only_work: InteractionDefault::StandardTrustPolicy,
+                draft_creation: InteractionDefault::StandardTrustPolicy,
+                external_mutation: InteractionDefault::RequireOwnerApproval,
+                destructive_action: InteractionDefault::HandoffToOwner,
+                financial_commitment: InteractionDefault::HandoffToOwner,
+            },
+            context_policy: CoworkerContextPolicy {
+                allowed_context_kinds,
+                max_retrieved_items,
+                retain_task_summaries: false,
+                require_user_confirmation_for_memory: true,
+            },
+            notification_policy: NotificationPolicy {
+                blockers: BinaryNotification::Always,
+                completion: CompletionNotification::OnSuccess,
+                failures: BinaryNotification::Always,
+            },
+        };
+        let mut service = ResponsibilityService::new(cw_store);
+        service
+            .execute(
+                &OwnerCommandScope {
+                    principal_id: OWNER.to_owned(),
+                    workspace_id: WORKSPACE.to_owned(),
+                    request_id: format!("req-cw-{coworker_id}"),
+                },
+                ResponsibilityCommand::CreateCoworker {
+                    coworker_id: coworker_id.to_owned(),
+                    definition,
+                },
+            )
+            .expect("coworker creates");
+    }
+
+    fn tag_context_document_kind(
+        directory: &tempfile::TempDir,
+        resource_id: &str,
+        kind: &str,
+    ) {
+        let conn = rusqlite::Connection::open(directory.path().join("state.sqlite3"))
+            .expect("open test sqlite");
+        let doc = json!({
+            "kind": kind,
+            "status": "ACTIVE",
+            "owner_ref": { "kind": "WORKSPACE", "principal_id": WORKSPACE }
+        })
+        .to_string();
+        conn.execute(
+            "UPDATE resources SET context_document_json = ?1 WHERE workspace_id = ?2 AND resource_id = ?3",
+            rusqlite::params![doc, WORKSPACE, resource_id],
+        )
+        .expect("update context_document_json");
+    }
+
+    #[tokio::test]
+    async fn coworker_context_policy_enforces_allowed_kinds_and_max_retrieved_items() {
+        let directory = tempfile::tempdir().expect("temporary retrieval directory");
+        let store = test_store(&directory);
+        create_workspace(&store, WORKSPACE, OWNER);
+        create_text_resource(
+            &store,
+            WORKSPACE,
+            OWNER,
+            "res-personal",
+            "profile.md",
+            b"personal secret needle alpha",
+        );
+        create_text_resource(
+            &store,
+            WORKSPACE,
+            OWNER,
+            "res-ws-1",
+            "notes-1.md",
+            b"workspace notes needle beta",
+        );
+        create_text_resource(
+            &store,
+            WORKSPACE,
+            OWNER,
+            "res-ws-2",
+            "notes-2.md",
+            b"workspace notes needle gamma",
+        );
+        tag_context_document_kind(&directory, "res-personal", "PERSONAL_PROFILE");
+        tag_context_document_kind(&directory, "res-ws-1", "WORKSPACE_NOTES");
+        tag_context_document_kind(&directory, "res-ws-2", "WORKSPACE_NOTES");
+        seed_coworker_with_policy(
+            &store,
+            "cw-retrieval-policy",
+            vec![ContextDocumentKind::WorkspaceNotes],
+            1,
+        );
+        let router = router_for(store, OWNER);
+
+        let response = post_retrieval(
+            &router,
+            Some(WORKSPACE),
+            json!({
+                "query": "needle",
+                "maxResults": 10,
+                "coworkerId": "cw-retrieval-policy",
+                "coworkerRevision": 1
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .expect("bounded body");
+        let body: serde_json::Value = serde_json::from_slice(&body).expect("valid JSON");
+        assert_eq!(body["status"], "GROUNDED");
+        let citations = body["citations"].as_array().expect("citations array");
+        assert_eq!(citations.len(), 1, "max_retrieved_items=1 must cap results");
+        assert_ne!(
+            citations[0]["resourceId"], "res-personal",
+            "PERSONAL_PROFILE must be excluded by allowed_context_kinds"
+        );
+        assert_eq!(body["truncated"], true);
+    }
+
+    #[tokio::test]
+    async fn coworker_context_policy_fails_closed_when_paused_or_zero_max_items() {
+        let directory = tempfile::tempdir().expect("temporary retrieval directory");
+        let store = test_store(&directory);
+        create_workspace(&store, WORKSPACE, OWNER);
+        create_text_resource(&store, WORKSPACE, OWNER, "res-1", "a.txt", CONTENT);
+        seed_coworker_with_policy(
+            &store,
+            "cw-zero",
+            vec![ContextDocumentKind::WorkspaceNotes],
+            0,
+        );
+        seed_coworker_with_policy(
+            &store,
+            "cw-paused",
+            vec![ContextDocumentKind::WorkspaceNotes],
+            5,
+        );
+        // Pause cw-paused via direct SQLite status update to verify fail-closed fence.
+        {
+            let conn = rusqlite::Connection::open(directory.path().join("state.sqlite3"))
+                .expect("open test sqlite");
+            conn.execute(
+                "UPDATE coworkers SET status = 'PAUSED' WHERE coworker_id = 'cw-paused'",
+                [],
+            )
+            .expect("pause coworker");
+        }
+        let router = router_for(store, OWNER);
+
+        let zero_resp = post_retrieval(
+            &router,
+            Some(WORKSPACE),
+            json!({ "query": "needle", "coworkerId": "cw-zero" }),
+        )
+        .await;
+        assert_eq!(zero_resp.status(), StatusCode::OK);
+        let zero_body: serde_json::Value = serde_json::from_slice(
+            &to_bytes(zero_resp.into_body(), 64 * 1024)
+                .await
+                .expect("body"),
+        )
+        .expect("json");
+        assert_eq!(zero_body["status"], "INSUFFICIENT_EVIDENCE");
+        assert!(zero_body["citations"].as_array().expect("arr").is_empty());
+
+        let paused_resp = post_retrieval(
+            &router,
+            Some(WORKSPACE),
+            json!({ "query": "needle", "coworkerId": "cw-paused" }),
+        )
+        .await;
+        assert_eq!(paused_resp.status(), StatusCode::CONFLICT);
+        let paused_body: serde_json::Value = serde_json::from_slice(
+            &to_bytes(paused_resp.into_body(), 64 * 1024)
+                .await
+                .expect("body"),
+        )
+        .expect("json");
+        assert_eq!(paused_body["code"], "COWORKER_PAUSED");
     }
 }

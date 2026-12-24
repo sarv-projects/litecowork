@@ -62,3 +62,35 @@ test("profiles without a Conversation dispatch arm are not selectable", () => {
     [],
   );
 });
+
+test("authoritative executionEligible admits a second qualified provider and surfaces unavailableReason", () => {
+  assert.deepEqual(
+    buildConversationAgentChoices(
+      "workspace-a",
+      [bindings[0]!],
+      [{ agentProfileId: "profile-a", displayName: "Claude Code", providerKey: "CLAUDE_CODE", executionEligible: true }],
+      null,
+    ),
+    [{ agentBindingId: "binding-eligible", label: "Claude Code", selectable: true }],
+  );
+  assert.deepEqual(
+    buildConversationAgentChoices(
+      "workspace-a",
+      [bindings[0]!],
+      [{
+        agentProfileId: "profile-a",
+        displayName: "Codex",
+        providerKey: "CODEX",
+        executionEligible: false,
+        unavailableReason: "ACP_CODEX_APP_SERVER_NOT_PRODUCTION",
+      }],
+      "binding-eligible",
+    ),
+    [{
+      agentBindingId: "binding-eligible",
+      label: "Unavailable selected agent",
+      selectable: false,
+      unavailableReason: "ACP_CODEX_APP_SERVER_NOT_PRODUCTION",
+    }],
+  );
+});

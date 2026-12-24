@@ -176,3 +176,68 @@ export function switchConversationAgent(
     selectedOptions: sameDescriptor && sameScope ? state.selectedOptions : {},
   };
 }
+
+/**
+ * Extract native slash-command and reference tokens from the composer draft
+ * strictly against the active agent's declared input surface.
+ */
+export function extractConversationNativeTokens(
+  draft: string,
+  agentBindingId: string,
+  descriptor: AgentControlDescriptor | null,
+): ConversationNativeToken[] {
+  if (!descriptor || !draft) return [];
+  const tokens: ConversationNativeToken[] = [];
+  const leading = /^(\/[A-Za-z0-9:_-]+)(?=\s|$)/.exec(draft);
+  if (leading) {
+    const literal = leading[1]!;
+    const matched = descriptor.input_surface.slash_commands.find(
+      command => command.token === literal,
+    );
+    if (matched) {
+      tokens.push({
+        id: `slash:${matched.command_id}:0`,
+        kind: "SLASH_COMMAND",
+        range: [0, literal.length],
+        ownerBindingId: agentBindingId,
+        descriptorDigest: descriptor.descriptor_digest,
+        nativeId: matched.command_id,
+        rawLiteral: literal,
+        status: "VALID",
+      });
+    }
+  }
+  const refKinds = descriptor.input_surface.reference_kinds;
+  if (refKinds.length > 0) {
+    for (const refKind of refKinds) {
+      if (!refKind.trigger) continue;
+      let cursor = 0;
+      while (cursor < draft.length) {
+        const idx = draft.indexOf(refKind.trigger, cursor);
+        if (idx === -1) break;
+        const precededBySpace = idx === 0 || /\s/.test(draft[idx - 1]!);
+        if (precededBySpace) {
+          let end = idx + refKind.trigger.length;
+          while (end < draft.length && !/\s/.test(draft[end]!)) end += 1;
+          if (end > idx + refKind.trigger.length) {
+            const rawLiteral = draft.slice(idx, end);
+            tokens.push({
+              id: `ref:${refKind.reference_kind_id}:${idx}`,
+              kind: "REFERENCE",
+              range: [idx, end],
+              ownerBindingId: agentBindingId,
+              descriptorDigest: descriptor.descriptor_digest,
+              nativeId: refKind.reference_kind_id,
+              rawLiteral,
+              status: "VALID",
+            });
+            cursor = end;
+            continue;
+          }
+        }
+        cursor = idx + refKind.trigger.length;
+      }
+    }
+  }
+  return tokens;
+}

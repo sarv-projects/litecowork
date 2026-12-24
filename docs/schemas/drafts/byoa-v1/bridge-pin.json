@@ -1,0 +1,201 @@
+{
+  "repository": "sarv-projects/LiteSPM",
+  "commit": "5c515bd8a7ccb192844dee6b4fd344b2bf6865be",
+  "shimBlob": "a4eb183f20023e7a1492c54bb6e0ec9f1225ca14",
+  "probeHosts": [
+    "opencode",
+    "codex",
+    "claude-code"
+  ],
+  "tools": {
+    "search_catalog": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    },
+    "get_extension": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "prepare_install": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "allowPartial": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "request_install": {
+      "type": "object",
+      "properties": {
+        "planId": {
+          "type": "string"
+        },
+        "approvalToken": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId"
+      ]
+    },
+    "list_installed": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "adopt_capability": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "hostId": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "user",
+            "project"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "hostId"
+      ]
+    },
+    "search_capabilities": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ]
+    },
+    "describe_capability": {
+      "type": "object",
+      "properties": {
+        "capabilityId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "capabilityId"
+      ]
+    },
+    "load_skill": {
+      "type": "object",
+      "properties": {
+        "skillId": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "skillId"
+      ]
+    },
+    "read_skill_resource": {
+      "type": "object",
+      "properties": {
+        "skillId": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "skillId",
+        "path"
+      ]
+    },
+    "invoke_capability": {
+      "type": "object",
+      "properties": {
+        "capabilityId": {
+          "type": "string"
+        },
+        "arguments": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "capabilityId",
+        "arguments"
+      ]
+    },
+    "get_invocation": {
+      "type": "object",
+      "properties": {
+        "invocationId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "invocationId"
+      ]
+    },
+    "cancel_invocation": {
+      "type": "object",
+      "properties": {
+        "invocationId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "invocationId"
+      ]
+    }
+  }
+}

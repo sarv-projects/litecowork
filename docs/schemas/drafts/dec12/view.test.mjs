@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import {reduce} from "./view.ts";
+let s={phase:"ready", scope:"w/item", generation:1,version:4};
+const event=(kind,generation=2,version=4,scope="w/item")=>({kind,generation,version,scope});
+assert.equal(reduce(s,event("submit",2,3)),s);
+s=reduce(s,event("submit"));
+assert.equal(s.phase,"submitting");
+assert.equal(reduce(s,event("submit",3)),s);
+assert.equal(reduce(s,event("accepted")).phase,"reconciling");
+s=reduce(s,event("timeout"));
+assert.equal(s.phase,"reconciling");
+for(const e of [event("projection"),event("projection",1,10),event("projection",2,8,"other"),event("submit",3)])
+  assert.equal(reduce(s,e),s);
+assert.equal(reduce(s,event("rejected")).phase,"failed");
+s=reduce(s,event("projection",2,5));
+assert.equal(s.phase,"ready");
+s=reduce(s,event("denied"));
+assert.equal(s.phase,"blocked");
+assert.equal(reduce(s,event("projection",2,6)),s);
+s=reduce(s,event("load",3));
+assert.equal(reduce(s,event("error",3)).phase,"failed");
+console.log("PASS UI fixture");

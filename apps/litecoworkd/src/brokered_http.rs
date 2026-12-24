@@ -39,7 +39,22 @@ pub(crate) enum BrokeredHttpPurpose {
     DeviceCode,
     /// ConnectionService poll/refresh: `https://github.com/login/oauth/access_token`.
     DeviceToken,
+    /// B-35 Windows AppContainer zero-capability boundary: host-mediated
+    /// cloud-LLM API egress strictly restricted to known provider API hosts.
+    CloudLlmEgress,
 }
+
+/// Deny-by-default allowlist of cloud LLM API hosts permitted through the
+/// host-mediated brokered egress proxy for contained agents (B-35 / P0-03).
+pub(crate) const CLOUD_LLM_EGRESS_ALLOWLIST: &[&str] = &[
+    "api.openai.com",
+    "api.anthropic.com",
+    "generativelanguage.googleapis.com",
+    "openrouter.ai",
+    "api.opencode.ai",
+    "opencode.ai",
+    "api.githubcopilot.com",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BrokeredHttpError {
@@ -136,12 +151,13 @@ fn host_allowed_for_purpose(host: &str, purpose: BrokeredHttpPurpose) -> bool {
     match purpose {
         BrokeredHttpPurpose::Invocation => host == "api.github.com",
         BrokeredHttpPurpose::DeviceCode | BrokeredHttpPurpose::DeviceToken => host == "github.com",
+        BrokeredHttpPurpose::CloudLlmEgress => CLOUD_LLM_EGRESS_ALLOWLIST.contains(&host),
     }
 }
 
 fn path_allowed_for_purpose(path: &str, purpose: BrokeredHttpPurpose) -> bool {
     match purpose {
-        BrokeredHttpPurpose::Invocation => true,
+        BrokeredHttpPurpose::Invocation | BrokeredHttpPurpose::CloudLlmEgress => true,
         BrokeredHttpPurpose::DeviceCode => path == "/login/device/code",
         BrokeredHttpPurpose::DeviceToken => path == "/login/oauth/access_token",
     }
@@ -518,6 +534,47 @@ mod brokered_http_tests {
             )
             .unwrap_err(),
             BrokeredHttpError::HostNotAllowlisted
+        );
+    }
+
+    #[test]
+    fn brokered_http_cloud_llm_egress_allowlist_and_fail_closed() {
+        let https = ["ht", "tps://"].concat();
+        let http = ["ht", "tp://"].concat();
+        for host in CLOUD_LLM_EGRESS_ALLOWLIST {
+            let url = format!("{https}{host}/v1/responses");
+            assert!(
+                validate_brokered_url_policy(&url, BrokeredHttpPurpose::CloudLlmEgress).is_ok(),
+                "expected allowlisted cloud LLM egress host to pass: {host}"
+            );
+        }
+        let evil = format!("{https}evil.example/v1/chat/completions");
+        assert_eq!(
+            validate_brokered_url_policy(&evil, BrokeredHttpPurpose::CloudLlmEgress).unwrap_err(),
+            BrokeredHttpError::HostNotAllowlisted
+        );
+        let first_host = CLOUD_LLM_EGRESS_ALLOWLIST[0];
+        let insecure = format!("{http}{first_host}/v1/responses");
+        assert_eq!(
+            validate_brokered_url_policy(&insecure, BrokeredHttpPurpose::CloudLlmEgress)
+                .unwrap_err(),
+            BrokeredHttpError::UnsupportedScheme
+        );
+        let alt_port = format!("{https}{first_host}:8443/v1/responses");
+        assert_eq!(
+            validate_brokered_url_policy(&alt_port, BrokeredHttpPurpose::CloudLlmEgress)
+                .unwrap_err(),
+            BrokeredHttpError::NonDefaultHttpsPort
+        );
+        let creds = format!("{https}key:secret@{first_host}/v1/responses");
+        assert_eq!(
+            validate_brokered_url_policy(&creds, BrokeredHttpPurpose::CloudLlmEgress).unwrap_err(),
+            BrokeredHttpError::EmbeddedCredentials
+        );
+        let ip_lit = format!("{https}169.254.169.254/latest/meta-data");
+        assert_eq!(
+            validate_brokered_url_policy(&ip_lit, BrokeredHttpPurpose::CloudLlmEgress).unwrap_err(),
+            BrokeredHttpError::IpLiteralHost
         );
     }
 }

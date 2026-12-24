@@ -27,6 +27,15 @@ export default defineConfig({
           if (normalized.includes("/node_modules/@tauri-apps/")) {
             return "vendor-tauri";
           }
+          if (normalized.includes("/src/conversations/")) {
+            return "feature-conversations";
+          }
+          if (normalized.includes("/src/workbench/")) {
+            return "feature-workbench";
+          }
+          if (normalized.includes("/src/tasks/")) {
+            return "feature-tasks";
+          }
           return undefined;
         },
       },

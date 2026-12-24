@@ -142,6 +142,36 @@ pub(crate) fn load_pending_plan_proposal_any_tx(
     Ok(Some(record))
 }
 
+/// Distinguishes an active staged proposal from absence and expiry (P1-02).
+#[derive(Debug, Clone, PartialEq)]
+pub enum PendingPlanProposalLookup {
+    Present(PendingPlanProposalRecord),
+    Absent,
+    Expired,
+}
+
+/// Inspect the STAGED proposal for a Task, distinguishing absence, expiry,
+/// and unreadable/corrupt rows (returned as `StoreError::Integrity`/`Invalid`).
+pub(crate) fn inspect_pending_plan_proposal_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    task_id: &str,
+    now_ms: i64,
+) -> Result<PendingPlanProposalLookup, StoreError> {
+    let Some((row, status)) = load_row(tx, workspace_id, task_id)? else {
+        return Ok(PendingPlanProposalLookup::Absent);
+    };
+    if status != "STAGED" {
+        return Ok(PendingPlanProposalLookup::Absent);
+    }
+    let record = row_to_record(row)?;
+    record.validate()?;
+    if !record.is_current_at(now_ms) {
+        return Ok(PendingPlanProposalLookup::Expired);
+    }
+    Ok(PendingPlanProposalLookup::Present(record))
+}
+
 /// Current STAGED, unexpired proposal. Missing/expired/consumed project as
 /// `None` (same honesty rule as the former JSON store); unreadable rows fail.
 pub(crate) fn load_pending_plan_proposal_tx(
@@ -150,18 +180,10 @@ pub(crate) fn load_pending_plan_proposal_tx(
     task_id: &str,
     now_ms: i64,
 ) -> Result<Option<PendingPlanProposalRecord>, StoreError> {
-    let Some((row, status)) = load_row(tx, workspace_id, task_id)? else {
-        return Ok(None);
-    };
-    if status != "STAGED" {
-        return Ok(None);
+    match inspect_pending_plan_proposal_tx(tx, workspace_id, task_id, now_ms)? {
+        PendingPlanProposalLookup::Present(record) => Ok(Some(record)),
+        PendingPlanProposalLookup::Absent | PendingPlanProposalLookup::Expired => Ok(None),
     }
-    let record = row_to_record(row)?;
-    record.validate()?;
-    if !record.is_current_at(now_ms) {
-        return Ok(None);
-    }
-    Ok(Some(record))
 }
 
 /// Compare-and-consume inside the caller's (acceptance) transaction. Any
@@ -215,6 +237,22 @@ pub struct SqlitePendingPlanProposalStore {
 impl SqlitePendingPlanProposalStore {
     pub fn new(store: SqliteWorkspaceStore) -> Self {
         Self { store }
+    }
+
+    pub fn inspect_pending_plan_proposal(
+        &self,
+        workspace_id: &str,
+        task_id: &str,
+        now_ms: i64,
+    ) -> Result<PendingPlanProposalLookup, StoreError> {
+        let workspace_id = workspace_id.to_owned();
+        let task_id = task_id.to_owned();
+        self.run(move |connection| {
+            let tx = connection.transaction().map_err(map_database_error)?;
+            let loaded = inspect_pending_plan_proposal_tx(&tx, &workspace_id, &task_id, now_ms)?;
+            tx.commit().map_err(map_database_error)?;
+            Ok(loaded)
+        })
     }
 
     pub(crate) fn run<T: Send + 'static>(

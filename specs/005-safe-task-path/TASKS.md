@@ -328,7 +328,7 @@ Do not fill the live Environment tmpfs to prove `ENOSPC`: tmpfs pages are memory
 
 ## 005-T14 - Windows row: Task execution visibly UNAVAILABLE until B-35 qualifies
 
-- **Status:** PARTIAL (2026-11-11 CODE: the Windows provider probe now advertises no `LocalWorkspace` class or supported Task lifetime and explains that Job Objects manage process lifetime only; the planning-readiness contract carries `WINDOWS_ENVIRONMENT_PROVIDER_UNAVAILABLE` and the Work diagnostic has a plain-language B-35 label. Windows provider tests now pass (10/10), and the typed blocker is represented in the generated UI contract; a packaged Work screenshot/projection record remains to close this task.)
+- **Status:** PARTIAL (2026-11-11 CODE: the Windows provider probe now advertises no `LocalWorkspace` class or supported Task lifetime and explains that Job Objects manage process lifetime only; the planning-readiness contract carries `WINDOWS_ENVIRONMENT_PROVIDER_UNAVAILABLE` and the Work diagnostic has a plain-language B-35 label. Windows provider tests now pass (10/10), and the typed blocker is represented in the generated UI contract; *(2026-12-24 status note: Windows B-35 AppContainer provider is now implemented and CODE/NATIVE-WINDOWS verified `17/17` + `1/1` `--ignored` round-trip; `TaskExecutionPanel` decodes live `Prepare isolation` attestation responses into task/version-scoped state; packaged desktop live-provider qualification remains open.)*)
 - **Depends on:** T05, T13
 - **Cross-package prerequisites:** 019 release matrix row definitions; 008 shares the same UNAVAILABLE reason for the daemon-owned terminal
 - **Owner:** Environments, Desktop UI

@@ -5,9 +5,11 @@ import test from "node:test";
 import { SETTINGS_CONTROL_MAP } from "../src/settings/settings-control-map.ts";
 
 const app = await readFile(new URL("../src/App.tsx", import.meta.url), "utf8");
+const appSidebar = await readFile(new URL("../src/shell/AppSidebar.tsx", import.meta.url), "utf8");
 const navigation = await readFile(new URL("../src/shell/navigation-registry.ts", import.meta.url), "utf8");
 const directory = await readFile(new URL("../src/shell/NavigationDirectory.tsx", import.meta.url), "utf8");
 const view = await readFile(new URL("../src/settings/SettingsView.tsx", import.meta.url), "utf8");
+const shellSource = `${app}\n${appSidebar}`;
 
 test("one Settings authority remains: SettingsPage and its helpers are deleted (AC-023)", async () => {
   assert.doesNotMatch(app, /function SettingsPage\b/);
@@ -43,9 +45,9 @@ test("each setting with a Coworker or Automation override carries a precedence n
 });
 
 test("the sidebar uses the shared navigation registry instead of a second Settings list", () => {
-  assert.doesNotMatch(app, /export const navigation\b|const settingsNavigation|const navigationItems/);
-  assert.match(app, /import \{ MoreNavigation, NewActionMenu \} from "\.\/shell\/NavigationDirectory"/);
-  assert.match(app, /<MoreNavigation\b/);
+  assert.doesNotMatch(shellSource, /export const navigation\b|const settingsNavigation|const navigationItems/);
+  assert.match(appSidebar, /import \{ MoreNavigation, NewActionMenu \} from "\.\/NavigationDirectory"/);
+  assert.match(shellSource, /<MoreNavigation\b/);
   assert.match(directory, /import \{[^}]*NAVIGATION_ROUTES[^}]*\} from "\.\/navigation-registry"/);
   assert.match(directory, /NAVIGATION_ROUTES\.find\(/);
   assert.match(navigation, /export const NAVIGATION_ROUTES:/);

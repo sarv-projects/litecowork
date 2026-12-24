@@ -146,7 +146,9 @@ fn build_publish_request(
     }
 
     let tables = domain_presentation::extract_semantic_markdown_tables(&text);
-    if tables.is_empty() {
+    let callouts = extract_semantic_callouts(&text, &tables);
+    let sections = extract_semantic_heading_sections(&text, &tables, &callouts);
+    if tables.is_empty() && callouts.is_empty() && sections.len() < 2 {
         return Ok(None);
     }
 
@@ -154,8 +156,9 @@ fn build_publish_request(
         "content": message.content,
         "resource_refs": message.resource_refs,
     }))?;
-    let (root_blocks, block_provenance) = source_bound_blocks(&text, &tables)?;
-    if root_blocks.is_empty() || root_blocks.len() > 200 {
+    let (root_blocks, block_provenance) =
+        source_bound_blocks(&text, &tables, &callouts, &sections)?;
+    if root_blocks.is_empty() || block_provenance.len() > 200 {
         return Ok(None);
     }
 
@@ -259,48 +262,351 @@ fn build_publish_request(
     }))
 }
 
-fn source_bound_blocks(
+#[derive(Clone, Debug)]
+struct SemanticCallout {
+    start_utf8_byte: usize,
+    end_utf8_byte_exclusive: usize,
+    tone: &'static str,
+    accessible_summary: String,
+}
+
+#[derive(Clone, Debug)]
+struct SemanticHeadingSection {
+    heading_start_utf8_byte: usize,
+    body_start_utf8_byte: usize,
+    end_utf8_byte_exclusive: usize,
+    title: String,
+}
+
+fn line_spans(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut spans = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    while start < bytes.len() {
+        let mut end = start;
+        while end < bytes.len() && bytes[end] != b'\n' {
+            end += 1;
+        }
+        let content_end = if end > start && bytes[end - 1] == b'\r' {
+            end - 1
+        } else {
+            end
+        };
+        let next = if end < bytes.len() && bytes[end] == b'\n' {
+            end + 1
+        } else {
+            end
+        };
+        spans.push((start, content_end, &text[start..content_end]));
+        start = next;
+    }
+    spans
+}
+
+fn overlaps_any_table(
+    start: usize,
+    end: usize,
+    tables: &[domain_presentation::SemanticMarkdownTable],
+) -> bool {
+    tables
+        .iter()
+        .any(|t| start < t.end_utf8_byte_exclusive && end > t.start_utf8_byte)
+}
+
+fn callout_tone_for_line(trimmed: &str) -> Option<&'static str> {
+    let rest = trimmed.strip_prefix('>')?.trim_start();
+    let upper = rest.to_ascii_uppercase();
+    if upper.starts_with("[!WARNING]") || upper.starts_with("[!CAUTION]") {
+        Some("WARNING")
+    } else if upper.starts_with("[!NOTE]")
+        || upper.starts_with("[!TIP]")
+        || upper.starts_with("[!INFO]")
+        || upper.starts_with("[!IMPORTANT]")
+    {
+        Some("INFO")
+    } else {
+        None
+    }
+}
+
+fn extract_semantic_callouts(
     semantic_text: &str,
     tables: &[domain_presentation::SemanticMarkdownTable],
-) -> Result<(Vec<Value>, Vec<Value>), ()> {
-    let mut blocks = Vec::new();
-    let mut provenance = Vec::new();
-    let mut cursor = 0usize;
+) -> Vec<SemanticCallout> {
+    let spans = line_spans(semantic_text);
+    let mut callouts = Vec::new();
+    let mut i = 0usize;
+    let mut in_fence = false;
+    while i < spans.len() {
+        let (line_start, line_end, line) = spans[i];
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            i += 1;
+            continue;
+        }
+        if !in_fence {
+            if let Some(tone) = callout_tone_for_line(trimmed) {
+                let mut block_end = line_end;
+                let mut j = i + 1;
+                while j < spans.len() && spans[j].2.trim_start().starts_with('>') {
+                    block_end = spans[j].1;
+                    j += 1;
+                }
+                if !overlaps_any_table(line_start, block_end, tables)
+                    && trimmed.encode_utf16().count() <= 1_000
+                    && !trimmed.contains('\0')
+                {
+                    callouts.push(SemanticCallout {
+                        start_utf8_byte: line_start,
+                        end_utf8_byte_exclusive: block_end,
+                        tone,
+                        accessible_summary: trimmed.to_owned(),
+                    });
+                }
+                i = j;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    callouts
+}
+
+fn extract_semantic_heading_sections(
+    semantic_text: &str,
+    tables: &[domain_presentation::SemanticMarkdownTable],
+    callouts: &[SemanticCallout],
+) -> Vec<SemanticHeadingSection> {
+    let spans = line_spans(semantic_text);
+    let mut headings: Vec<(usize, usize, String)> = Vec::new();
+    let mut in_fence = false;
+    for (idx, (line_start, line_end, line)) in spans.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let title_opt = trimmed
+            .strip_prefix("## ")
+            .or_else(|| trimmed.strip_prefix("### "))
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && t.encode_utf16().count() <= 300 && !t.contains('\0'));
+        if let Some(title) = title_opt {
+            if overlaps_any_table(*line_start, *line_end, tables)
+                || callouts
+                    .iter()
+                    .any(|c| *line_start < c.end_utf8_byte_exclusive && *line_end > c.start_utf8_byte)
+            {
+                continue;
+            }
+            let body_start = if idx + 1 < spans.len() {
+                spans[idx + 1].0
+            } else {
+                semantic_text.len()
+            };
+            headings.push((*line_start, body_start, title.to_owned()));
+        }
+    }
+    if headings.len() < 2 || headings.len() > 20 {
+        return Vec::new();
+    }
+    let mut sections = Vec::with_capacity(headings.len());
+    for (idx, (heading_start, body_start, title)) in headings.iter().enumerate() {
+        let section_end = if idx + 1 < headings.len() {
+            headings[idx + 1].0
+        } else {
+            semantic_text.len()
+        };
+        if *body_start >= section_end
+            || semantic_text[*body_start..section_end].trim().is_empty()
+        {
+            return Vec::new();
+        }
+        sections.push(SemanticHeadingSection {
+            heading_start_utf8_byte: *heading_start,
+            body_start_utf8_byte: *body_start,
+            end_utf8_byte_exclusive: section_end,
+            title: title.clone(),
+        });
+    }
+    sections
+}
+
+enum InlineSpan<'a> {
+    Table(&'a domain_presentation::SemanticMarkdownTable),
+    Callout(&'a SemanticCallout),
+}
+
+impl<'a> InlineSpan<'a> {
+    fn start(&self) -> usize {
+        match self {
+            Self::Table(t) => t.start_utf8_byte,
+            Self::Callout(c) => c.start_utf8_byte,
+        }
+    }
+    fn end(&self) -> usize {
+        match self {
+            Self::Table(t) => t.end_utf8_byte_exclusive,
+            Self::Callout(c) => c.end_utf8_byte_exclusive,
+        }
+    }
+}
+
+fn build_range_blocks(
+    semantic_text: &str,
+    range_start: usize,
+    range_end: usize,
+    tables: &[domain_presentation::SemanticMarkdownTable],
+    callouts: &[SemanticCallout],
+    path_prefix: &str,
+    provenance: &mut Vec<Value>,
+) -> Result<Vec<Value>, ()> {
+    let mut spans: Vec<InlineSpan<'_>> = Vec::new();
     for table in tables {
-        if table.start_utf8_byte < cursor
-            || table.end_utf8_byte_exclusive <= table.start_utf8_byte
-            || table.end_utf8_byte_exclusive > semantic_text.len()
-            || !semantic_text.is_char_boundary(table.start_utf8_byte)
-            || !semantic_text.is_char_boundary(table.end_utf8_byte_exclusive)
+        if table.start_utf8_byte >= range_start && table.end_utf8_byte_exclusive <= range_end {
+            spans.push(InlineSpan::Table(table));
+        }
+    }
+    for callout in callouts {
+        if callout.start_utf8_byte >= range_start && callout.end_utf8_byte_exclusive <= range_end {
+            spans.push(InlineSpan::Callout(callout));
+        }
+    }
+    spans.sort_by_key(InlineSpan::start);
+
+    let mut blocks = Vec::new();
+    let mut cursor = range_start;
+    for span in spans {
+        let start = span.start();
+        let end = span.end();
+        if start < cursor
+            || end <= start
+            || end > range_end
+            || !semantic_text.is_char_boundary(start)
+            || !semantic_text.is_char_boundary(end)
         {
             return Err(());
         }
-        if cursor < table.start_utf8_byte {
+        if cursor < start {
             push_text_slice(
                 semantic_text,
                 cursor,
-                table.start_utf8_byte,
+                start,
+                path_prefix,
                 &mut blocks,
-                &mut provenance,
+                provenance,
             );
         }
-        blocks.push(json!({
-            "kind": "TABLE",
-            "headers": table.headers,
-            "rows": table.rows,
-        }));
-        provenance.push(semantic_provenance(blocks.len() - 1));
-        cursor = table.end_utf8_byte_exclusive;
+        let block_index = blocks.len();
+        let block_path = format!("{path_prefix}/{block_index}");
+        match span {
+            InlineSpan::Table(table) => {
+                blocks.push(json!({
+                    "kind": "TABLE",
+                    "headers": table.headers,
+                    "rows": table.rows,
+                }));
+            }
+            InlineSpan::Callout(callout) => {
+                blocks.push(json!({
+                    "kind": "CALLOUT",
+                    "tone": callout.tone,
+                    "source": {
+                        "start_utf8_byte": callout.start_utf8_byte,
+                        "end_utf8_byte_exclusive": callout.end_utf8_byte_exclusive,
+                        "slice_digest": sha256_digest(
+                            &semantic_text.as_bytes()[callout.start_utf8_byte..callout.end_utf8_byte_exclusive]
+                        ),
+                    },
+                    "accessible_summary": callout.accessible_summary,
+                }));
+            }
+        }
+        provenance.push(semantic_provenance_at(block_path));
+        cursor = end;
     }
-    if cursor < semantic_text.len() {
+    if cursor < range_end {
         push_text_slice(
             semantic_text,
             cursor,
-            semantic_text.len(),
+            range_end,
+            path_prefix,
             &mut blocks,
-            &mut provenance,
+            provenance,
         );
     }
+    Ok(blocks)
+}
+
+fn source_bound_blocks(
+    semantic_text: &str,
+    tables: &[domain_presentation::SemanticMarkdownTable],
+    callouts: &[SemanticCallout],
+    sections: &[SemanticHeadingSection],
+) -> Result<(Vec<Value>, Vec<Value>), ()> {
+    let mut blocks = Vec::new();
+    let mut provenance = Vec::new();
+    if sections.len() < 2 {
+        blocks = build_range_blocks(
+            semantic_text,
+            0,
+            semantic_text.len(),
+            tables,
+            callouts,
+            "",
+            &mut provenance,
+        )?;
+        return Ok((blocks, provenance));
+    }
+
+    let first_heading_start = sections[0].heading_start_utf8_byte;
+    if first_heading_start > 0 {
+        blocks = build_range_blocks(
+            semantic_text,
+            0,
+            first_heading_start,
+            tables,
+            callouts,
+            "",
+            &mut provenance,
+        )?;
+    }
+
+    let layout_index = blocks.len();
+    let layout_path = format!("/{layout_index}");
+    provenance.push(semantic_provenance_at(layout_path.clone()));
+    let mut cards = Vec::with_capacity(sections.len());
+    for (card_idx, section) in sections.iter().enumerate() {
+        let card_path = format!("{layout_path}/children/{card_idx}");
+        provenance.push(semantic_provenance_at(card_path.clone()));
+        let child_prefix = format!("{card_path}/children");
+        let children = build_range_blocks(
+            semantic_text,
+            section.body_start_utf8_byte,
+            section.end_utf8_byte_exclusive,
+            tables,
+            callouts,
+            &child_prefix,
+            &mut provenance,
+        )?;
+        if children.len() > 20 {
+            return Err(());
+        }
+        cards.push(json!({
+            "kind": "CARD",
+            "title": section.title,
+            "children": children,
+        }));
+    }
+    blocks.push(json!({
+        "kind": "LAYOUT",
+        "layout": "STACK",
+        "children": cards,
+    }));
     Ok((blocks, provenance))
 }
 
@@ -308,12 +614,14 @@ fn push_text_slice(
     semantic_text: &str,
     start: usize,
     end: usize,
+    path_prefix: &str,
     blocks: &mut Vec<Value>,
     provenance: &mut Vec<Value>,
 ) {
     if start >= end {
         return;
     }
+    let index = blocks.len();
     blocks.push(json!({
         "kind": "TEXT_SLICE",
         "source": {
@@ -322,12 +630,12 @@ fn push_text_slice(
             "slice_digest": sha256_digest(&semantic_text.as_bytes()[start..end]),
         }
     }));
-    provenance.push(semantic_provenance(blocks.len() - 1));
+    provenance.push(semantic_provenance_at(format!("{path_prefix}/{index}")));
 }
 
-fn semantic_provenance(index: usize) -> Value {
+fn semantic_provenance_at(block_path: String) -> Value {
     json!({
-        "block_path": format!("/{index}"),
+        "block_path": block_path,
         "origin": "SEMANTIC_MESSAGE",
         "resource_refs": [],
         "artifact_refs": [],
@@ -451,5 +759,43 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn derives_source_bound_callouts_with_exact_tones_and_validation() {
+        let (mut message, event) = source();
+        let text = "Status update.\n\n> [!WARNING] Disk space is below 10%.\n> Free up space before archiving.\n\n> [!NOTE] Backups remain intact.";
+        message.content = json!([{"kind":"TEXT","text":text}]);
+        let request = build_publish_request("owner-binder", &message, "session-binder", &event)
+            .unwrap()
+            .expect("callout presentation must publish");
+        let document: Value = serde_json::from_slice(&request.canonical_document).unwrap();
+        let roots = document["root_blocks"].as_array().unwrap();
+        let callouts: Vec<&Value> = roots.iter().filter(|b| b["kind"] == "CALLOUT").collect();
+        assert_eq!(callouts.len(), 2);
+        assert_eq!(callouts[0]["tone"], "WARNING");
+        assert_eq!(callouts[1]["tone"], "INFO");
+    }
+
+    #[test]
+    fn derives_layout_and_cards_with_nested_table_and_callout_provenance() {
+        let (mut message, event) = source();
+        let text = "Executive summary.\n\n## Findings\n\n| Metric | Value |\n| --- | --- |\n| Latency | 12 |\n\n## Risks\n\n> [!CAUTION] Lease expiry is tight.";
+        message.content = json!([{"kind":"TEXT","text":text}]);
+        let request = build_publish_request("owner-binder", &message, "session-binder", &event)
+            .unwrap()
+            .expect("multi-section card layout presentation must publish");
+        let document: Value = serde_json::from_slice(&request.canonical_document).unwrap();
+        let roots = document["root_blocks"].as_array().unwrap();
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0]["kind"], "TEXT_SLICE");
+        assert_eq!(roots[1]["kind"], "LAYOUT");
+        assert_eq!(roots[1]["layout"], "STACK");
+        let cards = roots[1]["children"].as_array().unwrap();
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0]["kind"], "CARD");
+        assert_eq!(cards[0]["title"], "Findings");
+        assert_eq!(cards[1]["kind"], "CARD");
+        assert_eq!(cards[1]["title"], "Risks");
     }
 }
