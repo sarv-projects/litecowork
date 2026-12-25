@@ -500,6 +500,14 @@ fn run_with_identity_providers(
                 );
             }
         };
+    let wave8_live_services =
+        match crate::wave8_live_services::Wave8LiveServices::start(state.runtime_id.clone()) {
+            Ok(services) => Some(services),
+            Err(error) => {
+                eprintln!("litecoworkd: wave8 live services degraded: {error}");
+                None
+            }
+        };
     let final_state = if blockers.is_empty() {
         RuntimeState::Ready
     } else {

@@ -35,6 +35,14 @@ but omitted from a partial listing, rejection of unverified scheme-only Skills,
 approved manifest; dynamic Skills are not activated in v1. MCP App tests distinguish the
 host-computed UI content digest from publisher authenticity and reject undeclared domains.
 
+#### V1 Release Superset Security, Reliability & Architecture Conformance Tests (ACCEPTED — V1 Release Scope, Owner-Adopted 2026-12-25)
+- **Redaction idempotency (`domain-redact`)**: Fuzz and unit-test all 6 redaction categories (`Entropy`, `VendorRule`, `ProviderToken`, `CredentialedUri`, `ConnectionString`, `CredentialValue`), asserting `redact(redact(x)) == redact(x)`, preservation of `${VAR}` negative exclusions, and accurate per-category `RedactionCounts` with zero raw secret leakage into SQLite checkpoints or logs.
+- **Policy `all()`-target `ALLOW` & control-plane hard denies**: Verify multi-path action descriptors fail closed (`PROMPT`/`DENY`) whenever any single target falls outside an `ALLOW` scope, and verify `permission.rule.create`, `permission.profile.modify`, and `policy_control_plane` actions are always hard-denied for autonomous agents and auto-reviewers.
+- **Boot-popped local-control capability**: Assert the daemon removes its bootstrap capability environment variable before initializing routers or spawning any child process, rejects non-loopback or bad-token requests, and returns `503` fail-closed when unconfigured in desktop mode.
+- **`SleepWatch` & deterministic timing**: Inject synthetic wall-vs-monotonic clock gaps (`>= 10s`) to assert `turn.slept_mid_turn.v1` emits ahead of stream EOF. Lint/enforce deterministic tests (no arbitrary sleeps, wall-clock `Date.now()` coupling, or unguarded polling loops in unit/contract suites).
+- **Admission ordering, command receipts & lazy thread lineage**: Property-test `decideStart` precedence under concurrent holds/slots/quotas, verify `orchestration_command_receipts` replays idempotently across disconnects, and verify lazy `ContextTransfer` forks and cross-provider handoffs preserve `ProviderThreadCoverage` without duplicating sessions until divergence.
+- **Subprocess `spawn_audit` & UI view purity**: CI static/unit guard asserting all git/forge/agent spawns route through approved chokepoints and presentational React view components remain free of direct store/IPC side effects.
+
 ### Schema and API conformance
 Validate every JSON Schema; validate every current DomainEvent registry entry against its
 typed payload branch; assert an invalid/missing event payload fails; compare the error

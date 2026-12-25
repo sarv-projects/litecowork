@@ -1,9 +1,9 @@
 # BYOA Next-Gen UI Surfaces & Motion Specification
 
-> **Status:** `DRAFT / PROPOSED` companion to [MOTION.md](MOTION.md) and [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md)  
-> **Updated:** 2026-12-18  
+> **Status:** `ACCEPTED / V1 RELEASE SCOPE` (Owner-Adopted 2026-12-25) companion to [MOTION.md](MOTION.md) and [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md)  
+> **Updated:** 2026-12-25  
 > **Normative Motion Constraint:** All transitions strictly obey `MOTION.md` tokens (`duration.instant = 80ms`, `duration.fast = 120ms`, `duration.normal = 180ms`, `duration.slow = 280ms`, `ease.standard = cubic-bezier(0.2,0,0,1)`). **Zero** looping spinners, **zero** spring overshoot, **zero** parallax, and **instant state swaps** under `prefers-reduced-motion: reduce`.  
-> **Clean-Room Note:** Direct external reference pointers live exclusively in the local gitignored reference implementation map.
+> **Clean-Room Note:** Direct external reference pointers live exclusively in [REFERENCE-IMPLEMENTATIONS.md](REFERENCE-IMPLEMENTATIONS.md).
 
 ---
 
@@ -13,6 +13,8 @@
 - **Focus Guard (`NG-P2-B4`):** All background pane-open / preview-refresh operations run inside `preserveUserFocus(fn)` — restores `document.activeElement` synchronously and after a `400ms` late-steal timer so `<iframe>` autofocus cannot hijack keystrokes.
 - **Privacy / Demo Mask Mode & Windows Privacy Curtain (`NG-P2-D5`):** Global toggle (`Ctrl/Cmd+Shift+P`) wrapping usernames, home dirs, workspace paths, emails, and project names in `<PrivacyMask>` deterministic neutral aliases (`~/workspace-a`, `client-project-1`), paired on Windows with native `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` on sensitive windows and overlays.
 - **Single Right Workbench Law (`DESKTOP-SHELL-LLD.md`):** Never stack competing right drawers. Every contextual surface (`Change Tour`, `Semantic Diff`, `Live DevTools Inspector`, `A2A Review Desk`, `MCP App View`, `/btw` Side Thread) mounts as a tab/mode inside the single Right Workbench (or as a transient selection popover for quick `/btw`).
+- **Persistent-Mount 3-Column Tab Layout (`display: contents` / `none`):** Switching active conversation/workbench tabs toggles CSS visibility (`display: contents` vs `display: none`) rather than unmounting React subtrees, preserving xterm.js scrollback, Monaco/CodeMirror undo stacks, and embedded preview webview state with zero flicker.
+- **Container-vs-View Purity Contract:** Presentational view components (`*View.tsx`) must remain pure (no direct IPC/store/network imports); container components bind Zustand/TanStack Query state and pass typed props, enforced by an automated lint/test contract.
 - **Unified Human-Language Durability Plane (`NG-P4-28`):** Single `{ severity, sentence, remedies }` model driving both status dot and accessible `aria-label` — **zero** plumbing jargon ("cloud"/"local").
 
 ---
@@ -42,6 +44,9 @@
 | **Live DevTools Session Inspector** | `NG-P2-D3` | Opt-in Right Workbench Inspector tab: `session-log` vs `rendered-blocks` toggle + bidirectional crosshair click-to-reveal. | Lazy subscription (inactive mode consumes zero events). |
 | **4-Level Autonomy Dial & `Brief-on-Return` Banner** | `Autonomy Dial`, `Brief-on-Return` | Workspace header segmented dial (`Observe`, `Supervised`, `Managed Auto-Safe`, `Bounded Autopilot`); dismissible zero-LLM recap strip on focus return. | Hidden when zero background events occurred while away. |
 | **Needs You `Ctrl+Tab` Triage & `WatchTask` Strip** | `OSC 7501`, `WatchTask` | Keyboard-first `Ctrl+Tab` switcher ordered `plan_review > permission > choice > question` with focus-aware suppression; subtle WatchTask status pill in sidebar. | Shows All Clear when queue empty; pauses watch badge on circuit-break. |
+| **Compact Always-On-Top Approval Bubble** | `NG-P1-04` | Frameless `332x292` transparent Tauri v2 overlay anchored near tray/island for 1-click Needs You approve/deny without window-switching (suppresses "Allow in session" on `HardBoundary`). | Auto-dismisses cleanly when resolved in main window or on expiry. |
+| **Sleep-Mid-Turn Interruption Banner** | `NG-P1-35` | Inline turn notice rendered *before* any post-wake transport error (`"Your computer slept for X while this turn was running"`) with **Retry** / **Continue** buttons. | Hidden on normal turns; never blames turns started after wake. |
+| **Built-In Office & Diagram Previewers** | `NG-P2-C1` | Zero-external-app inline previews in Right Workbench for `.docx`, `.pptx`, `.xlsx`, Mermaid, WaveDrom, and side-by-side semantic diffs. | Falls back to raw download/text preview on malformed document. |
 | **Adaptive Streaming Veil** | `NG-P4-32d` | Opt-in calm EMA opacity fade on newly arrived `turn.delta` spans (`120–280ms`). | Immediately disabled under `prefers-reduced-motion`. |
 
 ---
@@ -63,3 +68,22 @@
 | **Crosshair Inspector reveal** | User clicks node in chat or inspector | One-shot `280ms` border emphasis, then static | Static border highlight |
 | **Screenshot Editor overlay** | Global hotkey `Ctrl+Shift+S` | Immediate capture mask (no fade delay) | Identical |
 | **Procedural Audio Chimes** | `TaskCompleted` / `NeedsYou` | Zero visual animation; WebAudio triangle ramp (`250ms`: `[660,880]` or `[880,660,880]` Hz) | Respects mute/quiet hours |
+
+## Streaming Reveal, Two-Tier Diffs, Sharing & CUA Overlay (PROPOSED — 2026-12-25)
+
+1. **Opacity-Only Per-Block Streaming Markdown Reveal:**
+   - Render complete DOM text from frame 1 and animate **opacity only** (zero height growth, eliminating virtual-scroll anchor jitter).
+   - Skip `pre`, `svg`, and `math` blocks; fade inline `code` as a single unit; split CJK text (`Han|Hiragana|Katakana`) to Unicode codepoints via a cached `Intl.Segmenter(undefined, { granularity: "word" })`.
+   - Track committed progress per block via longest-common-prefix (capped at `16` committed blocks, `8`-char tail slack), cap tail lag at `REVEAL_MAX_LAG_MS = 250 ms` (with `REVEAL_MAX_INTERVAL_MS = 40 ms`, `REVEAL_MIN_LAG_MS = 80 ms`, `REVEAL_MAX_DELTA_CHARS = 600` backfill guard), and force completed/historical messages to `"static"` mode to prevent update loops.
+   - Normalize single-dollar currency (`$5-$10`, `$HOME`) and local file paths (`C:\...` → `/C:/...`) before markdown sanitization, and wrap each block in an error boundary that degrades malformed markdown to plain text.
+2. **Two-Tier Diff Viewer:**
+   - Inline tool-call diff cards render plain hunk text on frame 1 and asynchronously overlay Shiki syntax tokens (up to `120,000` chars) without mounting Shadow DOM diff engines.
+   - Full side-by-side Shadow DOM diff viewers are reserved exclusively for the side preview pane behind a heavy-content gate, preserving the `<= 50 ms` p95 streaming input budget.
+3. **Host-Free Tool Renderers & Remote Snooze Safety:**
+   - A pure tool-renderer registry dispatches named tools ahead of `identity.family` and renders identically in Desktop and read-only Share views with zero host or plugin runtime dependencies.
+   - Remote-workspace interaction snooze hooks resolve the target workspace strictly by `workspaceIdentity` / `remoteSessionId` and never fall back to the local daemon when a remote session is disconnected.
+4. **End-to-End Read-Only Conversation Sharing:**
+   - Group full product turns in `O(n)` (`Map<unitIndex, item[]>`), validate share codes against a strict URL-safe regex, redact share codes as `<redacted>` in diagnostic logs, enforce schema-version compatibility (`unsupportedRowCount`), return anonymous `404` on private shares, apply `referrerPolicy="no-referrer"`, and omit `subagent`, `hookInvocation`, and `turnHeader` rows.
+5. **Non-Capturable CUA Overlay & Live View Takeover Pane:**
+   - Render an OS-non-capturable Tauri overlay window for CUA target previews and teaching-mode annotations, paired with a decoupled action-speed slider (`Deliberate / Balanced / Fast`) and human-input-yield hysteresis.
+   - Provide an embedded Live View pane (CDP screencast / CUA preview) that stays `read-only` during autonomous execution and flips to interactive `read/write` on `Needs You` pause for CAPTCHA, 2FA, passkey, or checkout handoff.

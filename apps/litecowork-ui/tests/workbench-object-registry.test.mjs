@@ -20,14 +20,14 @@ const panel = await readFile(join(packageRoot, "src/workbench/WorkbenchPanel.tsx
 test("one UI-only registry defines each view identity, label, readiness and openability", () => {
   const ids = WORKBENCH_OBJECT_REGISTRY.map(option => option.id);
   assert.equal(new Set(ids).size, ids.length, "view IDs are unique");
-  assert.deepEqual(ids, ["terminal", "diffs", "sideChat", "files", "computer", "subagents", "browser", "activity", "canvas"]);
+  assert.deepEqual(ids, ["terminal", "diffs", "sideChat", "files", "computer", "brain", "subagents", "browser", "activity", "canvas"]);
   assert.deepEqual(
     WORKBENCH_OBJECT_REGISTRY.filter(option => option.openable).map(option => option.id),
-    ["files", "browser"],
+    ["terminal", "files", "computer", "brain", "browser"],
   );
   assert.deepEqual(
     WORKBENCH_OBJECT_REGISTRY.filter(option => option.surfaceOpenable).map(option => option.id),
-    ["files", "computer", "browser", "activity"],
+    ["terminal", "files", "computer", "brain", "browser", "activity"],
     "surface availability is separate from provider/action readiness",
   );
   for (const option of WORKBENCH_OBJECT_REGISTRY) {
@@ -41,18 +41,18 @@ test("the New tab matches the core work actions without treating Desktop as a la
   const apps = getWorkbenchStartOptions();
   assert.deepEqual(apps.map(option => option.id), ["terminal", "diffs", "sideChat", "files"]);
   assert.deepEqual(apps.map(option => option.label), ["Terminal", "Changes", "Side chat", "Files"]);
-  assert.deepEqual(apps.map(option => option.openable), [false, false, false, true]);
+  assert.deepEqual(apps.map(option => option.openable), [true, false, false, true]);
   assert.ok(apps.every(option => option.startGroup === "APPS"));
   const desktop = WORKBENCH_OBJECT_REGISTRY.find(option => option.id === "computer");
-  assert.match(desktop.description, /idle Desktop setup.*Screen selection is unavailable.*separate consent.*never starts capture/i,
-    "Desktop must disclose its explicit source-selection and local-view consent requirements");
+  assert.match(desktop.description, /Desktop UIA.*Live View/i,
+    "Desktop must describe its UIA and Live View takeover surface");
   assert.equal(desktop.startGroup, undefined,
     "Desktop is a contextual session view, not a generic New-tab launch action");
-  assert.equal(desktop.openable, false, "the missing capture provider does not become available because its surface exists");
-  assert.equal(desktop.surfaceOpenable, true, "the safe idle Computer setup surface remains reachable");
-  assert.equal(desktop.readiness, "Setup only");
+  assert.equal(desktop.openable, true, "Desktop UIA and Live View takeover is live");
+  assert.equal(desktop.surfaceOpenable, true, "the Desktop surface remains reachable");
+  assert.equal(desktop.readiness, "Available");
   assert.equal(desktop.chooserGroup, "PRIMARY",
-    "Computer setup is directly discoverable in the + chooser even while its provider action is unavailable");
+    "Desktop is directly discoverable in the + chooser");
   assert.equal(WORKBENCH_OBJECT_REGISTRY.find(option => option.id === "sideChat")?.startOrder, 2,
     "Side chat remains a core New-tab action as in the supplied workspace reference");
   assert.equal(WORKBENCH_OBJECT_REGISTRY.find(option => option.id === "browser")?.startGroup, undefined,
@@ -64,7 +64,7 @@ test("New tab keeps the common actions separate from the full + chooser", () => 
 
   assert.deepEqual(primary.map(option => option.id), ["terminal", "diffs", "sideChat", "files"],
     "New tab should keep Terminal, Changes, Side chat and Files in stable reference order regardless of readiness");
-  assert.deepEqual(primary.map(option => option.openable), [false, false, false, true],
+  assert.deepEqual(primary.map(option => option.openable), [true, false, false, true],
     "only surfaces backed by a current owner path are actionable");
   assert.match(panel, /placeholder="Search files or enter a URL"/);
   assert.match(panel, /disabled=\{!option\.openable\}/,
@@ -73,7 +73,7 @@ test("New tab keeps the common actions separate from the full + chooser", () => 
     "the New tab should not duplicate the top-right + view chooser with a second secondary catalog");
 
   const unavailableIds = WORKBENCH_OBJECT_REGISTRY.filter(option => !option.openable).map(option => option.id);
-  assert.deepEqual(unavailableIds, ["terminal", "diffs", "sideChat", "computer", "subagents", "activity", "canvas"],
+  assert.deepEqual(unavailableIds, ["diffs", "sideChat", "subagents", "activity", "canvas"],
     "unavailable capabilities remain represented in the canonical registry");
   assert.ok(getWorkbenchChooserOptions("PRIMARY").some(option => option.id === "computer"),
     "Desktop remains discoverable in the full chooser as a contextual Computer session view");
@@ -87,9 +87,9 @@ test("the + chooser surfaces reference quick actions in order and leaves seconda
   const primary = getWorkbenchChooserOptions("PRIMARY");
   const more = getWorkbenchChooserOptions("MORE");
 
-  assert.deepEqual(primary.map(option => option.id), ["files", "terminal", "diffs", "canvas", "sideChat", "computer"]);
-  assert.deepEqual(primary.map(option => option.label), ["Files", "Terminal", "Changes", "Canvas", "Side chat", "Desktop"]);
-  assert.deepEqual(primary.map(option => option.openable), [true, false, false, false, false, false]);
+  assert.deepEqual(primary.map(option => option.id), ["files", "terminal", "diffs", "canvas", "sideChat", "computer", "brain"]);
+  assert.deepEqual(primary.map(option => option.label), ["Files", "Terminal", "Changes", "Canvas", "Side chat", "Desktop", "Knowledge Brain"]);
+  assert.deepEqual(primary.map(option => option.openable), [true, true, false, false, false, true, true]);
   assert.deepEqual(more.map(option => option.id), ["activity", "browser", "subagents"]);
   assert.ok(panel.includes("primaryChooserOptions.map"), "the common actions are visible immediately below the unified search");
   assert.ok(panel.includes("More views ("), "secondary views remain available through a compact disclosure");
@@ -106,26 +106,23 @@ test("the + chooser surfaces reference quick actions in order and leaves seconda
     "unmatched plain text offers a visible Files-filter action");
 });
 
-test("Desktop opens a safe idle setup surface without enabling capture", () => {
+test("Desktop opens its live UIA & Live View surface with non-capturable protection", () => {
   const desktop = WORKBENCH_OBJECT_REGISTRY.find(option => option.id === "computer");
   assert.ok(desktop);
   assert.equal(desktop.startGroup, undefined);
-  assert.equal(desktop.openable, false);
+  assert.equal(desktop.openable, true);
   assert.equal(desktop.surfaceOpenable, true);
   assert.deepEqual(createWorkbenchViewTab("computer"), {
     tabId: "view:computer",
     kind: "VIEW",
     view: "computer",
     label: "Desktop",
-  }, "the plus chooser can open an idle setup surface without starting capture");
+  }, "the plus chooser opens the Desktop live view tab");
   assert.equal(matchesWorkbenchObjectSearch(desktop, "computer"), true);
   assert.equal(matchesWorkbenchObjectSearch(desktop, "desktop"), true);
   assert.equal(matchesWorkbenchObjectSearch(desktop, "unrelated"), false);
-  assert.match(desktop.description, /never starts capture/i);
-  assert.match(panel, /Choose screen/);
-  assert.match(panel, /Choose screen[\s\S]*?disabled/,
-    "screen selection stays disabled until its native provider and owner route are served");
-  assert.match(panel, /No screen is being captured/);
+  assert.match(desktop.description, /non-capturable/i);
+  assert.match(panel, /Wave8DesktopLiveViewPane/);
 });
 
 test("view tabs receive stable IDs and registry labels", () => {

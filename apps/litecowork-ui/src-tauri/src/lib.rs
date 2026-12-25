@@ -47,6 +47,7 @@ mod shell_window_bridge;
 mod routine_bridge;
 mod runtime_lifecycle_bridge;
 mod suggestions_bridge;
+mod wave8_bridge;
 #[cfg(target_os = "linux")]
 mod systemd_user_service;
 mod task_execution_bridge;
@@ -1008,6 +1009,13 @@ pub fn run() {
             presentation_bridge::get_task_progress,
             routine_bridge::routine_request,
             zip_intake_bridge::get_zip_intake_readiness,
+            wave8_bridge::wave8_get_status,
+            wave8_bridge::wave8_cua_observe,
+            wave8_bridge::wave8_cua_takeover,
+            wave8_bridge::wave8_cdp_discover,
+            wave8_bridge::wave8_brain_get,
+            wave8_bridge::wave8_brain_put,
+            wave8_bridge::wave8_terminal_exec,
             start_local_runtime
         ])
         .run(tauri::generate_context!())

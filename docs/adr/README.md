@@ -38,3 +38,7 @@ Superseded decisions remain available with an explicit successor reference.
 | [0024](0024-optional-chat-first-coworkers.md) | Coworkers are optional chat-first identities; standing work and automatic memory remain scoped and bounded |
 | [0025](0025-agent-module-registry-and-native-configuration.md) | Agent-specific lifecycle/configuration is modular; native auth/options/surface stay agent-owned and LiteSPM bridges cross-agent packages |
 | [0026](0026-licensing-and-packaging-decision.md) | PROPOSED (skeleton, pending B-44): licensing and packaging decision |
+| [0027](0027-embedded-loopback-mcp-and-sleep-watch.md) | ACCEPTED (V1 Release Scope): embedded loopback multi-tenant MCP host and `SleepWatch` mid-turn interruption |
+| [0028](0028-lazy-thread-lineage-and-cross-provider-handoff.md) | ACCEPTED (V1 Release Scope): lazy thread lineage, cross-provider handoffs, and idempotent command/webhook receipts |
+| [0029](0029-six-layer-redact-on-write-and-all-target-allow.md) | ACCEPTED (V1 Release Scope): 6-layer idempotent redact-on-write, `all()`-target `ALLOW`, and two-phase workspace publication |
+| [0030](0030-unified-cua-browser-control-and-streaming-ui-v2.md) | ACCEPTED (V1 Release Scope): unified cross-platform CUA & direct-CDP browser control, opacity-only streaming UI, and read-only conversation sharing |

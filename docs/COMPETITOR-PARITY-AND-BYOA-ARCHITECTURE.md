@@ -50,16 +50,32 @@ Because LiteCowork is **Bring-Your-Own-Agent (BYOA)** (OpenCode, Codex, Claude C
 1. **Path A — Deterministic Pre-Turn Context Pack (Zero-Tool Baseline):**
    - Before dispatching any ACP `session/prompt`, `litecoworkd` assembles a bounded, token-budgeted **Context Pack** (e.g., <= 2 KB of Tier-1 `About You` + Tier-2 active `Rules` + last 3 relevant `Work Log` items + top pinned `domain-rag` citations) and injects it as structured untrusted-data vs. trusted-rules sections.
    - Works identically across OpenCode, Codex, Claude, and Antigravity even if the agent makes zero tool calls.
-2. **Path B — Local `litecowork-memory` MCP Server (On-Demand Deep Recall):**
-   - `litecoworkd` exposes an authenticated local stdio/IPC MCP server automatically attached to every BYOA ACP session with 5 narrow tools:
-     - `memory_search(query, scope="workspace|user|work_log", limit)` -> returns grounded snippets + citations (`domain-rag`).
-     - `memory_save(kind="rule|fact|work_log", content, requires_approval)` -> writes to SQLite (or queues a proposal in `Needs You` if policy requires confirmation).
+2. **Path B — Embedded Multi-Tenant Loopback MCP Host (`litecowork mcp-bridge`, On-Demand Deep Recall):**
+   - `litecoworkd` exposes an authenticated loopback HTTP MCP host (`127.0.0.1:<ephemeral>`, per-session bearer `SessionTokens`, fronted by a tiny stdio `litecowork mcp-bridge` shim for ACP/CLI agents) with isolated tenant routes (`/mcp` memory, `/ui` workbench actions, `/code` ripgrep + multi-root `attached_projects`, `/org` workspace/outward-consent actions) exposing narrow tools:
+     - `memory_search(query, scope="workspace|user|work_log", limit)` -> hybrid BM25 + optional local `usearch`/MiniLM dense retrieval returning grounded snippets, citations (`domain-rag`), and staleness flags.
+     - `memory_save(kind="rule|fact|work_log", content, source_trust, requires_approval)` -> runs **6-layer idempotent redact-on-write** (`crates/domain-redact`) before persisting to SQLite, enforcing 7-tier `source_trust` (`user_confirmed > user_asserted > system_verified > tool_observed > external_untrusted > model_inferred > legacy_unverified`) and routing conflicts through `memory_change_review` in `Needs You`.
      - `workspace_read_resource(resource_id, revision_id)` -> reads pinned `Resource` bytes within `CapabilityGrantResourceScope`.
-     - `vault_request_credential(service, purpose)` -> returns an opaque **surrogate token** (or triggers the native **Secure Form** popup on the user's desktop) — never raw secrets.
+     - `code_request_project_access(target_root_path, reason, mode)` -> approval-gated multi-root attachment (`attached_project_roots`).
+     - `vault_request_credential(service, purpose)` -> returns an opaque **surrogate token** (or triggers OS Vault -> 1Password CLI -> native **Secure Form** popup) — never raw secrets.
      - `coworker_handoff(target_coworker_id, artifact_refs, instruction)` -> passes committed artifacts to a specialist Coworker in a pipeline.
+   - **Staleness & Global Promotion:** Memory revisions are hash-chained; an automated code-citation checker flags entries referencing deleted/renamed files or symbols, and identical workspace facts independently verified across `>= 2` repositories qualify for global promotion.
 
 ### 3.3 Proactivity & Auto-Review Engine (BYOA-Agnostic)
-- **Trigger Host (`domain-responsibility` + `Automations`):** `litecoworkd` runs schedules (cron/interval), file/folder watchers, and connector event triggers locally — waking the configured BYOA lead agent only when a trigger fires.
-- **Auto-Review Gate (Meta Muse Sentinel + Grok Bot Auto-Review):**
-  - Every unattended or high-stakes action (`email.send`, `payment.execute`, `file.delete`, `git.push`, `publish`) is intercepted at the operator/MCP boundary against user-defined plain-language rules.
-  - Low-risk reads/drafts run autonomously; high-stakes actions pause as a **Draft / Pending Approval** in `Needs You` with a desktop notification, never silently executing.
+- **Trigger Host (`domain-responsibility` + `Automations`):** `litecoworkd` runs schedules (cron/interval, optional native OS timers via `systemd`/`launchd`/Task Scheduler), file/folder watchers, and deduplicated webhook triggers (`webhook_dedupe_receipts`) locally — waking the configured BYOA lead agent only when a trigger fires.
+- **Auto-Review Gate (Deterministic Policy + `all()`-Target `ALLOW`):**
+  - Every unattended or high-stakes action (`email.send`, `payment.execute`, `file.delete`, `git.push`, `publish`) is intercepted at the operator/MCP boundary against user-defined rules with strict precedence (`Platform Hard Deny > DENY > HardBoundary/Taint > PROMPT > ALLOW`).
+  - `ALLOW` rules require `all()` target resources to match (blocking multi-path smuggling), policy control-plane mutations are unconditionally denied, and auto-review is restricted to an explicit positive allowlist of routine operations. Low-risk reads/drafts run autonomously; high-stakes actions pause as a **Draft / Pending Approval** in `Needs You` (with optional `332x292` compact desktop approval bubble).
+
+---
+
+## 4. Open-Source & Desktop Agent Peer Benchmark (2026-12-24)
+
+Forensic code-level benchmark of 5 peer repositories (`18,292` first-party files / `4.75M` 1P LOC; see [REFERENCE-IMPLEMENTATIONS.md](REFERENCE-IMPLEMENTATIONS.md) for exact SHAs and license notes):
+
+| Peer Repo | Stack & Topology | Strongest Pattern Adopted by LiteCowork V1 Superset | Explicit Non-Adoption Boundary |
+| :--- | :--- | :--- | :--- |
+| **`atlas`** (`v0.6.0`, Apache-2.0) | Tauri v2 + React 19 + Rust in-process (31 1P crates + 110 vendored Codex crates) | `SleepWatch` clock-drift detector, 4-tenant loopback MCP host + `mcp-bridge`, 6-layer idempotent redact-on-write, hybrid BM25+`usearch` memory with code-citation staleness check, `spawn_audit`, persistent-mount tabs | Do not fork/vendor a 1M-LOC engine; do not drop standalone `litecoworkd` daemon |
+| **T3 Code** (MIT) | pnpm + Node 26 + Effect-TS + Web/Electron/Mobile + Node WS server | `OrchestrationV2` lazy thread lineage (`ContextTransfer`), `ProviderThreadCoverage` (`delta_since_target_last_seen`), `OrchestrationCommandReceipts`, 1Password `secretRequest`, `WebhookDedupe`, 6-forge abstraction, deterministic test lint rules | Do not replace lean Rust `litecoworkd` (`196.79 MB` idle RAM) with a 2M-LOC Node/Effect-TS server |
+| **`eigent`** (`v1.0.10`, MIT/Apache-2.0 conflict) | Electron 33 + Python FastAPI Brain (`camel-ai`) + optional Postgres/Celery Server | `all()`-target `ALLOW` anti-smuggling policy + control-plane hard denies, boot-popped `X-Local-Capability`, two-phase `write_epoch` workspace publication, 7-tier `source_trust` memory, `--json` CLI exit code `3` | Do not adopt monolithic single-lock `store.py` (23k LOC) or vendor code before license conflict resolution |
+| **`Archon`** (`v0.19.0`, MIT) | Bun + TS 7 + Hono HTTP/SSE/MCP + detached CLI run owners | Single-table operator surface codegen (CLI/HTTP/OpenAPI/MCP), unified `decideStart` admission queue, 9-fact derived item graph, native OS schedulers, zero-ambient-capability workflow node scoping | Do not drop desktop UX or treat git worktrees as a security sandbox |
+| **`AionUi`** (`v2.2.2`, Apache-2.0) | Electron 37 + React 19 + external Rust `aioncore` + pure Node `web-host` + Expo mobile | Compact `332x292` always-on-top approval bubble, built-in Office/Mermaid/WaveDrom previewers, multi-channel IM adapters + pairing codes, zero-Electron `web-host` TCP splice | Do not ship stubbed CSRF tokens (`resolveCoreCsrfToken`) or split core daemon into an opaque external binary |

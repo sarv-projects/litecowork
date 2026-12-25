@@ -1,4 +1,4 @@
-export type WorkbenchView = "files" | "diffs" | "browser" | "computer" | "terminal" | "activity" | "canvas" | "sideChat" | "subagents";
+export type WorkbenchView = "files" | "diffs" | "browser" | "computer" | "terminal" | "activity" | "canvas" | "sideChat" | "subagents" | "brain";
 
 export type WorkbenchResource = {
   resourceId: string;
@@ -39,14 +39,14 @@ export const WORKBENCH_OBJECT_REGISTRY: readonly WorkbenchObjectOption[] = [
   {
     id: "terminal",
     label: "Terminal",
-    description: "Unavailable: requires a real Environment-bound PTY; selecting this view starts no process.",
-    readiness: "Unavailable",
-    surfaceOpenable: false,
-    openable: false,
-    group: "unavailable",
+    description: "Daemon-hosted isolated terminal (Windows B-35 AppContainer/Job Object) with 6-layer output redaction.",
+    readiness: "Available",
+    surfaceOpenable: true,
+    openable: true,
+    group: "available",
     startGroup: "APPS",
     startOrder: 0,
-    startDescription: "Requires a real terminal in an admitted Environment.",
+    startDescription: "Run commands in the daemon-hosted B-35 isolated terminal.",
     chooserGroup: "PRIMARY",
     chooserOrder: 1,
   },
@@ -95,14 +95,26 @@ export const WORKBENCH_OBJECT_REGISTRY: readonly WorkbenchObjectOption[] = [
   {
     id: "computer",
     label: "Desktop",
-    description: "Opens the idle Desktop setup only. Screen selection is unavailable in this build; local viewing needs separate consent, and this entry never starts capture.",
-    readiness: "Setup only",
+    description: "Live Desktop UIA accessibility tree observation and non-capturable Live View takeover.",
+    readiness: "Available",
     surfaceOpenable: true,
-    openable: false,
-    group: "unavailable",
+    openable: true,
+    group: "available",
     chooserGroup: "PRIMARY",
     chooserOrder: 5,
-    searchTerms: ["Computer", "computer use", "screen", "display"],
+    searchTerms: ["Computer", "computer use", "screen", "display", "UIA", "Live View"],
+  },
+  {
+    id: "brain",
+    label: "Knowledge Brain",
+    description: "Git-backed Markdown memory editor (SOUL.md, USER.md, MEMORY.md, HEARTBEAT.md) with 6-layer redaction.",
+    readiness: "Available",
+    surfaceOpenable: true,
+    openable: true,
+    group: "available",
+    chooserGroup: "PRIMARY",
+    chooserOrder: 6,
+    searchTerms: ["brain", "memory", "SOUL.md", "USER.md", "MEMORY.md", "HEARTBEAT.md"],
   },
   {
     id: "subagents",

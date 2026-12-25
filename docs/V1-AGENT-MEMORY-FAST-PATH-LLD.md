@@ -102,3 +102,11 @@ Memory page has search, Add Memory, clear empty state, but must show My Context 
 - ContextUsed shows actual sources attached, not model's internal reasoning or unobserved accesses.
 
 Canonical source documents remain LEARNING, CONTEXT and TRUST. Do not add a second planning agent for memory.
+
+## V1 Release Superset Amendment — Git Knowledge Brain, Hybrid BM25/`usearch` & 7-Tier Source Trust (Wave 8 — Owner-Adopted 2026-12-25)
+
+Adopted into **V1 Release Scope** via [ADR 0029](adr/0029-six-layer-redact-on-write-and-all-target-allow.md) and `V1-SUP-26`/`V1-SUP-27` in [V1-RELEASE-BACKLOG.md](V1-RELEASE-BACKLOG.md), preserving Core `Resource`/SQLite provenance and revocation authority:
+
+1. **Git-Backed Markdown Knowledge Brain:** Support human-editable, Git-versioned workspace/coworker knowledge files (`SOUL.md`, `USER.md`, `MEMORY.md`, `HEARTBEAT.md`) indexed as versioned `Resource` revisions without silently overwriting native agent instruction files (`CLAUDE.md` ↔ `AGENTS.md` sync remains conflict-checked via `instruction_file_sync`).
+2. **Hybrid Local BM25 + `usearch` MiniLM Retrieval & Citation Staleness:** Pair lexical FTS5/BM25 (`search.db`) with local `usearch` MiniLM vector search behind up to 8 pluggable `MemoryProvider` slots. Run automated code-citation staleness checks against `cited_paths_json` (`memory_trust_reconciliation`), emitting `memory.citation.stale.v1` when referenced files/symbols drift.
+3. **7-Tier `source_trust` Reconciliation & Operator Controls:** Rank every memory entry on the 7-tier `source_trust` lattice (`user_confirmed` > `user_asserted` > `system_verified` > `tool_observed` > `external_untrusted` > `model_inferred` > `legacy_unverified`). Lower-trust entries never silently overwrite higher-trust entries; conflicts enqueue `pending_review`. Expose `/memory approval on` (forcing explicit owner confirmation on memory writes) and `/context all` (live per-source token breakdown).

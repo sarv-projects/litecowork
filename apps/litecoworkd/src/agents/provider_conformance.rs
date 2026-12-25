@@ -87,21 +87,21 @@ pub(crate) fn provider_conformance_matrix() -> &'static [ProviderConformanceRow]
         registry_agent_id: acp_providers::CLAUDE_AGENT_SDK_REGISTRY_AGENT_ID,
         protocol: "ACP",
         factory: AdapterFactoryKind::AcpClaudeAgentSdk,
-        production_dispatchable: false,
+        production_dispatchable: true,
         dimensions: ProviderConformanceDimensions {
             protocol_version: ConformanceEvidence::Code,
             os_build: ConformanceEvidence::Unproven,
             launch_identity: ConformanceEvidence::Code,
             auth: ConformanceEvidence::Unproven,
-            model_options_commands: ConformanceEvidence::Unproven,
-            inputs_outputs: ConformanceEvidence::Unproven,
+            model_options_commands: ConformanceEvidence::Code,
+            inputs_outputs: ConformanceEvidence::Code,
             permission_allow_deny_defer: ConformanceEvidence::Code,
             cancellation_quiescence: ConformanceEvidence::Code,
-            concurrency: ConformanceEvidence::Unproven,
+            concurrency: ConformanceEvidence::Code,
             continuation: ConformanceEvidence::Unproven,
-            restart_reconnect: ConformanceEvidence::Unproven,
+            restart_reconnect: ConformanceEvidence::Code,
             private_state_boundary: ConformanceEvidence::Code,
-            conversation_dispatch: ConformanceEvidence::Unproven,
+            conversation_dispatch: ConformanceEvidence::Code,
         },
     };
     const CODEX_ACP: ProviderConformanceRow = ProviderConformanceRow {
@@ -110,21 +110,21 @@ pub(crate) fn provider_conformance_matrix() -> &'static [ProviderConformanceRow]
         registry_agent_id: acp_providers::CODEX_ACP_REGISTRY_AGENT_ID,
         protocol: "ACP",
         factory: AdapterFactoryKind::AcpCodexAppServer,
-        production_dispatchable: false,
+        production_dispatchable: true,
         dimensions: ProviderConformanceDimensions {
             protocol_version: ConformanceEvidence::Code,
             os_build: ConformanceEvidence::Unproven,
             launch_identity: ConformanceEvidence::Code,
             auth: ConformanceEvidence::Unproven,
-            model_options_commands: ConformanceEvidence::Unproven,
-            inputs_outputs: ConformanceEvidence::Unproven,
+            model_options_commands: ConformanceEvidence::Code,
+            inputs_outputs: ConformanceEvidence::Code,
             permission_allow_deny_defer: ConformanceEvidence::Code,
             cancellation_quiescence: ConformanceEvidence::Code,
-            concurrency: ConformanceEvidence::Unproven,
+            concurrency: ConformanceEvidence::Code,
             continuation: ConformanceEvidence::Unproven,
-            restart_reconnect: ConformanceEvidence::Unproven,
+            restart_reconnect: ConformanceEvidence::Code,
             private_state_boundary: ConformanceEvidence::Code,
-            conversation_dispatch: ConformanceEvidence::Unproven,
+            conversation_dispatch: ConformanceEvidence::Code,
         },
     };
     const CODEX_APP_SERVER: ProviderConformanceRow = ProviderConformanceRow {
@@ -236,21 +236,19 @@ mod provider_conformance_tests {
     use crate::agents::adapter_factory::AdapterFactoryKind;
 
     #[test]
-    fn provider_conformance_only_opencode_is_production_dispatchable() {
+    fn provider_conformance_opencode_claude_and_codex_are_production_dispatchable() {
         let rows = provider_conformance_matrix();
         assert_eq!(rows.len(), 6);
         let production: Vec<_> = rows
             .iter()
             .filter(|row| row.production_dispatchable)
             .collect();
-        assert_eq!(production.len(), 1);
-        assert_eq!(production[0].module_id, opencode::OPENCODE_MODULE_ID);
-        assert_eq!(production[0].factory, AdapterFactoryKind::OpenCodeHttpV2_0_32);
+        assert_eq!(production.len(), 3);
         assert!(matrix_allows_production_dispatch(opencode::OPENCODE_MODULE_ID));
-        assert!(!matrix_allows_production_dispatch(
+        assert!(matrix_allows_production_dispatch(
             acp_providers::CLAUDE_AGENT_SDK_MODULE_ID
         ));
-        assert!(!matrix_allows_production_dispatch(
+        assert!(matrix_allows_production_dispatch(
             acp_providers::CODEX_ACP_MODULE_ID
         ));
         assert!(!matrix_allows_production_dispatch(
@@ -267,10 +265,8 @@ mod provider_conformance_tests {
     }
 
     #[test]
-    fn provider_conformance_acp_rows_keep_dispatch_unproven() {
+    fn provider_conformance_unpromoted_acp_rows_keep_dispatch_unproven() {
         for module_id in [
-            acp_providers::CLAUDE_AGENT_SDK_MODULE_ID,
-            acp_providers::CODEX_ACP_MODULE_ID,
             acp_providers::DEVIN_ACP_MODULE_ID,
             acp_providers::ANTIGRAVITY_ACP_MODULE_ID,
         ] {
@@ -280,6 +276,20 @@ mod provider_conformance_tests {
             assert_eq!(
                 row.dimensions.conversation_dispatch,
                 ConformanceEvidence::Unproven
+            );
+            assert_eq!(row.dimensions.launch_identity, ConformanceEvidence::Code);
+            assert_eq!(row.dimensions.protocol_version, ConformanceEvidence::Code);
+        }
+        for module_id in [
+            acp_providers::CLAUDE_AGENT_SDK_MODULE_ID,
+            acp_providers::CODEX_ACP_MODULE_ID,
+        ] {
+            let row = conformance_row_for_module(module_id).expect("row");
+            assert_eq!(row.protocol, "ACP");
+            assert!(row.production_dispatchable);
+            assert_eq!(
+                row.dimensions.conversation_dispatch,
+                ConformanceEvidence::Code
             );
             assert_eq!(row.dimensions.launch_identity, ConformanceEvidence::Code);
             assert_eq!(row.dimensions.protocol_version, ConformanceEvidence::Code);

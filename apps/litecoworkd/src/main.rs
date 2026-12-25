@@ -53,6 +53,20 @@ mod relay_handoff;
 mod review_checkpoints;
 #[allow(dead_code)]
 mod worktree_checkpoint;
+#[allow(dead_code)]
+mod wave8_runtime;
+#[allow(dead_code)]
+mod wave8_security;
+#[allow(dead_code)]
+mod wave8_cua_browser;
+#[allow(dead_code)]
+mod wave8_autonomy;
+#[allow(dead_code)]
+mod wave8_live_services;
+#[allow(dead_code)]
+mod wave8_live_cua;
+#[allow(dead_code)]
+mod wave8_live_cdp;
 // Browser input control and profile/consent policy. Compiled but not wired: no
 // Operator route, provider, or Chrome process is connected yet.
 #[allow(dead_code)]
@@ -158,6 +172,12 @@ fn install_dual_write_panic_hook(panic_log_path: Option<PathBuf>) {
 }
 
 fn main() -> ExitCode {
+    // V1-SUP-11 (ADR 0029): Pop the local-control bootstrap token from process
+    // environ once at daemon boot before router init or any child spawn.
+    let _local_control_cap =
+        wave8_security::LocalControlCapability::capture_from_process_env(
+            "LITECOWORK_LOCAL_CONTROL_TOKEN",
+        );
     let args: Vec<String> = std::env::args().skip(1).collect();
     let panic_log_path = args
         .windows(2)

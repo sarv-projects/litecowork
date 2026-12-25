@@ -25,6 +25,7 @@ import type { ActivityEntry } from "./turn-activity";
 import { NativePermissionCard } from "../needs-you/NativePermissionCard";
 import { findTaskPromotionSource, type TaskPromotionSource } from "./task-promotion";
 import { MeasuredHeightCache, computeSemanticWindow } from "./semantic-windowing";
+import { computeOpacityRevealPlan } from "../workbench/wave8-streaming-ui";
 import type {
   NativePermissionDecision,
   NativePermissionScope,
@@ -302,15 +303,30 @@ export function ConversationStreamView({
                 onClick={() => onRefreshNativePermissionSnapshot(livePermissionScope, livePermissionKey)}>Check live status</button>}
             </div>}
 
-            {transientTurns.map(turn => (
+            {transientTurns.map(turn => {
+              const isStreaming = turn.state === "STREAMING" || turn.state === "RECONNECTING";
+              const revealPlan = computeOpacityRevealPlan(
+                [{
+                  blockId: `${turn.turnId}-${turn.retryOrdinal}`,
+                  tag: "p",
+                  text: turn.text,
+                  enqueuedAtMs: 0,
+                  revealedUnits: turn.text.length,
+                  completed: !isStreaming,
+                }],
+                isStreaming ? 0 : 250,
+                !isStreaming,
+              );
+              return (
               <article
                 className="message-row agent transient"
+                data-reveal-mode={revealPlan[0]?.mode ?? "static"}
                 key={`${turn.conversationId}\0${turn.turnId}\0${turn.retryOrdinal}`}
               >
                 <div className="message-assistant-wrap">
                   <div className="message-assistant-body">
                     {turn.text}
-                    {turn.state === "STREAMING" || turn.state === "RECONNECTING"
+                    {isStreaming
                       ? <span className="assistant-streaming-cursor" />
                       : null}
                     {turn.state === "INCOMPLETE" && turn.recoveryState === "STOP_UNCONFIRMED" && (
@@ -327,7 +343,8 @@ export function ConversationStreamView({
                   </div>
                 </div>
               </article>
-            ))}
+              );
+            })}
 
             {retrying && (
               <article className="message-row agent turn-failed" role="group" aria-label={`Turn failed. ${retryReasonLabel(retrying.reason_code)}`}>

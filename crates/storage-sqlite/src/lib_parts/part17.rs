@@ -214,7 +214,8 @@ fn migrate_with_failpoint(
         verify_migration_record(connection, 42, V42_MIGRATION_NAME, SQLITE_V42_DDL, false)?;
         verify_migration_record(connection, 43, V43_MIGRATION_NAME, SQLITE_V43_DDL, false)?;
         verify_migration_record(connection, 44, V44_MIGRATION_NAME, SQLITE_V44_DDL, false)?;
-        verify_migration_record(connection, 45, V45_MIGRATION_NAME, SQLITE_V45_DDL, true)?;
+        verify_migration_record(connection, 45, V45_MIGRATION_NAME, SQLITE_V45_DDL, false)?;
+        verify_migration_record(connection, 46, V46_MIGRATION_NAME, SQLITE_V46_DDL, true)?;
         return Ok(());
     }
 
@@ -1170,7 +1171,17 @@ fn migrate_with_failpoint(
         .map_err(map_database_error)?;
     if current_version == V44_SCHEMA_VERSION {
         migrate_conversation_search_storage(connection, failpoint)?;
-    } else if current_version != V45_SCHEMA_VERSION {
+    } else if !matches!(current_version, V45_SCHEMA_VERSION | V46_SCHEMA_VERSION) {
+        return Err(StoreError::CorruptSchema(format!(
+            "migration stopped at unexpected schema version {current_version}"
+        )));
+    }
+    let current_version: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(map_database_error)?;
+    if current_version == V45_SCHEMA_VERSION {
+        migrate_byoa_next_gen_superset(connection, failpoint)?;
+    } else if current_version != V46_SCHEMA_VERSION {
         return Err(StoreError::CorruptSchema(format!(
             "migration stopped at unexpected schema version {current_version}"
         )));
@@ -1235,6 +1246,27 @@ fn migrate_conversation_search_storage(
     record_migration(&transaction, 45, V45_MIGRATION_NAME, SQLITE_V45_DDL)?;
     transaction
         .pragma_update(None, "user_version", V45_SCHEMA_VERSION)
+        .map_err(map_database_error)?;
+    validate_schema(&transaction)?;
+    transaction.commit().map_err(map_database_error)?;
+    validate_schema(connection)
+}
+
+/// Version forty-six promotes the Wave 8 BYOA Next-Gen V1 Release Superset schema (53 additive tables).
+fn migrate_byoa_next_gen_superset(
+    connection: &mut Connection,
+    failpoint: Option<Failpoint>,
+) -> Result<(), StoreError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(map_database_error)?;
+    transaction
+        .execute_batch(SQLITE_V46_DDL)
+        .map_err(map_database_error)?;
+    fail_if(failpoint, Failpoint::DuringV46Migration)?;
+    record_migration(&transaction, 46, V46_MIGRATION_NAME, SQLITE_V46_DDL)?;
+    transaction
+        .pragma_update(None, "user_version", V46_SCHEMA_VERSION)
         .map_err(map_database_error)?;
     validate_schema(&transaction)?;
     transaction.commit().map_err(map_database_error)?;

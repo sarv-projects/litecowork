@@ -71,22 +71,18 @@ test("opening a file creates a separate exact Resource revision tab and never sh
   assert.ok(has(panel, /These are imported Workspace Resources, not a live filesystem browser/), "the view must state its actual boundary");
 });
 
-test("unserved surfaces stay visibly unavailable and cannot open fake tabs", () => {
-  for (const view of ["Files", "Changes", "Browser", "Computer", "Terminal", "Activity", "Canvas", "Side chat", "Subagents"]) {
+test("unserved surfaces stay visibly unavailable and live Wave 8 surfaces stay wired through the registry", () => {
+  for (const view of ["Files", "Changes", "Browser", "Computer", "Terminal", "Activity", "Canvas", "Side chat", "Subagents", "Knowledge Brain"]) {
     assert.ok(panel.includes(view) || objectRegistry.includes(view), `chooser should explain ${view} through its UI-only registry entry`);
   }
   assert.ok(has(panel, /moreChooserOptions\.map/), "secondary and unserved views must remain discoverable in the chooser disclosure");
   assert.ok(has(panel, /disabled=\{!option\.surfaceOpenable\}[\s\S]{0,160}aria-describedby=/), "unserved views must be non-openable and have an explanation");
   assert.ok(has(panel, /createWorkbenchViewTab\(view\)/), "view creation must be guarded by the central registry");
-  assert.ok(has(objectRegistry, /Manual page preview only/), "the URL preview must be distinguished from managed Browser");
-  assert.ok(has(objectRegistry, /requires a real Environment-bound PTY/), "Terminal readiness must name its missing owner path");
-  assert.ok(has(objectRegistry, /Opens the idle Desktop setup only[\s\S]*Screen selection is unavailable[\s\S]*separate consent[\s\S]*never starts capture/), "Computer setup and capture authority must remain distinct");
-  assert.ok(has(panel, /View your computer screen[\s\S]*Choose screen[\s\S]*Screen sharing is unavailable in this build/), "the right pane exposes an honest idle screen-sharing setup surface");
-  const computerBranch = panel.match(/activeView === "computer" \? \([\s\S]*?\) : activeView === "canvas"/)?.[0] ?? "";
-  assert.ok(computerBranch.includes("<ComputerStatusNotice />"), "the Desktop tab keeps its single-purpose setup card");
-  assert.doesNotMatch(computerBranch, /<UnavailableNotice/, "the Desktop setup must not repeat its unavailability in a second card");
-  assert.ok(has(panel, /disabled[\s\S]*>\s*Choose screen/), "screen selection stays disabled until its native owner path is served");
-  assert.ok(!has(panel, /aria-label="Take over computer"/), "no unbacked takeover action may appear");
+  assert.ok(has(objectRegistry, /Daemon-hosted isolated terminal/), "Terminal readiness must describe the daemon-hosted B-35 isolated terminal");
+  assert.ok(has(objectRegistry, /Live Desktop UIA accessibility tree observation/), "Computer view describes live UIA observation and takeover");
+  const computerBranch = panel.match(/activeView === "computer" \? \([\s\S]*?\) : activeView === "brain"/)?.[0] ?? "";
+  assert.ok(computerBranch.includes("<ComputerStatusNotice />"), "the Desktop tab keeps its single-purpose live view card");
+  assert.doesNotMatch(computerBranch, /<UnavailableNotice/, "the Desktop view must not repeat unavailability in a second card");
 });
 
 test("the contextual side panel accompanies selected work and respects explicit choice", () => {
@@ -112,7 +108,7 @@ test("the contextual side panel accompanies selected work and respects explicit 
 test("New tab keeps the four common actions while Desktop setup stays a separate contextual surface", () => {
   assert.deepEqual(getWorkbenchStartOptions().map(option => option.id), ["terminal", "diffs", "sideChat", "files"]);
   assert.deepEqual(getWorkbenchStartOptions().map(option => option.label), ["Terminal", "Changes", "Side chat", "Files"]);
-  assert.deepEqual(getWorkbenchStartOptions().map(option => option.openable), [false, false, false, true]);
+  assert.deepEqual(getWorkbenchStartOptions().map(option => option.openable), [true, false, false, true]);
   assert.match(panel, /workbench-start-section-heading[^\n]*[\s\S]*?<span>New<\/span>/,
     "the New tab's action group is named New, as in the supplied reference");
   assert.match(panel, /className="workbench-start-search"/,
@@ -142,9 +138,9 @@ test("New tab keeps the four common actions while Desktop setup stays a separate
   assert.ok(!has(objectRegistry, /id: "computer",[\s\S]{0,220}startGroup:/), "Desktop setup does not become a generic New action");
   const computerEntry = objectRegistry.match(/\{\s*id: "computer",[\s\S]*?\n  \},/)?.[0] ?? "";
   assert.match(computerEntry, /surfaceOpenable: true/,
-    "the safe setup surface stays openable");
-  assert.match(computerEntry, /openable: false/,
-    "the screen-capture action remains unavailable");
+    "the Desktop live view surface stays openable");
+  assert.match(computerEntry, /openable: true/,
+    "the Desktop UIA live view action is enabled");
 });
 
 test("ordinary active Conversation activity stays central while the companion workspace remains available", () => {

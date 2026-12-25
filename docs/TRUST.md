@@ -91,6 +91,16 @@ Invocation but never widened.
 
 Default is DENY when a required fact is unknown.
 
+### V1 Release Superset Policy & Memory Trust Amendments (ACCEPTED — V1 Release Scope, Owner-Adopted 2026-12-25)
+
+The following hardening rules extend the V1 authorization order for the V1 Release Superset without weakening any V1 baseline invariant:
+
+- **Strict Rule Precedence & `all()`-Target `ALLOW`**: Policy evaluation enforces deterministic precedence `DENY (3) > PROMPT (2) > ALLOW (1)`. For multi-target actions (e.g., batch file edits, multi-path copy/move, or composite workspace mutations), an `ALLOW` rule matches **only** when `resource_matches` is non-empty and `all(resource_matches)` holds, preventing target smuggling where one permitted path rides alongside a sensitive path. `DENY` and `PROMPT` rules fire on `any(resource_matches)`.
+- **Policy Control-Plane Hard Denies**: Operations that mutate permission rules or profiles (`permission.rule.create`, `permission.profile.modify`, or any action tagged `policy_control_plane`) are hard-denied against autonomous agent execution and auto-reviewers; only direct owner-authenticated UI/CLI sessions may modify policy state.
+- **Explicit Auto-Review Allowlist**: Automated/low-friction review modes may auto-approve only an explicit allowlist of bounded operational verbs (`filesystem.write`, `terminal.execute`, `browser.interact`, `connector.write`, `mcp.tool.write`, `git.local_write`, `git.integrate`); actions tagged destructive, credential-access, external-send, git-hook, or arbitrary script execution always escalate to `PROMPT`.
+- **7-Tier `source_trust` Memory Precedence**: Memory entries carry an explicit 7-tier `source_trust` rank (from `user_confirmed` down to `legacy_unverified`). Lower-trust observations cannot silently overwrite or supersede higher-trust facts; conflicting updates enqueue a `memory_change_review` reconciliation item for owner confirmation.
+- **Zero-Ambient Workflow Node Scoping**: Workflow agent nodes receive zero ambient skills, MCP tools, or extra filesystem roots; every capability available to a node must be explicitly declared on that node's accepted step contract.
+
 ### Bounded Task file-write authority (Feature 005 revision 1.1 target)
 
 `FileWriteScopeRequest` is untrusted request data composed by Task Runtime after bounded

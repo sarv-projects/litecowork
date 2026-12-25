@@ -115,3 +115,7 @@ The [Workspace experience revision](WORKSPACE-EXPERIENCE-REVISION-2026-11.md) re
 ## Personal work review (2026-12-12)
 
 Local Ask, Work and recurring watches share the existing owners. Device-off execution and inbound ChatGPT or Claude connectors remain deferred to 021/027. See [workload coverage](PERSONAL-WORK.md) and [implementation and acceptance](PERSONAL-WORK-LLD.md). Proposed changes retain existing release scope.
+
+## Owner-Directed V1 Release Superset Scope Amendment (2026-12-25)
+
+By owner directive on **2026-12-25**, all adopted BYOA Next-Gen waves (Phases A–C, Waves 5–7, and Wave 8 `V1-SUP-01`..`V1-SUP-28`) and accepted ADRs [0027](adr/0027-embedded-loopback-mcp-and-sleep-watch.md)–[0030](adr/0030-unified-cua-browser-control-and-streaming-ui-v2.md) are promoted into **V1 Release Scope** (additive to the 10-area V1 baseline and `E2E-01`..`E2E-18`). Hosted LiteCowork Cloud Runtime, multi-user organization RBAC, and cross-device live process teleportation remain **V2**. Every Wave 8 capability remains `TARGET_ONLY` until qualified with CODE + SYSTEM + owner USER evidence under `E2E-19`..`E2E-22` in [ACCEPTANCE-AND-E2E-PLAN.md](ACCEPTANCE-AND-E2E-PLAN.md).

@@ -111,6 +111,13 @@ Secret bytes live in SecretStore implementation, not Task/Event payloads. Domain
 
 No browser cookies/native agent auth are silently uploaded to cloud.
 
+### V1 Release Superset Redaction, Local-Control & Secret Injection Amendments (ACCEPTED — V1 Release Scope, Owner-Adopted 2026-12-25)
+
+- **6-Layer Idempotent Redact-on-Write (`domain-redact`)**: Before persisting turn checkpoints, tool outputs, or audit payloads to SQLite or log sinks, the host runs a 6-category deterministic redaction pass (`Entropy`, `VendorRule`, `ProviderToken`, `CredentialedUri`, `ConnectionString`, `CredentialValue`) replacing matches with `[REDACTED]`. The pass is strictly idempotent (`redact(redact(x)) == redact(x)`), honors negative exclusions for template variables (`${VAR}`) and documented placeholder examples, and records per-category `RedactionCounts` tallies without storing raw matched values.
+- **Boot-Popped Loopback Local-Control Capability**: In desktop mode, the daemon captures its local-control bootstrap secret once at startup (`capture_local_control_capability`), immediately popping the variable from process `environ` before HTTP routers, embedded MCP servers, or agent subprocesses initialize. Control-plane requests must originate from loopback and match the capability via constant-time comparison; when required by desktop mode and unconfigured, the server fails closed with HTTP `503`.
+- **Zero-Leak Secret Injection (`request_secret`)**: External secret vaults (OS keychain, 1Password) integrate via a host-mediated `request_secret` boundary that injects resolved values only into approved execution environments/headers without exposing secret bytes in model transcripts, event logs, or checkpoints.
+- **Embedded Loopback MCP Isolation & Subprocess Spawn Audit**: First-party loopback MCP endpoints (memory, UI actions, multi-root code search, org actions) bind strictly to `127.0.0.1:<ephemeral>` with per-session rotating bearer tokens (`SessionTokens`). All host git/forge/agent child spawns route through single-chokepoint wrappers verified by a CI `spawn_audit` test.
+
 ## Network
 
 Managed/default runtime connectivity is outbound authenticated TLS. Self-host options may use Tailscale/WireGuard/SSH but Core protocol is transport-independent.

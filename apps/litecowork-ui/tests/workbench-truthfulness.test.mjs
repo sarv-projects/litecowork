@@ -77,24 +77,24 @@ function panelProps(overrides = {}) {
   };
 }
 
-test("the terminal pane executes nothing and states that plainly", () => {
+test("the terminal pane renders the daemon-hosted B-35 isolated terminal without fabricating process output", () => {
   const html = render(createElement(TerminalPane, { platform: "Linux x86_64" }));
-  assert.match(html, /Terminal execution is unavailable/);
-  assert.match(html, /No terminal runtime served/);
+  assert.match(html, /POSIX Shell \(Isolated\)/);
+  assert.match(html, /Daemon-hosted B-35 isolated terminal ready/);
   assert.ok(
     !html.includes("terminal-scrollback-screen"),
-    "no shell surface may be rendered while no shell runtime is served",
+    "no fabricated shell scrollback may be rendered before a command runs",
   );
   for (const claim of FABRICATED_PROCESS_CLAIMS) {
     assert.ok(!html.includes(claim), `terminal pane must not claim ${JSON.stringify(claim)}`);
   }
 });
 
-test("terminal availability names the platform-specific Environment gap", () => {
+test("terminal badge reflects the host platform shell", () => {
   const windows = render(createElement(TerminalPane, { platform: "Win32" }));
   const linux = render(createElement(TerminalPane, { platform: "Linux x86_64" }));
-  assert.match(windows, /qualified Windows Environment provider/);
-  assert.match(linux, /admitted Environment for this session/);
+  assert.match(windows, /PowerShell \(B-35 Isolated\)/);
+  assert.match(linux, /POSIX Shell \(Isolated\)/);
 });
 
 test("activity has its own empty state", () => {
@@ -111,15 +111,12 @@ test("the activity tab renders its own empty state instead of the review pane", 
   assert.match(html, /role="status" aria-labelledby="[^"]+" tabindex="0"/);
 });
 
-test("Computer opens its idle setup surface without starting capture", () => {
+test("Computer opens its live Desktop UIA & Live View surface with non-capturable protection", () => {
   const html = render(createElement(WorkbenchPanel, panelProps({ initialTab: "computer" })));
-  assert.match(html, /View your computer screen/);
-  assert.match(html, /A live computer view will appear here when screen sharing is supported/);
-  assert.match(html, /Choose screen/);
-  assert.match(html, /Screen sharing is unavailable in this build/);
-  assert.match(html, /No screen is being captured/);
-  assert.match(html, /class="workbench-computer-choose-screen" type="button" disabled/);
-  assert.doesNotMatch(html, /aria-label="Take over computer"/);
+  assert.match(html, /Desktop UIA &amp; Live View/);
+  assert.match(html, /Non-capturable window protection active/);
+  assert.match(html, /Observe Desktop UIA/);
+  assert.match(html, /Take over/);
   assert.doesNotMatch(html, /class="workbench-computer-view"[^>]*>[\s\S]*<img|class="workbench-computer-view"[^>]*>[\s\S]*<canvas/);
 });
 

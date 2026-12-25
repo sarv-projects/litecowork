@@ -257,7 +257,8 @@ const SQLITE_V42_DDL: &str = include_str!("../../../docs/schemas/sqlite-v42.sql"
 const SQLITE_V43_DDL: &str = include_str!("../../../docs/schemas/sqlite-v43.sql");
 const SQLITE_V44_DDL: &str = include_str!("../../../docs/schemas/sqlite-v44.sql");
 const SQLITE_V45_DDL: &str = include_str!("../../../docs/schemas/sqlite-v45.sql");
-const SCHEMA_VERSION: i64 = 45;
+const SQLITE_V46_DDL: &str = include_str!("../../../docs/schemas/sqlite-v46.sql");
+const SCHEMA_VERSION: i64 = 46;
 const V3_SCHEMA_VERSION: i64 = 3;
 const V4_SCHEMA_VERSION: i64 = 4;
 const V5_SCHEMA_VERSION: i64 = 5;
@@ -301,6 +302,7 @@ const V42_SCHEMA_VERSION: i64 = 42;
 const V43_SCHEMA_VERSION: i64 = 43;
 const V44_SCHEMA_VERSION: i64 = 44;
 const V45_SCHEMA_VERSION: i64 = 45;
+const V46_SCHEMA_VERSION: i64 = 46;
 
 /// Fail closed unless Runtime passed a structural IsolationAttestation proof that
 /// matches the planning session identity and reports all four dimensions ENFORCED
@@ -380,6 +382,7 @@ const V42_MIGRATION_NAME: &str = "verifier_evidence_admission_v42";
 const V43_MIGRATION_NAME: &str = "task_control_storage_v43";
 const V44_MIGRATION_NAME: &str = "conversation_purge_storage_v44";
 const V45_MIGRATION_NAME: &str = "conversation_search_storage_v45";
+const V46_MIGRATION_NAME: &str = "byoa_next_gen_superset_v46";
 #[cfg(test)]
 const MIGRATION_NAME: &str = V1_MIGRATION_NAME; // version-one compatibility for schema baseline assertions
 const STATE_MEDIA_TYPE: &str = "application/vnd.litecowork.aggregate-state+json";

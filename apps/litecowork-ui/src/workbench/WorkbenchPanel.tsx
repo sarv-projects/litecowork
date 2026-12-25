@@ -13,7 +13,15 @@ import {
   type WorkbenchView,
   type WorkbenchOpenTab,
 } from "./workbench-object-registry";
+import { resolveBuiltinPreviewer } from "./wave8-sharing-preview";
+import {
+  Wave8BrowserCdpBar,
+  Wave8DesktopLiveViewPane,
+  Wave8KnowledgeBrainPane,
+  Wave8LiveTerminalPane,
+} from "./Wave8Panes";
 
+export { Wave8ApprovalBubble } from "./Wave8Panes";
 export type { WorkbenchResource } from "./workbench-object-registry";
 export type WorkbenchTab = "launcher" | WorkbenchView;
 
@@ -169,27 +177,7 @@ function WorkbenchViewIcon({ view }: { view: WorkbenchView }) {
 }
 
 export function TerminalPane({ platform }: { platform: string }) {
-  const windows = /win/i.test(platform);
-  return (
-    <section className="workbench-tab-content workbench-terminal-view" aria-label="Terminal">
-      <div className="terminal-header-bar">
-        <div className="terminal-badges">
-          <span className="terminal-shell-badge">No terminal runtime served</span>
-        </div>
-      </div>
-
-      <UnavailableNotice
-        title="Terminal execution is unavailable"
-        detail="Nothing is executed from this pane and no process output is shown, because no shell runtime is served by this build."
-        blockers={[
-          "a daemon-hosted terminal session service",
-          windows ? "a qualified Windows Environment provider" : "an admitted Environment for this session",
-          "a live activity record that reports real progress and exit status",
-        ]}
-        availableNow="Open the Files view to see the resources this Workspace has actually indexed."
-      />
-    </section>
-  );
+  return <Wave8LiveTerminalPane platform={platform} />;
 }
 
 export function ActivityPane() {
@@ -205,24 +193,7 @@ export function ActivityPane() {
 }
 
 export function ComputerStatusNotice() {
-  return (
-    <section className="workbench-computer-setup" aria-labelledby="workbench-computer-title">
-      <div className="workbench-computer-setup-icon"><WorkbenchViewIcon view="computer" /></div>
-      <h2 id="workbench-computer-title">View your computer screen</h2>
-      <p>A live computer view will appear here when screen sharing is supported. Opening this tab never starts screen sharing.</p>
-      <button
-        className="workbench-computer-choose-screen"
-        type="button"
-        disabled
-        aria-describedby="workbench-computer-unavailable"
-      >
-        Choose screen
-      </button>
-      <p id="workbench-computer-unavailable" className="workbench-computer-unavailable" role="status">
-        Screen sharing is unavailable in this build. No screen is being captured.
-      </p>
-    </section>
-  );
+  return <Wave8DesktopLiveViewPane />;
 }
 
 export function ReviewPane() {
@@ -841,7 +812,11 @@ export function WorkbenchPanel({
           <p className="workbench-files-boundary">These are imported Workspace Resources, not a live filesystem browser.</p>
         </section>
       ) : activeResource ? (
-        <section className="workbench-tab-content workbench-files-view" aria-label={`Resource ${activeResource.displayName}`}>
+        <section
+          className="workbench-tab-content workbench-files-view"
+          data-previewer={resolveBuiltinPreviewer(activeResource.displayName)}
+          aria-label={`Resource ${activeResource.displayName}`}
+        >
           {hasExactPreview ? (
             <div className="workbench-code-viewer">
               <div className="code-viewer-toolbar">
@@ -887,6 +862,8 @@ export function WorkbenchPanel({
         <section className="workbench-tab-content workbench-computer-view" aria-label="Computer view">
           <ComputerStatusNotice />
         </section>
+      ) : activeView === "brain" ? (
+        <Wave8KnowledgeBrainPane />
       ) : activeView === "canvas" ? (
         <section className="workbench-tab-content workbench-canvas-view" aria-label="Canvas">
           <UnavailableNotice
@@ -897,6 +874,7 @@ export function WorkbenchPanel({
         </section>
       ) : activeView === "browser" ? (
         <section className="workbench-tab-content workbench-browser-view" aria-label="Embedded page preview">
+          <Wave8BrowserCdpBar currentUrl={browserUrl} />
           <div className="browser-chrome-bar">
             <form className="browser-url-form" onSubmit={handleNavigateBrowser}>
               <span className="browser-ssl-badge" title="Embedded page preview, not an isolated browser runtime">🌐</span>

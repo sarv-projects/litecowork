@@ -185,6 +185,8 @@ mod workspace_root_scan_operator;
 mod workspace_root_selection_operator_tests;
 #[path = "zip_intake_operator.rs"]
 mod zip_intake_operator;
+#[path = "wave8_operator.rs"]
+mod wave8_operator;
 
 #[derive(Clone)]
 struct ApiState {

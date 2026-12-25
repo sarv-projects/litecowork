@@ -136,6 +136,38 @@ pub const BACKUP_EXCLUDED_TABLES: &[&str] = &[
     "environment_control_leases",
     "secret_leases",
     "capability_locks",
+    // SQLite v46 Wave 8 runtime-local state, admission queues, caches, and host bindings.
+    "autopilot_config",
+    "run_eval_recommendations",
+    "approval_escalation_meta",
+    "turn_snapshots",
+    "conversation_scheduled_inputs",
+    "turn_generation_metrics",
+    "budget_policies",
+    "cost_predictions",
+    "plan_decisions",
+    "workspace_trust_records",
+    "quota_pool_bindings",
+    "agent_drift_baselines",
+    "agent_drift_alerts",
+    "relay_handoff_capsules",
+    "orchestration_command_receipts",
+    "context_transfers",
+    "provider_thread_coverage",
+    "workspace_physical_targets",
+    "workspace_publication_temporaries",
+    "start_admission_holds",
+    "start_admission_slots",
+    "webhook_dedupe_receipts",
+    "redaction_audit_tallies",
+    "attached_project_roots",
+    "workflow_concurrency_state",
+    "cua_app_permissions",
+    "cua_action_receipts",
+    "browser_action_cache",
+    "heartbeat_runs",
+    "im_gateway_pairings",
+    "im_gateway_dead_letters",
 ];
 
 /// How a table's rows are associated with one Workspace.
@@ -653,6 +685,95 @@ pub const BACKUP_WORKSPACE_SCOPED_TABLES: &[BackupWorkspaceTable] = &[
         filter: BackupWorkspaceFilter::Predicate(
             "EXISTS (SELECT 1 FROM tasks owner WHERE owner.task_id = verification_runs.task_id AND owner.workspace_id IS ?1)",
         ),
+    },
+    // SQLite v46 Wave 8 portable Workspace-scoped durable truth.
+    BackupWorkspaceTable {
+        table: "a2a_messages",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "artifact_deliveries",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "autonomy_dial_policies",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "autopilot_audit_log",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "bang_command_history",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "conversation_shares",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "dot_link_policies",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "failure_learnings",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "flaky_verifications",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "heartbeat_schedules",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "instruction_file_sync",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "memory_dream_runs",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "memory_proposals",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "memory_trust_reconciliation",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "replay_cassettes",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "review_annotations",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "run_evals",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "turn_usage_ledger",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "watch_tasks",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "workspace_graph_edges",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "workspace_graph_nodes",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
+    },
+    BackupWorkspaceTable {
+        table: "workspace_intent",
+        filter: BackupWorkspaceFilter::Column("workspace_id"),
     },
 ];
 

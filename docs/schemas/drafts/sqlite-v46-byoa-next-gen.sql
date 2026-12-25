@@ -1,7 +1,7 @@
--- LiteCowork Draft Schema Migration v46 — BYOA Next-Gen Features (Additive)
--- Status: DRAFT / PROPOSED (do not promote to numbered sqlite-v46.sql until owner approval)
--- Compatibility: Purely additive over sqlite-v45.sql; zero destructive ALTERs on V1 tables.
--- Clean-Room: Direct external reference pointers live exclusively in the local gitignored reference implementation map.
+-- LiteCowork Schema Migration v46 — BYOA Next-Gen & Wave 8 V1 Release Superset (Additive)
+-- Status: ACCEPTED / V1 RELEASE SCOPE (Owner-Directed 2026-12-25; additive over sqlite-v45.sql)
+-- Compatibility: Purely additive over sqlite-v45.sql; zero destructive ALTERs on V1 baseline tables.
+-- Clean-Room: Direct external reference pointers live exclusively in docs/REFERENCE-IMPLEMENTATIONS.md.
 -- Note: Browser tab lending (NG-P2-B1) is intentionally runtime-only (NOT persisted) so restarts auto-revoke.
 
 -- 1. Overnight Autopilot config & paginated audit log (NG-P2-A1)
@@ -413,3 +413,293 @@ CREATE TABLE IF NOT EXISTS autonomy_dial_policies (
   updated_by TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+
+-- 24. Idempotent Orchestration Command Receipts (NG-P2-A7)
+CREATE TABLE IF NOT EXISTS orchestration_command_receipts (
+  command_id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  command_kind TEXT NOT NULL,
+  request_digest TEXT NOT NULL,
+  committed_sequence INTEGER NOT NULL CHECK (committed_sequence >= 0),
+  result_json TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_orch_receipts_ws_seq ON orchestration_command_receipts(workspace_id, committed_sequence DESC);
+
+-- 25. Lazy Thread Lineage, Context Transfers & Provider Thread Coverage (NG-P4-26)
+CREATE TABLE IF NOT EXISTS context_transfers (
+  id TEXT PRIMARY KEY,
+  relationship_kind TEXT NOT NULL CHECK (relationship_kind IN ('fork', 'provider_handoff', 'merge_back', 'subagent_spawn', 'subagent_result')),
+  source_conversation_id TEXT NOT NULL,
+  target_conversation_id TEXT NOT NULL,
+  source_point_json TEXT NOT NULL,
+  base_point_json TEXT,
+  source_provider_id TEXT,
+  target_provider_id TEXT,
+  strategy TEXT CHECK (strategy IN ('native_fork', 'delta_since_target_last_seen', 'full_thread_summary', 'checkpoint_summary', 'manual_context')),
+  capsule_blob_ref TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'resolved_native', 'resolved_portable', 'consumed', 'failed', 'superseded')),
+  created_by TEXT NOT NULL CHECK (created_by IN ('user', 'agent', 'system')),
+  created_at TEXT NOT NULL,
+  consumed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_context_transfers_target ON context_transfers(target_conversation_id, status);
+
+CREATE TABLE IF NOT EXISTS provider_thread_coverage (
+  conversation_id TEXT NOT NULL,
+  provider_id TEXT NOT NULL,
+  provider_thread_ref TEXT NOT NULL,
+  native_run_ordinals_json TEXT NOT NULL DEFAULT '[]',
+  handoff_ids_json TEXT NOT NULL DEFAULT '[]',
+  stale INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (conversation_id, provider_id, provider_thread_ref)
+);
+
+-- 26. Two-Phase Workspace Physical Target Publication (NG-P3-F14b)
+CREATE TABLE IF NOT EXISTS workspace_physical_targets (
+  target_id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  physical_identity TEXT NOT NULL,
+  write_epoch INTEGER NOT NULL DEFAULT 0 CHECK (write_epoch >= 0),
+  receipt_cursor INTEGER NOT NULL DEFAULT 0 CHECK (receipt_cursor >= 0),
+  state TEXT NOT NULL DEFAULT 'settled' CHECK (state IN ('settled', 'writing', 'recovery_required')),
+  active_attempt_id TEXT,
+  updated_at TEXT NOT NULL,
+  UNIQUE (workspace_id, physical_identity)
+);
+
+CREATE TABLE IF NOT EXISTS workspace_publication_temporaries (
+  temp_id TEXT PRIMARY KEY,
+  target_id TEXT NOT NULL REFERENCES workspace_physical_targets(target_id) ON DELETE CASCADE,
+  attempt_id TEXT NOT NULL,
+  write_epoch INTEGER NOT NULL,
+  staging_path TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'staged' CHECK (status IN ('staged', 'promoted', 'cleaned', 'orphaned')),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pub_temps_target ON workspace_publication_temporaries(target_id, status);
+
+-- 27. 7-Tier Source-Trust Memory Reconciliation & Code Citation Staleness (NG-P1-19b, NG-P4-04b)
+CREATE TABLE IF NOT EXISTS memory_trust_reconciliation (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  memory_entry_id TEXT NOT NULL,
+  source_trust TEXT NOT NULL CHECK (source_trust IN ('user_confirmed', 'user_asserted', 'system_verified', 'tool_observed', 'external_untrusted', 'model_inferred', 'legacy_unverified')),
+  revision_hash TEXT NOT NULL,
+  parent_revision_hash TEXT,
+  cited_paths_json TEXT NOT NULL DEFAULT '[]',
+  citation_stale INTEGER NOT NULL DEFAULT 0,
+  verified_repo_count INTEGER NOT NULL DEFAULT 1 CHECK (verified_repo_count >= 1),
+  conflict_status TEXT NOT NULL DEFAULT 'clean' CHECK (conflict_status IN ('clean', 'pending_review', 'resolved', 'dismissed')),
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mem_trust_ws ON memory_trust_reconciliation(workspace_id, conflict_status, citation_stale);
+
+-- 28. Unified Start-Admission Holds & Resource Slots (NG-P2-A6)
+CREATE TABLE IF NOT EXISTS start_admission_holds (
+  id TEXT PRIMARY KEY,
+  scope_kind TEXT NOT NULL CHECK (scope_kind IN ('install', 'workspace', 'coworker', 'task')),
+  scope_id TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  released_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_admission_holds_active ON start_admission_holds(scope_kind, scope_id) WHERE released_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS start_admission_slots (
+  slot_key TEXT PRIMARY KEY,
+  capacity INTEGER NOT NULL CHECK (capacity >= 1),
+  active_holders_json TEXT NOT NULL DEFAULT '[]',
+  paused_waiters_json TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL
+);
+
+-- 29. Inbound Webhook / Scheduled Trigger Deduplication (NG-P2-A8)
+CREATE TABLE IF NOT EXISTS webhook_dedupe_receipts (
+  source_id TEXT NOT NULL,
+  delivery_id TEXT NOT NULL,
+  payload_digest TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  PRIMARY KEY (source_id, delivery_id)
+);
+CREATE INDEX IF NOT EXISTS idx_webhook_dedupe_exp ON webhook_dedupe_receipts(expires_at);
+
+-- 30. 6-Layer Redaction Disclosure Tallies (NG-P1-11)
+CREATE TABLE IF NOT EXISTS redaction_audit_tallies (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  scope_kind TEXT NOT NULL CHECK (scope_kind IN ('turn', 'checkpoint', 'export', 'handoff', 'memory')),
+  scope_id TEXT NOT NULL,
+  entropy_count INTEGER NOT NULL DEFAULT 0,
+  vendor_rule_count INTEGER NOT NULL DEFAULT 0,
+  provider_token_count INTEGER NOT NULL DEFAULT 0,
+  credentialed_uri_count INTEGER NOT NULL DEFAULT 0,
+  connection_string_count INTEGER NOT NULL DEFAULT 0,
+  credential_value_count INTEGER NOT NULL DEFAULT 0,
+  recorded_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_redaction_tallies_scope ON redaction_audit_tallies(workspace_id, scope_kind, scope_id);
+
+-- 31. Multi-Root Attached Project Access Grants (NG-P3-F26b)
+CREATE TABLE IF NOT EXISTS attached_project_roots (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  root_path TEXT NOT NULL,
+  access_mode TEXT NOT NULL CHECK (access_mode IN ('read_only', 'read_write')),
+  granted_by TEXT NOT NULL,
+  granted_at TEXT NOT NULL,
+  revoked_at TEXT,
+  UNIQUE (workspace_id, root_path)
+);
+
+-- 32. AIMD Workflow Concurrency Governor (V1-SUP-06)
+CREATE TABLE IF NOT EXISTS workflow_concurrency_state (
+  scope_key TEXT PRIMARY KEY,
+  current_limit INTEGER NOT NULL CHECK (current_limit >= 1),
+  min_limit INTEGER NOT NULL DEFAULT 1 CHECK (min_limit >= 1),
+  max_limit INTEGER NOT NULL CHECK (max_limit >= min_limit),
+  additive_step INTEGER NOT NULL DEFAULT 1 CHECK (additive_step >= 1),
+  backoff_factor REAL NOT NULL DEFAULT 0.5 CHECK (backoff_factor > 0.0 AND backoff_factor < 1.0),
+  last_rate_limit_at TEXT,
+  updated_at TEXT NOT NULL
+);
+
+-- 33. CUA Per-App Permission Tiers & Action Receipts (V1-SUP-17, ADR 0030)
+CREATE TABLE IF NOT EXISTS cua_app_permissions (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  app_identity TEXT NOT NULL, -- OS bundle ID / executable path digest
+  display_label TEXT NOT NULL,
+  permission_tier TEXT NOT NULL CHECK (permission_tier IN ('view', 'click', 'full')),
+  grant_epoch INTEGER NOT NULL DEFAULT 1 CHECK (grant_epoch >= 1),
+  granted_by TEXT NOT NULL,
+  granted_at TEXT NOT NULL,
+  revoked_at TEXT,
+  UNIQUE (workspace_id, app_identity)
+);
+
+CREATE TABLE IF NOT EXISTS cua_action_receipts (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  session_id TEXT NOT NULL,
+  batch_id TEXT NOT NULL,
+  batch_index INTEGER NOT NULL CHECK (batch_index >= 0),
+  tool_name TEXT NOT NULL,
+  observation_seq INTEGER NOT NULL,
+  geometry_revision INTEGER NOT NULL,
+  outcome TEXT NOT NULL CHECK (outcome IN ('applied', 'possibly_sent', 'halted_earlier_error', 'rejected', 'fenced')),
+  retry_guidance TEXT CHECK (retry_guidance IN ('reobserve', 'none', 'manual_reconcile')),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cua_receipts_session ON cua_action_receipts(session_id, batch_id, batch_index);
+
+-- 34. Direct-CDP Browser Local Action Cache Metadata (V1-SUP-18, ADR 0030)
+CREATE TABLE IF NOT EXISTS browser_action_cache (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  origin_host TEXT NOT NULL,
+  intent_digest TEXT NOT NULL,
+  cache_mode TEXT NOT NULL DEFAULT 'read_write' CHECK (cache_mode IN ('read_only', 'write_only', 'read_write')),
+  selector_payload_json TEXT NOT NULL,
+  credential_no_cache INTEGER NOT NULL DEFAULT 0 CHECK (credential_no_cache = 0), -- credential actions never cached
+  self_heal_count INTEGER NOT NULL DEFAULT 0 CHECK (self_heal_count >= 0),
+  last_verified_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (workspace_id, origin_host, intent_digest)
+);
+
+-- 35. End-to-End Read-Only Conversation Shares (V1-SUP-24, ADR 0030)
+CREATE TABLE IF NOT EXISTS conversation_shares (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  conversation_id TEXT NOT NULL,
+  share_code_hash TEXT NOT NULL UNIQUE,
+  schema_version INTEGER NOT NULL DEFAULT 1 CHECK (schema_version >= 1),
+  visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'unlisted_link')),
+  redacted_payload_blob_ref TEXT NOT NULL,
+  unsupported_row_count INTEGER NOT NULL DEFAULT 0 CHECK (unsupported_row_count >= 0),
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_conv_shares_conv ON conversation_shares(conversation_id, revoked_at);
+
+-- 36. CLAUDE.md <-> AGENTS.md Instruction Sync Ledger (V1-SUP-20)
+CREATE TABLE IF NOT EXISTS instruction_file_sync (
+  workspace_id TEXT PRIMARY KEY,
+  primary_path TEXT NOT NULL,
+  mirror_path TEXT NOT NULL,
+  base_digest TEXT NOT NULL,
+  primary_digest TEXT NOT NULL,
+  mirror_digest TEXT NOT NULL,
+  sync_state TEXT NOT NULL CHECK (sync_state IN ('in_sync', 'conflict_detected', 'disabled')),
+  updated_at TEXT NOT NULL
+);
+
+-- 37. Proactive Heartbeat Schedules, Cost Caps & Skill Distillation (V1-SUP-27)
+CREATE TABLE IF NOT EXISTS heartbeat_schedules (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  coworker_id TEXT,
+  cadence_cron TEXT NOT NULL,
+  daily_usd_cap REAL CHECK (daily_usd_cap IS NULL OR daily_usd_cap >= 0.0),
+  monthly_usd_cap REAL CHECK (monthly_usd_cap IS NULL OR monthly_usd_cap >= 0.0),
+  skill_distill_turn_threshold INTEGER NOT NULL DEFAULT 10 CHECK (skill_distill_turn_threshold >= 3),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS heartbeat_runs (
+  id TEXT PRIMARY KEY,
+  schedule_id TEXT NOT NULL REFERENCES heartbeat_schedules(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('completed', 'skipped_cap', 'skipped_paused', 'failed')),
+  spent_usd REAL NOT NULL DEFAULT 0.0,
+  summary_blob_ref TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_heartbeat_runs_sched ON heartbeat_runs(schedule_id, started_at DESC);
+
+-- 38. Dot Links Inter-Agent Firewall Policies (V1-SUP-28)
+CREATE TABLE IF NOT EXISTS dot_link_policies (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  source_coworker_id TEXT NOT NULL,
+  target_coworker_id TEXT NOT NULL,
+  allowed_scopes_json TEXT NOT NULL DEFAULT '[]',
+  max_hop_depth INTEGER NOT NULL DEFAULT 2 CHECK (max_hop_depth BETWEEN 1 AND 5),
+  rate_limit_per_hour INTEGER NOT NULL DEFAULT 20 CHECK (rate_limit_per_hour >= 1),
+  require_owner_review INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL,
+  UNIQUE (workspace_id, source_coworker_id, target_coworker_id)
+);
+
+-- 39. Multi-Channel IM Gateway Pairings & Dead-Letter Queue (V1-SUP-28)
+CREATE TABLE IF NOT EXISTS im_gateway_pairings (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  channel_kind TEXT NOT NULL,
+  pairing_code_hash TEXT NOT NULL UNIQUE,
+  external_sender_ref TEXT,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'paired', 'expired', 'revoked')),
+  expires_at TEXT NOT NULL,
+  paired_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS im_gateway_dead_letters (
+  id TEXT PRIMARY KEY,
+  workspace_id TEXT NOT NULL,
+  channel_binding_id TEXT NOT NULL,
+  deterministic_command_id TEXT NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('inbound', 'outbound')),
+  error_code TEXT NOT NULL,
+  redacted_payload_blob_ref TEXT NOT NULL,
+  retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+  created_at TEXT NOT NULL,
+  replayed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_im_dlq_ws ON im_gateway_dead_letters(workspace_id, replayed_at, created_at DESC);

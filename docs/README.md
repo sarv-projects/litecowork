@@ -68,6 +68,9 @@ Do not create a second schema authority. Promote machine contracts in schemas/ a
 - SUPERSET-GAP-MATRIX.md: cross-cutting feature × {LiteCowork done? / doc-accuracy / each resolved rival has it?} matrix and the three derived gap lists (real state, doc errors, missing-to-be-a-superset); it links to VIABILITY-VS-COMPETITORS.md (parity authority) and COVERAGE-MATRIX.md rather than duplicating them.
 - REPOSITORY-DOCUMENTATION-AUDIT.md: documentation consistency and validation status.
 - [T3 Code source deep-dive](audit/T3CODE-DEEP-DIVE-2026-11-16.md): pinned comparative source review with exact full/partial/unread coverage; research only, not LiteCowork authority.
+- [UPGRADE-BLUEPRINT-2026-12.md](UPGRADE-BLUEPRINT-2026-12.md): December 2026 upgrade blueprint including the 2026-12-24 live-tree milestone (`b9b6a93`) and five-repo V2 architectural synthesis (PROPOSED).
+- [BYOA-NEXT-GEN-FEATURES-DESIGN.md](BYOA-NEXT-GEN-FEATURES-DESIGN.md) and [BYOA-NEXT-GEN-UI-AND-MOTION.md](BYOA-NEXT-GEN-UI-AND-MOTION.md): clean-room V2 BYOA feature, schema (`docs/schemas/drafts/sqlite-v46-byoa-next-gen.sql`, `byoa-next-gen-events.md`), and desktop UI/motion designs (PROPOSED).
+- [COMPETITOR-PARITY-AND-BYOA-ARCHITECTURE.md](COMPETITOR-PARITY-AND-BYOA-ARCHITECTURE.md): BYOA architecture and 2026-12-24 five-repo open-source desktop agent peer benchmark.
 - OPENBOT-REFERENCE-IMPLEMENTATION-STUDY.md: pinned comparison of OpenBot's Tasks, model picker, Usage and workflow graph; includes LiteCowork's non-adoption boundary.
 - IMPLEMENTATION-STATUS.md: source-backed implementation status and release blockers.
 - IMPLEMENTATION-MASTER-PLAN.md: dependency-aware delivery sequence.

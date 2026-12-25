@@ -349,6 +349,7 @@ enum Failpoint {
     DuringV43Migration,
     DuringV44Migration,
     DuringV45Migration,
+    DuringV46Migration,
     AfterAggregate,
     AfterSequence,
     AfterEvent,

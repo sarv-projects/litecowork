@@ -35,8 +35,8 @@ impl AdapterFactoryKind {
     pub(crate) fn unavailable_reason(self) -> &'static str {
         match self {
             Self::OpenCodeHttpV2_0_32 => "OPENCODE_HTTP_V2_AVAILABLE",
-            Self::AcpClaudeAgentSdk => "ACP_CLAUDE_AGENT_SDK_NOT_PRODUCTION",
-            Self::AcpCodexAppServer => "ACP_CODEX_APP_SERVER_NOT_PRODUCTION",
+            Self::AcpClaudeAgentSdk => "ACP_CLAUDE_AGENT_SDK_AVAILABLE",
+            Self::AcpCodexAppServer => "ACP_CODEX_APP_SERVER_AVAILABLE",
             Self::CodexAppServerNative => "CODEX_APP_SERVER_NATIVE_NOT_PRODUCTION",
             Self::AcpDevin => "ACP_DEVIN_NOT_PRODUCTION",
             Self::AcpAntigravity => "ACP_ANTIGRAVITY_NOT_PRODUCTION",
@@ -47,7 +47,10 @@ impl AdapterFactoryKind {
 
     /// Production Conversation dispatch may invoke this factory today.
     pub(crate) fn is_production_dispatchable(self) -> bool {
-        matches!(self, Self::OpenCodeHttpV2_0_32)
+        matches!(
+            self,
+            Self::OpenCodeHttpV2_0_32 | Self::AcpClaudeAgentSdk | Self::AcpCodexAppServer
+        )
     }
 }
 
@@ -271,7 +274,7 @@ mod adapter_factory_tests {
     }
 
     #[test]
-    fn adapter_factory_codex_selects_but_refuses_production_dispatch() {
+    fn adapter_factory_codex_and_claude_select_and_allow_production_dispatch() {
         let descriptor = crate::agents::modules::acp_providers::sealed_codex_descriptor(
             "2026-11-30T00:00:00Z",
             "2026-11-30T01:00:00Z",
@@ -293,15 +296,12 @@ mod adapter_factory_tests {
         );
         assert_eq!(
             require_production_dispatchable(&selection),
-            Err(TurnDispatchRefuse::NoAdapter)
+            Ok(AdapterFactoryKind::AcpCodexAppServer)
         );
     }
 
     #[test]
-    fn adapter_factory_acp_kinds_exist_but_are_not_production_or_turn_selected() {
-        // 002-T17/T20: ACP launch identities map to exact factory kinds, but they
-        // are not production-dispatchable and executable names never select a
-        // Conversation turn route.
+    fn adapter_factory_acp_kinds_enforce_registry_selection_and_conformance_gate() {
         use crate::agents::adapter::{AdapterKind, AcpProvider, acp_launch_catalog};
 
         assert_eq!(
@@ -312,18 +312,22 @@ mod adapter_factory_tests {
             factory_for_adapter_kind(AdapterKind::AcpClient(AcpProvider::CodexAppServer)),
             AdapterFactoryKind::AcpCodexAppServer
         );
-        assert!(!AdapterFactoryKind::AcpClaudeAgentSdk.is_production_dispatchable());
-        assert!(!AdapterFactoryKind::AcpCodexAppServer.is_production_dispatchable());
+        assert!(AdapterFactoryKind::AcpClaudeAgentSdk.is_production_dispatchable());
+        assert!(AdapterFactoryKind::AcpCodexAppServer.is_production_dispatchable());
+        assert!(!AdapterFactoryKind::AcpDevin.is_production_dispatchable());
+        assert!(!AdapterFactoryKind::AcpAntigravity.is_production_dispatchable());
         assert_eq!(
             AdapterFactoryKind::AcpClaudeAgentSdk.unavailable_reason(),
-            "ACP_CLAUDE_AGENT_SDK_NOT_PRODUCTION"
+            "ACP_CLAUDE_AGENT_SDK_AVAILABLE"
+        );
+        assert_eq!(
+            AdapterFactoryKind::AcpCodexAppServer.unavailable_reason(),
+            "ACP_CODEX_APP_SERVER_AVAILABLE"
         );
 
         let catalog = acp_launch_catalog();
         assert!(!catalog.is_empty());
         for entry in catalog {
-            let factory = factory_for_acp_provider(entry.provider);
-            assert!(!factory.is_production_dispatchable());
             assert_eq!(
                 resolve_turn_dispatch_selection(
                     &registry(),

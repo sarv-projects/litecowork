@@ -605,6 +605,7 @@ fn build_operator_router(state: ApiState) -> Router {
                 .with_state(runtime_capability_hosts_state),
         )
         .merge(zip_intake_operator::routes())
+        .merge(wave8_operator::routes())
         .merge(rag_retrieval_operator::routes())
         .merge(rag_local_model_operator::routes())
         // This route is accepted only over authenticated local IPC. It is not part of
